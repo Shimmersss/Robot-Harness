@@ -1,0 +1,54 @@
+{
+  "datasets_root": "datasets",
+  "runs_root": "runs",
+  "templates": {
+    "selftest": {
+      "label": "管线自检（不训练，输出模拟日志）",
+      "needs_dataset": false,
+      "cwd": "",
+      "argv": ["{python}", "{web}/selftest.py", "--steps", "{steps}"]
+    },
+    "smolvla": {
+      "label": "SmolVLA 微调",
+      "note": "命令模板按记忆填写，未在本机核实。需要先安装 lerobot。",
+      "needs_dataset": true,
+      "cwd": "",
+      "argv": [
+        "lerobot-train",
+        "--policy.path=lerobot/smolvla_base",
+        "--dataset.repo_id=local/{dataset}",
+        "--dataset.root={dataset_path}",
+        "--batch_size={batch}",
+        "--steps={steps}",
+        "--output_dir={out}",
+        "--policy.device=cuda"
+      ]
+    },
+    "gr00t": {
+      "label": "GR00T N1.7 微调",
+      "note": "参数名对照过公开文档，但未在训练机上运行过。cwd 填 Isaac-GR00T 仓库路径；modality 配置文件要按 docs/数据与训练管线.md 重写后放到下面的路径。",
+      "needs_dataset": true,
+      "requires_cwd": true,
+      "cwd": "",
+      "argv": [
+        "{python}", "gr00t/experiment/launch_finetune.py",
+        "--base-model-path", "nvidia/GR00T-N1.7-3B",
+        "--dataset-path", "{dataset_path}",
+        "--embodiment-tag", "NEW_EMBODIMENT",
+        "--modality-config-path", "examples/leju/leju_config.py",
+        "--num-gpus", "1",
+        "--output-dir", "{out}",
+        "--max-steps", "{steps}",
+        "--global-batch-size", "{batch}"
+      ],
+      "options": {
+        "tune_llm": {
+          "label": "解冻 VLM 顶层（显存偏紧）",
+          "default": false,
+          "on": ["--tune-llm"],
+          "off": ["--no-tune-llm"]
+        }
+      }
+    }
+  }
+}

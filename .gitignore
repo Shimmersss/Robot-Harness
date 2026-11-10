@@ -1,0 +1,27 @@
+# 密码和机器地址
+.env
+.env.*
+machines.local.md
+
+# 数据、训练产物
+datasets/
+runs/
+*.bag
+*.bag.active
+*.pt
+*.pth
+*.safetensors
+*.ckpt
+
+# 乐聚官方手册的离线副本（版权归乐聚，只在本地保留，在线版见 README）
+docs/kuavo-basic/official/
+
+# 机器人上已有部署脚本的副本（含其它服务器地址和设备序列号，只在本地保留）
+reference/
+
+# 本地工具和系统文件
+.claude/
+.DS_Store
+__pycache__/
+*.pyc
+.venv/

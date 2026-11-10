@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kuavo 训练台</title>
+<style>
+:root {
+  --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1f1e; --muted: #6a6f6c; --line: #dedcd4;
+  --accent: #1f6f5c; --accent-ink: #ffffff; --soft: #e8f1ee;
+  --ok: #1f6f5c; --warn: #9a6408; --bad: #a8362b; --code: #f0eee8;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #151716; --panel: #1e2120; --ink: #e8e8e4; --muted: #9aa09c; --line: #333836;
+    --accent: #5fc2a8; --accent-ink: #10201b; --soft: #22332e;
+    --ok: #5fc2a8; --warn: #e0a84a; --bad: #ef8377; --code: #262a28;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 15px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; }
+header { border-bottom: 1px solid var(--line); background: var(--panel); }
+.bar { max-width: 1080px; margin: 0 auto; padding: 14px 16px 0; }
+h1 { font-size: 19px; margin: 0 0 10px; letter-spacing: .02em; }
+h1 small { font-weight: 400; color: var(--muted); font-size: 13px; margin-left: 8px; }
+nav { display: flex; gap: 4px; overflow-x: auto; }
+nav button { border: 0; background: none; color: var(--muted); font: inherit; padding: 8px 14px;
+  border-bottom: 2px solid transparent; cursor: pointer; white-space: nowrap; }
+nav button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
+main { max-width: 1080px; margin: 0 auto; padding: 20px 16px 60px; }
+section[hidden] { display: none; }
+h2 { font-size: 16px; margin: 26px 0 10px; }
+h2:first-child { margin-top: 0; }
+.grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+.card h3 { margin: 0 0 4px; font-size: 15px; }
+.card p { margin: 4px 0; color: var(--muted); font-size: 13.5px; }
+.card ol { margin: 8px 0 0; padding-left: 20px; font-size: 13.5px; }
+.tag { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 99px;
+  background: var(--soft); color: var(--accent); margin-left: 6px; font-weight: 500; }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; font-size: 14px; margin: 0; }
+.kv dt { color: var(--muted); } .kv dd { margin: 0; overflow-wrap: anywhere; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 500; font-size: 13px; }
+.scroll { overflow-x: auto; }
+tr.pick { cursor: pointer; } tr.pick:hover td { background: var(--soft); }
+tr.on td { background: var(--soft); }
+.empty { color: var(--muted); padding: 18px; text-align: center; border: 1px dashed var(--line); border-radius: 10px; }
+code, pre { font: 12.5px/1.55 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+code { background: var(--code); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+pre { background: var(--code); padding: 12px; border-radius: 8px; margin: 8px 0; overflow: auto;
+  max-height: 340px; white-space: pre-wrap; overflow-wrap: anywhere; }
+form { display: grid; gap: 12px; max-width: 560px; }
+label { display: grid; gap: 4px; font-size: 13.5px; color: var(--muted); }
+label.check { display: flex; gap: 8px; align-items: center; color: var(--ink); }
+select, input[type=number] { font: inherit; padding: 7px 9px; border: 1px solid var(--line);
+  border-radius: 7px; background: var(--panel); color: var(--ink); width: 100%; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+button.act { font: inherit; padding: 8px 16px; border-radius: 7px; border: 1px solid var(--accent);
+  background: var(--accent); color: var(--accent-ink); cursor: pointer; font-weight: 600; }
+button.ghost { font: inherit; padding: 8px 16px; border-radius: 7px; border: 1px solid var(--line);
+  background: var(--panel); color: var(--ink); cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; }
+.note { font-size: 13px; color: var(--warn); margin: 0; }
+.err { color: var(--bad); font-size: 13.5px; margin: 0; }
+.st { font-weight: 600; font-size: 13px; }
+.st.running { color: var(--warn); } .st.finished { color: var(--ok); }
+.st.failed, .st.lost { color: var(--bad); } .st.stopped { color: var(--muted); }
+svg text { fill: var(--muted); font-size: 11px; }
+.chart { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; }
+</style>
+</head>
+<body>
+<header><div class="bar">
+  <h1>Kuavo 训练台<small>本地训练任务管理</small></h1>
+  <nav role="tablist">
+    <button role="tab" data-tab="overview" aria-selected="true">概览</button>
+    <button role="tab" data-tab="datasets" aria-selected="false">数据集</button>
+    <button role="tab" data-tab="train" aria-selected="false">新建训练</button>
+    <button role="tab" data-tab="jobs" aria-selected="false">任务</button>
+  </nav>
+</div></header>
+<main>
+  <p class="err" id="fatal" hidden></p>
+
+  <section id="overview">
+    <h2>三条路线</h2>
+    <div class="grid">
+      <div class="card"><h3>SmolVLA<span class="tag">训练</span></h3>
+        <p>小型 VLA，冻结 VLM 只训动作专家。用来第一个跑通管线。</p>
+        <ol><li>抓水瓶数据 30 到 50 条</li><li>训练，几小时</li><li>真机闭环测成功率</li></ol></div>
+      <div class="card"><h3>GR00T<span class="tag">训练</span></h3>
+        <p>人形基座模型，训本体投影层和动作头。叠衣服的主力。</p>
+        <ol><li>复用抓水瓶数据微调</li><li>与 SmolVLA 对比</li><li>采叠衣服数据继续</li></ol></div>
+      <div class="card"><h3>ASPIRE<span class="tag">不训练</span></h3>
+        <p>智能体写控制程序并迭代修正。不经过本网站，只用于抓水瓶。</p>
+        <ol><li>封装感知和运动 API</li><li>仿真里迭代</li><li>上真机对比</li></ol></div>
+    </div>
+    <h2>本机环境</h2>
+    <div class="card"><dl class="kv" id="env"></dl></div>
+    <h2>当前状态</h2>
+    <div class="card"><dl class="kv" id="counts"></dl></div>
+  </section>
+
+  <section id="datasets" hidden>
+    <h2>数据集</h2>
+    <p style="color:var(--muted);font-size:13.5px;margin-top:0">扫描目录 <code id="dsroot"></code> 下的 LeRobot 格式数据集（含 <code>meta/info.json</code> 的文件夹）。</p>
+    <div id="dslist"></div>
+  </section>
+
+  <section id="train" hidden>
+    <h2>新建训练</h2>
+    <form id="form">
+      <label>模型<select id="tpl"></select></label>
+      <p class="note" id="tplnote" hidden></p>
+      <label id="dswrap">数据集<select id="ds"></select></label>
+      <div class="row">
+        <label style="flex:1;min-width:140px">训练步数<input id="steps" type="number" min="1" max="5000000" value="20000"></label>
+        <label style="flex:1;min-width:140px">批量大小<input id="batch" type="number" min="1" max="1024" value="32"></label>
+      </div>
+      <div id="opts"></div>
+      <div class="row">
+        <button type="button" class="ghost" id="preview">预览命令</button>
+        <button type="submit" class="act">开始训练</button>
+      </div>
+      <p class="err" id="formerr" hidden></p>
+      <pre id="cmd" hidden></pre>
+    </form>
+  </section>
+
+  <section id="jobs" hidden>
+    <h2>任务</h2>
+    <div id="joblist"></div>
+    <div id="detail" hidden>
+      <h2 id="dtitle"></h2>
+      <div class="row" style="margin-bottom:10px">
+        <span class="st" id="dstatus"></span>
+        <button class="ghost" id="stop" hidden>停止</button>
+      </div>
+      <div class="chart" id="chart"></div>
+      <h2>命令</h2><pre id="dcmd"></pre>
+      <h2>日志（末尾部分）</h2><pre id="dlog"></pre>
+    </div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const STATUS = {running:"运行中", finished:"已完成", failed:"失败", stopped:"已停止", lost:"中断（服务重启，结果未知）"};
+let data = null, selected = null, timer = null;
+
+async function api(path, body) {
+  const res = await fetch(path, body ? {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)} : {});
+  const json = await res.json();
+  if (!res.ok) throw new Error(json.error || "请求失败");
+  return json;
+}
+const fmtTime = t => t ? new Date(t * 1000).toLocaleString("zh-CN", {hour12:false}) : "";
+const quote = a => /^[\w@%+=:,./-]+$/.test(a) ? a : "'" + a.replace(/'/g, "'\\''") + "'";
+
+function showTab(name) {
+  document.querySelectorAll("nav button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === name));
+  document.querySelectorAll("main section").forEach(s => s.hidden = s.id !== name);
+  try { localStorage.setItem("tab", name); } catch (e) {}
+  refresh();
+}
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => showTab(b.dataset.tab));
+
+async function refresh() {
+  try {
+    data = await api("/api/overview");
+    $("fatal").hidden = true;
+  } catch (e) {
+    $("fatal").textContent = "无法读取服务状态：" + e.message; $("fatal").hidden = false; return;
+  }
+  renderOverview(); renderDatasets(); renderForm(); renderJobs();
+  if (selected) loadDetail();
+}
+
+function renderOverview() {
+  const e = data.env;
+  $("env").innerHTML =
+    `<dt>Python</dt><dd>${esc(e.python)}（${esc(e.platform)}）</dd>` +
+    `<dt>显卡</dt><dd>${e.gpus.length ? e.gpus.map(esc).join("<br>") : "未检测到 NVIDIA 显卡，这台机器不能训练模型"}</dd>` +
+    `<dt>lerobot</dt><dd>${e.lerobot_train ? esc(e.lerobot_train) : "未安装，SmolVLA 训练无法启动"}</dd>`;
+  const running = data.jobs.filter(j => j.status === "running").length;
+  $("counts").innerHTML =
+    `<dt>数据集</dt><dd>${data.datasets.length} 个</dd>` +
+    `<dt>任务</dt><dd>共 ${data.jobs.length} 个，运行中 ${running} 个</dd>` +
+    `<dt>输出目录</dt><dd><code>${esc(data.runs_path)}</code></dd>`;
+}
+
+function renderDatasets() {
+  $("dsroot").textContent = data.datasets_path;
+  if (!data.datasets.length) {
+    $("dslist").innerHTML = `<div class="empty">还没有数据集。把转换好的 LeRobot 数据集文件夹放进上面的目录后刷新。</div>`; return;
+  }
+  $("dslist").innerHTML = `<div class="scroll"><table><tr><th>名称</th><th>机器人</th><th>演示数</th><th>帧数</th><th>帧率</th><th>相机</th><th>状态/动作维度</th></tr>` +
+    data.datasets.map(d => `<tr><td>${esc(d.name)}</td><td>${esc(d.robot_type ?? "未知")}</td><td>${esc(d.episodes ?? "?")}</td>` +
+      `<td>${esc(d.frames ?? "?")}</td><td>${esc(d.fps ?? "?")}</td><td>${d.cameras.length}</td>` +
+      `<td>${esc(JSON.stringify(d.state_dim ?? "?"))} / ${esc(JSON.stringify(d.action_dim ?? "?"))}</td></tr>`).join("") + `</table></div>`;
+}
+
+function renderForm() {
+  const tpl = $("tpl"), keep = tpl.value;
+  tpl.innerHTML = Object.entries(data.templates).map(([k, t]) => `<option value="${esc(k)}">${esc(t.label)}</option>`).join("");
+  if (keep && data.templates[keep]) tpl.value = keep;
+  const dsKeep = $("ds").value;
+  $("ds").innerHTML = data.datasets.length
+    ? data.datasets.map(d => `<option>${esc(d.name)}</option>`).join("")
+    : `<option value="">（没有数据集）</option>`;
+  if (dsKeep) $("ds").value = dsKeep;
+  onTemplate(false);
+}
+function onTemplate(resetOpts = true) {
+  const t = data.templates[$("tpl").value]; if (!t) return;
+  $("tplnote").textContent = t.note; $("tplnote").hidden = !t.note;
+  $("dswrap").hidden = !t.needs_dataset;
+  const box = $("opts");
+  if (resetOpts || box.dataset.tpl !== $("tpl").value) {
+    box.dataset.tpl = $("tpl").value;
+    box.innerHTML = Object.entries(t.options).map(([k, o]) =>
+      `<label class="check"><input type="checkbox" data-opt="${esc(k)}" ${o.default ? "checked" : ""}>${esc(o.label)}</label>`).join("");
+  }
+}
+$("tpl").onchange = () => { onTemplate(); $("cmd").hidden = true; };
+
+function formBody() {
+  const options = {};
+  $("opts").querySelectorAll("input[data-opt]").forEach(i => options[i.dataset.opt] = i.checked);
+  return {template: $("tpl").value, dataset: $("ds").value, steps: $("steps").value, batch: $("batch").value, options};
+}
+function formError(msg) { $("formerr").textContent = msg || ""; $("formerr").hidden = !msg; }
+$("preview").onclick = async () => {
+  formError();
+  try {
+    const r = await api("/api/preview", formBody());
+    $("cmd").textContent = "cd " + quote(r.cwd) + "\n" + r.argv.map(quote).join(" "); $("cmd").hidden = false;
+  } catch (e) { formError(e.message); $("cmd").hidden = true; }
+};
+$("form").onsubmit = async ev => {
+  ev.preventDefault(); formError();
+  try {
+    const r = await api("/api/start", formBody());
+    selected = r.job.id; showTab("jobs");
+  } catch (e) { formError(e.message); }
+};
+
+function renderJobs() {
+  if (!data.jobs.length) {
+    $("joblist").innerHTML = `<div class="empty">还没有任务。到“新建训练”里启动一个，可以先用“管线自检”试流程。</div>`;
+    $("detail").hidden = true; return;
+  }
+  $("joblist").innerHTML = `<div class="scroll"><table><tr><th>任务</th><th>模型</th><th>数据集</th><th>步数</th><th>开始时间</th><th>状态</th></tr>` +
+    data.jobs.map(j => `<tr class="pick ${j.id === selected ? "on" : ""}" data-id="${esc(j.id)}"><td><code>${esc(j.id)}</code></td>` +
+      `<td>${esc(j.label)}</td><td>${esc(j.params.dataset || "无")}</td><td>${esc(j.params.steps)}</td>` +
+      `<td>${esc(fmtTime(j.started))}</td><td><span class="st ${esc(j.status)}">${esc(STATUS[j.status] || j.status)}</span></td></tr>`).join("") + `</table></div>`;
+  $("joblist").querySelectorAll("tr.pick").forEach(tr => tr.onclick = () => { selected = tr.dataset.id; renderJobs(); loadDetail(); });
+}
+
+async function loadDetail() {
+  let d;
+  try { d = await api("/api/job?id=" + encodeURIComponent(selected)); }
+  catch (e) { $("detail").hidden = true; return; }
+  const j = d.job;
+  $("detail").hidden = false;
+  $("dtitle").textContent = j.label + " · " + j.id;
+  $("dstatus").className = "st " + j.status;
+  $("dstatus").textContent = (STATUS[j.status] || j.status) + (j.returncode != null ? `（退出码 ${j.returncode}）` : "");
+  $("stop").hidden = j.status !== "running";
+  $("dcmd").textContent = "cd " + quote(j.cwd) + "\n" + j.argv.map(quote).join(" ");
+  const log = $("dlog"), atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 30;
+  log.textContent = d.log || "（暂无输出）";
+  if (atEnd) log.scrollTop = log.scrollHeight;
+  $("chart").innerHTML = chart(d.points);
+}
+$("stop").onclick = async () => { try { await api("/api/stop", {id: selected}); } catch (e) {} refresh(); };
+
+function chart(pts) {
+  if (pts.length < 2) return `<div class="empty" style="border:0">日志里还没有解析到 loss 数值。</div>`;
+  const W = 720, H = 264, L = 52, R = 14, T = 14, B = 54;
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(0, ...ys), y1 = Math.max(...ys) * 1.05 || 1;
+  const sx = x => L + (x - x0) / (x1 - x0 || 1) * (W - L - R), sy = y => T + (1 - (y - y0) / (y1 - y0 || 1)) * (H - T - B);
+  let g = "";
+  for (let i = 0; i <= 4; i++) {
+    const y = y0 + (y1 - y0) * i / 4, x = x0 + (x1 - x0) * i / 4;
+    g += `<line x1="${L}" x2="${W - R}" y1="${sy(y)}" y2="${sy(y)}" stroke="var(--line)"/>` +
+         `<text x="${L - 8}" y="${sy(y) + 4}" text-anchor="end">${y.toFixed(2)}</text>` +
+         `<text x="${sx(x)}" y="${H - 34}" text-anchor="middle">${Math.round(x)}</text>`;
+  }
+  const path = pts.map((p, i) => (i ? "L" : "M") + sx(p[0]).toFixed(1) + " " + sy(p[1]).toFixed(1)).join(" ");
+  const last = pts[pts.length - 1];
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="loss 曲线">${g}` +
+    `<path d="${path}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round"/>` +
+    `<circle cx="${sx(last[0])}" cy="${sy(last[1])}" r="3.5" fill="var(--accent)"/>` +
+    `<text x="${L}" y="${H - 8}">横轴：训练步数　纵轴：loss　最新 ${last[1].toFixed(4)}（第 ${Math.round(last[0])} 步）</text></svg>`;
+}
+
+timer = setInterval(() => { if (!document.hidden) refresh(); }, 2500);
+let first = "overview";
+try { first = localStorage.getItem("tab") || first; } catch (e) {}
+showTab($(first) ? first : "overview");
+</script>
+</body>
+</html>
