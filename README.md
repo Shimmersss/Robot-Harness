@@ -45,17 +45,24 @@
 
 模型只控制双臂和双手，共 26 维。行走和平衡由乐聚自带的控制器负责。
 
-## 不在仓库里的东西
+## 仓库的可见范围
 
-以下内容只在本地保留，`.gitignore` 已排除。克隆仓库后需要自己补。
+这是一个私有仓库，只分享给指定的人。里面有机器的登录地址、设备序列号和乐聚官方手册的副本，**不要改成公开，也不要转发给仓库成员以外的人**。要公开的话，先把下表"只适合私有"的几项移出去，并清理提交历史。
+
+| 路径 | 内容 | 说明 |
+| --- | --- | --- |
+| `machines.md` | 三台机器和旧推理机的登录命令 | 只适合私有。不含密码 |
+| `reference/kuavo-groot-deploy/` | 机器人上跑通过的 GR00T 部署脚本的副本 | 只适合私有。含另一台服务器的地址和相机序列号 |
+| `docs/kuavo-basic/official/` | 乐聚官方手册的离线网页 | 只适合私有。版权归乐聚，[在线版在这里](https://kuavo.lejurobot.com/beta_manual/basic_usage/kuavo-ros-control/docs/) |
+
+不在仓库里的东西：
 
 | 路径 | 是什么 | 怎么补 |
 | --- | --- | --- |
-| `.env` | 机器的账号和密码 | 自己建。不要提交 |
-| `machines.local.md` | 三台机器的登录命令 | 照 [machines.example.md](machines.example.md) 填 |
-| `reference/kuavo-groot-deploy/` | 机器人上跑通过的 GR00T 部署脚本的副本，计划书多处引用 | 从下位机的 `~/kuavo-ros-opensource/GROOT/` 复制 |
-| `docs/kuavo-basic/official/` | 乐聚官方手册的离线网页，`docs/kuavo-basic/` 里的本地链接指向它 | 看[在线手册](https://kuavo.lejurobot.com/beta_manual/basic_usage/kuavo-ros-control/docs/) |
+| `.env` | 机器的账号和密码 | 找仓库所有者要。不要提交 |
 | `datasets/`、`runs/` | 数据集和训练产物 | 运行后生成 |
+
+登录三台机器靠 SSH 密钥。新成员要把自己的公钥装到机器上才能连。
 
 ## 安全
 

@@ -1,6 +1,6 @@
 # 机器登录命令（模板）
 
-复制为 `machines.local.md` 并填入实际值。`machines.local.md` 不进 git。不要在里面写密码，用 SSH 密钥登录。
+`machines.md` 的格式。不要在里面写密码，用 SSH 密钥登录。
 
 | 机器 | 登录命令 |
 | --- | --- |

@@ -1,10 +1,26 @@
 # WORKLOG
 
+## 2026-11-10 · 仓库改为私有并补齐内容
+
+- GitHub 仓库 `Shimmersss/Robot-Harness` 改为私有。此前公开期间只有首次提交，那次提交不含密码、登录地址、`reference/` 和官方手册副本。
+- 补传了之前排除的三样：`machines.md`、`reference/kuavo-groot-deploy/`、`docs/kuavo-basic/official/`。README 增加"仓库的可见范围"一节，说明这三样只适合私有。
+- 仍不进 git：`.env`（密码）、`datasets/`、`runs/`、`.claude/`。
+
+## 2026-11-10 · H12 接管失败排查
+
+- 只读核对了 ROS、控制台和 H12 监控日志。21:23 左右出现同名节点注册冲突，原实机控制器退出，原 H12 输入发布节点也收到了关闭请求。
+- 复查时未发现运行的实机运动控制器进程，`/sensors_data_raw` 无发布者，`/h12pro_channel` 已不存在。保留的 `humanoid_robot` 会话只剩 shell。未重启控制器或服务，未发送运动指令，未验证恢复。
+
+## 2026-11-10 · 核对 H12 首次站立入口
+
+- 只读检查确认实机控制器仍在 `humanoid_robot` 会话运行。当前以 `start_way:=auto` 手动启动，`/manual_h12_init_state` 未设置，不能仅凭控制台的准备提示判断 H12 已同步到 `ready_stance`。下位机源码显示，H12 若仍在初始状态，站立键组合会先尝试重新启动控制器。
+- 将这一区别补充到[控制方法](docs/kuavo-basic/控制方法.md)。本次未触发站立、遥操或录制。
+
 ## 2026-11-10 · 仓库框架与首次上传
 
 - 新增 [README.md](README.md)（项目总览、进度、目录、系统构成、不在仓库里的东西）、[pipeline/README.md](pipeline/README.md)（各模块的作用、运行位置、对应任务和状态）、`.gitignore` 和 `machines.example.md`。
-- 仓库是公开的。三台机器的登录命令和旧推理机的地址从文档里移到了本地文件 `machines.local.md`；文档里提到共用服务器上其他人目录和环境名的地方已改成不指名的说法。
-- 不进 git 的内容：`.env`、`machines.local.md`、`reference/`（含其它服务器地址和相机序列号）、`docs/kuavo-basic/official/`（乐聚官方手册的副本）、`datasets/`、`runs/`、`.claude/`。
+- 仓库是公开的。三台机器的登录命令和旧推理机的地址从文档里移到了本地文件 `machines.md`；文档里提到共用服务器上其他人目录和环境名的地方已改成不指名的说法。
+- 不进 git 的内容：`.env`、`machines.md`、`reference/`（含其它服务器地址和相机序列号）、`docs/kuavo-basic/official/`（乐聚官方手册的副本）、`datasets/`、`runs/`、`.claude/`。
 - 上传前对待提交的文件搜索了地址、账号、序列号和个人路径，没有命中。
 
 ## 2026-11-10 · 录制脚本与静止预检

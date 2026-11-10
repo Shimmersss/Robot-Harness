@@ -12,5 +12,5 @@
 - 不要改动机器人上已有的代码和服务，尤其不要在下位机的 `~/kuavo-ros-opensource/` 里执行会覆盖本地改动的 git 操作。
 - 每个任务做完，把验证了什么、没验证什么追加到 `WORKLOG.md` 顶部。没跑过的东西不要写成已完成。
 - 文档和工作记录用中文写。
-- 这个仓库是公开的。提交前确认没有带上密码、机器的登录地址和账号、设备序列号、其他人的名字。登录命令只放在 `machines.local.md` 里，它和 `.env`、`reference/`、`datasets/`、`runs/` 都不进 git，不要用 `git add -f` 加进去。
+- 这个仓库是私有的，只分享给指定的人。密码任何时候都不提交：`.env` 不进 git，不要用 `git add -f` 加进去，也不要把密码写进别的文件。`datasets/` 和 `runs/` 也不进 git。登录命令集中放在 `machines.md`，不要散落到别的文档和代码里。
 - 项目总览和目录说明见 [README.md](README.md)，代码模块说明见 [pipeline/README.md](pipeline/README.md)。
