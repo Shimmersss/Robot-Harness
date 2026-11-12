@@ -397,6 +397,9 @@ class Handler(BaseHTTPRequestHandler):
             cfg = load_config()
             if url.path in ("/", "/index.html"):
                 self.send_data((WEB / "index.html").read_bytes(), "text/html; charset=utf-8")
+            elif url.path == "/assets/kuavo-4-pro.png":
+                image = ROOT / "docs/kuavo-basic/official/assets/kuavo_4pro-cf84d43f1c370666c6e810d2807ae3e4.png"
+                self.send_data(image.read_bytes(), "image/png")
             elif url.path in ("/recordings.js", "/exports.js", "/live.js"):
                 self.send_data((WEB / url.path[1:]).read_bytes(), "text/javascript; charset=utf-8")
             elif url.path == "/api/overview":

@@ -3,93 +3,166 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Kuavo 训练台</title>
+<title>夸父具身训练台</title>
 <style>
 :root {
-  --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1f1e; --muted: #6a6f6c; --line: #dedcd4;
-  --accent: #1f6f5c; --accent-ink: #ffffff; --soft: #e8f1ee;
-  --ok: #1f6f5c; --warn: #9a6408; --bad: #a8362b; --code: #f0eee8;
+  color-scheme: light;
+  --bg: #f4f6fa; --panel: #fff; --ink: #162139; --muted: #53627a; --line: #dce3ee;
+  --accent: #294cc5; --accent-ink: #fff; --soft: #edf2ff;
+  --ok: #13714f; --warn: #8a510d; --bad: #ae293b; --code: #edf1f7;
+  --shadow: 0 2px 4px #18284a05, 0 8px 22px #18284a06;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #151716; --panel: #1e2120; --ink: #e8e8e4; --muted: #9aa09c; --line: #333836;
-    --accent: #5fc2a8; --accent-ink: #10201b; --soft: #22332e;
-    --ok: #5fc2a8; --warn: #e0a84a; --bad: #ef8377; --code: #262a28;
+    color-scheme: dark;
+    --bg: #101624; --panel: #181f30; --ink: #edf1fa; --muted: #a8b6ce; --line: #303b50;
+    --accent: #a2b6ff; --accent-ink: #111d40; --soft: #243452;
+    --ok: #79d5ad; --warn: #f5bb71; --bad: #ff9ba9; --code: #202a3e;
+    --shadow: none;
   }
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--ink);
-  font: 15px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; }
-header { border-bottom: 1px solid var(--line); background: var(--panel); }
-.bar { max-width: 1080px; margin: 0 auto; padding: 14px 16px 0; }
-h1 { font-size: 19px; margin: 0 0 10px; letter-spacing: .02em; }
-h1 small { font-weight: 400; color: var(--muted); font-size: 13px; margin-left: 8px; }
-nav { display: flex; gap: 4px; overflow-x: auto; }
-nav button { border: 0; background: none; color: var(--muted); font: inherit; padding: 8px 14px;
-  border-bottom: 2px solid transparent; cursor: pointer; white-space: nowrap; }
-nav button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
-main { max-width: 1080px; margin: 0 auto; padding: 20px 16px 60px; }
-section[hidden] { display: none; }
-h2 { font-size: 16px; margin: 26px 0 10px; }
+  font: 15px/1.55 Geist, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; }
+button, input, select { font: inherit; }
+button, select, summary { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.app { min-height: 100vh; display: grid; grid-template-columns: 218px minmax(0, 1fr); }
+.sidebar { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; padding: 24px 16px;
+  background: var(--panel); border-right: 1px solid var(--line); }
+.brand { display: flex; align-items: center; gap: 11px; padding: 2px 8px; margin-bottom: 37px; }
+.brand-mark { flex: 0 0 36px; height: 36px; display: grid; place-items: center; border-radius: 10px;
+  background: #294cc5; color: white; font-size: 20px; font-weight: 750; }
+.brand h1 { margin: 0; font-size: 17px; letter-spacing: -.025em; white-space: nowrap; }
+nav { display: grid; gap: 4px; }
+nav button { display: flex; align-items: center; gap: 11px; width: 100%; padding: 10px 12px;
+  border: 1px solid transparent; border-radius: 9px; background: none; text-align: left; white-space: nowrap;
+  color: var(--muted); font-size: 14px; font-weight: 520; }
+nav button span { width: 18px; font-size: 17px; text-align: center; line-height: 1; }
+nav button:hover { background: var(--bg); color: var(--ink); }
+nav button[aria-selected=true] { background: var(--soft); color: var(--accent); font-weight: 680; }
+.workspace { min-width: 0; }
+.topline { min-height: 67px; padding: 12px clamp(20px, 3.5vw, 48px); border-bottom: 1px solid var(--line);
+  display: flex; justify-content: space-between; align-items: center; gap: 12px; background: var(--panel); }
+.location { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); }
+.location strong { color: var(--ink); font-weight: 650; }
+.connection { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.connection::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.connection[data-state=online] { color: var(--ok); }
+.connection[data-state=offline] { color: var(--bad); }
+main { width: 100%; max-width: 1480px; margin: 0 auto; padding: 34px clamp(20px, 3.5vw, 48px) 60px; }
+main section { scroll-margin-top: 110px; }
+h2 { font-size: 20px; margin: 28px 0 12px; line-height: 1.3; letter-spacing: -.025em; }
+main section > h2:first-child, #live > .row > h2 { font-size: clamp(24px, 3vw, 32px); margin: 0 0 18px; }
 h2:first-child { margin-top: 0; }
-.grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); }
-.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
-.card h3 { margin: 0 0 4px; font-size: 15px; }
-.card p { margin: 4px 0; color: var(--muted); font-size: 13.5px; }
-.card ol { margin: 8px 0 0; padding-left: 20px; font-size: 13.5px; }
-.tag { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 99px;
-  background: var(--soft); color: var(--accent); margin-left: 6px; font-weight: 500; }
-.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; font-size: 14px; margin: 0; }
-.kv dt { color: var(--muted); } .kv dd { margin: 0; overflow-wrap: anywhere; }
-table { width: 100%; border-collapse: collapse; font-size: 14px; }
-th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
-th { color: var(--muted); font-weight: 500; font-size: 13px; }
+.grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr)); }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 19px 20px; box-shadow: var(--shadow); min-width: 0; }
+.card h3 { margin: 0 0 6px; font-size: 15px; }
+.card p { margin: 5px 0; color: var(--muted); font-size: 13.5px; overflow-wrap: anywhere; }
+.card ol { margin: 8px 0 0; padding-left: 20px; font-size: 13px; color: var(--muted); }
+.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 16px; font-size: 14px; margin: 0; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
+.hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); align-items: center; overflow: hidden;
+  border-radius: 19px; color: #fff; background: #0d192b; }
+.hero-copy { padding: clamp(24px, 3.6vw, 48px); }
+.hero .robot-maker { color: #a3eee0; font-size: 13px; font-weight: 650; letter-spacing: .09em; margin: 0 0 9px; }
+.robot-stage { position: relative; isolation: isolate; aspect-ratio: 1.4; overflow: hidden; min-width: 0;
+  background:
+    linear-gradient(90deg, #0d192b, transparent 20%),
+    radial-gradient(ellipse at 55% 55%, #285364, #16283e 56%, #0d192b 85%); }
+.robot-stage::before { content: ""; position: absolute; inset: 0; z-index: -1; opacity: .48;
+  background: repeating-linear-gradient(90deg, transparent 0 31px, #91c9df32 31px 32px),
+    repeating-linear-gradient(0deg, transparent 0 31px, #91c9df32 31px 32px);
+  mask-image: radial-gradient(ellipse, #000 30%, transparent 75%); }
+.robot-stage img { position: absolute; width: 180%; max-width: none; left: -47%; top: -1%;
+  filter: drop-shadow(0 6px 25px #050e20); }
+.robot-stage::after { content: ""; position: absolute; inset: auto 0 0; height: 18%; pointer-events: none;
+  background: linear-gradient(transparent, #0d192b); }
+.sensor-link { position: absolute; z-index: 1; display: flex; align-items: center; gap: 7px; padding: 0;
+  border: 0; background: none; color: #d7fff7; white-space: nowrap; font-size: clamp(11px, 1.15vw, 13px); }
+.sensor-link::before { content: ""; width: 9px; height: 9px; flex: none; border-radius: 50%; background: #a3eee0;
+  box-shadow: 0 0 0 4px #a3eee052; }
+.sensor-link span { display: flex; align-items: center; gap: 5px; padding: 4px 8px;
+  border: 1px solid #79cabb82; border-radius: 6px; background: #102436ed; }
+.sensor-link:hover span { background: #215164; }
+.sensor-head { top: 7.5%; left: 48%; }
+.sensor-right { top: 69%; right: 69%; flex-direction: row-reverse; }
+.sensor-left { top: 75%; left: 69%; }
+.robot-specs { display: flex; flex-wrap: wrap; gap: 9px 16px; margin: 23px 0 0; padding: 0; color: #c8d9e8;
+  list-style: none; font-size: 13px; }
+.robot-specs strong { color: #fff; }
+.hero h2 { font-size: clamp(32px, 4.4vw, 54px); margin: 0; letter-spacing: -.045em; }
+.hero p { margin: 12px 0 22px; color: #dce5ff; font-size: 15px; }
+.hero button.act { background: #fff; color: #182f78; border-color: #fff; }
+.hero button.ghost { color: #fff; background: #ffffff14; border-color: #d6e1ff75; }
+.hero button:focus-visible { outline-color: #fff; }
+.metrics { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 12px; margin-top: 16px; }
+.metrics .card { padding: 15px 18px; }
+.metrics span { display: block; font-size: 13px; color: var(--muted); }
+.metrics strong { display: block; margin-top: 4px; font-size: 30px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.overview-info { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
+.overview-info h3 { margin-bottom: 12px; }
+.route-grid .card { border-top: 3px solid var(--accent); }
+table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+th { color: var(--muted); font-weight: 650; font-size: 12px; white-space: nowrap; background: var(--bg); }
+tr:last-child td { border-bottom: 0; }
 .scroll { overflow-x: auto; }
-tr.pick { cursor: pointer; } tr.pick:hover td { background: var(--soft); }
-tr.on td { background: var(--soft); }
-.empty { color: var(--muted); padding: 18px; text-align: center; border: 1px dashed var(--line); border-radius: 10px; }
-code, pre { font: 12.5px/1.55 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
-code { background: var(--code); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
-pre { background: var(--code); padding: 12px; border-radius: 8px; margin: 8px 0; overflow: auto;
-  max-height: 340px; white-space: pre-wrap; overflow-wrap: anywhere; }
-form { display: grid; gap: 12px; max-width: 560px; }
-label { display: grid; gap: 4px; font-size: 13.5px; color: var(--muted); }
+#dslist > .scroll, #joblist > .scroll { border: 1px solid var(--line); border-radius: 13px; background: var(--panel); box-shadow: var(--shadow); }
+#dslist td:first-child { font-weight: 620; }
+#jobs > .row { margin-bottom: 14px; }
+#joblist button.ghost { white-space: nowrap; padding: 5px 9px; }
+#detail { margin-top: 18px; }
+tr.pick { cursor: pointer; }
+tr.pick:hover td, tr.on td { background: var(--soft); }
+.empty { color: var(--muted); padding: 24px; text-align: center; border: 1px dashed var(--line); border-radius: 12px; }
+code, pre { font: 12.5px/1.55 "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace; }
+code { background: var(--code); padding: 2px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+pre { background: var(--code); border: 1px solid var(--line); padding: 15px; border-radius: 10px; margin: 8px 0;
+  overflow: auto; max-height: 340px; white-space: pre-wrap; overflow-wrap: anywhere; }
+form { display: grid; gap: 15px; max-width: 560px; }
+label { display: grid; gap: 5px; min-width: 0; font-size: 13px; font-weight: 550; color: var(--muted); }
 label.check { display: flex; gap: 8px; align-items: center; color: var(--ink); }
-select, input[type=number], input[type=text] { font: inherit; padding: 7px 9px; border: 1px solid var(--line);
-  border-radius: 7px; background: var(--panel); color: var(--ink); width: 100%; }
+select, input[type=number], input[type=text], input[type=file] { min-width: 0; max-width: 100%; width: 100%;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); padding: 8px 10px; }
+input[type=file] { font-size: 12px; }
+input::file-selector-button { border: 0; border-radius: 5px; padding: 4px 7px; margin-right: 8px;
+  background: var(--soft); color: var(--accent); cursor: pointer; }
 .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
-button.act { font: inherit; padding: 8px 16px; border-radius: 7px; border: 1px solid var(--accent);
-  background: var(--accent); color: var(--accent-ink); cursor: pointer; font-weight: 600; }
-button.ghost { font: inherit; padding: 8px 16px; border-radius: 7px; border: 1px solid var(--line);
-  background: var(--panel); color: var(--ink); cursor: pointer; }
+button.act, button.ghost { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); font-size: 14px; font-weight: 620; }
+button.act { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }
+button.ghost { background: var(--panel); color: var(--ink); }
+button.act:hover:not(:disabled), button.ghost:hover:not(:disabled) { filter: brightness(.95); }
 button:disabled { opacity: .5; cursor: default; }
 .note { font-size: 13px; color: var(--warn); margin: 0; }
-.err { color: var(--bad); font-size: 13.5px; margin: 0; }
-.st { font-weight: 600; font-size: 13px; }
+.err { color: var(--bad); font-size: 13.5px; overflow-wrap: anywhere; }
+.st { font-weight: 650; font-size: 12px; border-radius: 99px; padding: 3px 8px; background: var(--bg); white-space: nowrap; }
 .st.running { color: var(--warn); } .st.finished { color: var(--ok); }
 .st.failed, .st.lost { color: var(--bad); } .st.stopped { color: var(--muted); }
 svg text { fill: var(--muted); font-size: 11px; }
-.chart { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; }
-.recording-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(250px, 1fr); gap: 12px; align-items: start; }
-.recording-grid h2 { margin-top: 0; }
-.recording-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.recording-list button { width: 100%; text-align: left; }
-.recording-list button[aria-pressed=true] { border-color: var(--accent); background: var(--soft); }
-.recording-list small { display: block; color: var(--muted); }
-.recording-player { margin-top: 14px; }
-.recording-player h2 { margin-bottom: 2px; }
+.chart { border: 1px solid var(--line); border-radius: 12px; padding: 12px; background: var(--panel); }
+.recording-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.recording-grid h2 { margin-top: 0; font-size: 17px; }
+.recording-list { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
+.recording-list button { width: 100%; text-align: left; overflow-wrap: anywhere; }
+.recording-list button[aria-pressed=true] { border-color: var(--accent); background: var(--soft); color: var(--accent); }
+.recording-list small { display: block; color: var(--muted); font-weight: 450; }
+.recording-player { margin-top: 16px; }
+.recording-player h2 { margin-bottom: 4px; overflow-wrap: anywhere; }
 .recording-source { overflow-wrap: anywhere; }
-.camera-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 14px 0; }
-.camera-grid figure { margin: 0; min-width: 0; }
-.camera-grid .camera-image { aspect-ratio: 4/3; background: var(--code); border-radius: 6px; overflow: hidden; }
+.camera-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 16px 0; }
+.camera-grid figure { margin: 0; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); }
+.camera-grid .camera-image { aspect-ratio: 4/3; background: #111b2e; overflow: hidden; }
 .camera-grid img { width: 100%; height: 100%; object-fit: contain; display: block; }
-.camera-grid figcaption { color: var(--muted); font-size: 13px; margin-top: 3px; }
-.playback { margin: 10px 0 18px; }
-.playback input { flex: 1; min-width: 100px; accent-color: var(--accent); }
-.playback output { font-variant-numeric: tabular-nums; }
-.series-panel { padding: 12px; border: 1px solid var(--line); border-radius: 7px; }
+.camera-grid figcaption { color: var(--ink); font-size: 12px; font-weight: 600; padding: 8px 10px; }
+.playback { margin: 12px 0 18px; }
+.playback input { flex: 1; min-width: 85px; accent-color: var(--accent); }
+.playback output, .live-grid output { font-variant-numeric: tabular-nums; }
+.series-panel { padding: 14px; border: 1px solid var(--line); border-radius: 11px; }
 .series-panel canvas { display: block; width: 100%; height: 190px; }
-.series-panel select, .review-row select { width: auto; max-width: 100%; }
+.series-panel select, .review-row select { width: auto; }
 .legend { font-size: 13px; color: var(--muted); }
 .legend span::before { display: inline-block; width: 16px; margin: 0 5px 3px 0; content: ""; border-top: 2px solid var(--accent); }
 .legend span + span::before { border-color: var(--warn); border-top-style: dashed; }
@@ -98,50 +171,101 @@ svg text { fill: var(--muted); font-size: 11px; }
 .live-card { margin-top: 14px; }
 .live-camera { position: relative; display: grid; place-items: center; }
 .live-camera img { position: absolute; inset: 0; }
-.live-camera span { color: var(--muted); font-size: 13px; }
-.live-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
-.live-grid output { display: block; color: var(--muted); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.job-result { margin: 12px 0; }
-@media (max-width: 680px) {
-  .recording-grid { grid-template-columns: minmax(0, 1fr); }
+.live-camera span { color: #c3cde0; font-size: 13px; }
+.live-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr)); }
+.live-grid output { display: block; color: var(--muted); overflow-wrap: anywhere; }
+#live-status { margin: 0; color: var(--muted); background: var(--panel); border: 1px solid var(--line); padding: 6px 10px; border-radius: 99px; font-size: 13px; }
+#export-status, #remote-job-status { overflow-wrap: anywhere; }
+.job-result { margin: 14px 0; }
+@media (max-width: 920px) {
+  .app { display: block; }
+  .sidebar { z-index: 2; display: block; height: auto; padding: 12px 18px 8px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .brand { padding: 0; margin: 0 0 10px; }
+  .brand-mark { flex-basis: 29px; height: 29px; font-size: 16px; border-radius: 7px; }
+  nav { display: flex; overflow: auto; scrollbar-width: thin; }
+  nav button { width: auto; flex: 0 0 auto; padding: 8px 10px; }
+  nav button span { display: none; }
+  .topline { min-height: 45px; }
+  main { padding-top: 24px; }
+  main section { scroll-margin-top: 195px; }
+}
+@media (max-width: 620px) {
+  .hero { grid-template-columns: minmax(0, 1fr); }
+  .hero-copy { padding-bottom: 15px; }
+  .robot-stage { margin-top: 0; }
+  nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); overflow: visible; }
+  nav button { width: 100%; justify-content: center; font-size: 12px; padding: 6px 2px; }
+  .recording-grid, .overview-info { grid-template-columns: minmax(0, 1fr); }
   .camera-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .camera-grid figure:first-child { grid-column: 1 / -1; }
+  .metrics { gap: 7px; }
+  .metrics .card { padding: 11px; }
+  .metrics span { font-size: 12px; }
+  .metrics strong { font-size: 24px; }
+  main { padding-left: 15px; padding-right: 15px; }
+  .card { padding: 15px; }
 }
 </style>
 </head>
 <body>
-<header><div class="bar">
-  <h1>Kuavo 训练台<small>本地训练任务管理</small></h1>
-  <nav role="tablist">
-    <button role="tab" data-tab="overview" aria-selected="true">概览</button>
-    <button role="tab" data-tab="live" aria-selected="false">实时机器人</button>
-    <button role="tab" data-tab="recordings" aria-selected="false">录制与回放</button>
-    <button role="tab" data-tab="datasets" aria-selected="false">数据集</button>
-    <button role="tab" data-tab="exports" aria-selected="false">导出</button>
-    <button role="tab" data-tab="train" aria-selected="false">新建训练</button>
-    <button role="tab" data-tab="jobs" aria-selected="false">任务</button>
+<div class="app">
+<header class="sidebar">
+  <div class="brand"><span class="brand-mark" aria-hidden="true">夸</span><h1>夸父具身训练台</h1></div>
+  <nav role="tablist" aria-label="训练台导航">
+    <button role="tab" data-tab="overview" aria-selected="true"><span aria-hidden="true">▦</span>概览</button>
+    <button role="tab" data-tab="live" aria-selected="false"><span aria-hidden="true">◎</span>实时机器人</button>
+    <button role="tab" data-tab="recordings" aria-selected="false"><span aria-hidden="true">▷</span>录制与回放</button>
+    <button role="tab" data-tab="datasets" aria-selected="false"><span aria-hidden="true">▤</span>数据集</button>
+    <button role="tab" data-tab="exports" aria-selected="false"><span aria-hidden="true">↗</span>导出</button>
+    <button role="tab" data-tab="train" aria-selected="false"><span aria-hidden="true">＋</span>新建训练</button>
+    <button role="tab" data-tab="jobs" aria-selected="false"><span aria-hidden="true">≡</span>任务</button>
   </nav>
-</div></header>
+</header>
+<div class="workspace">
+<div class="topline">
+  <div class="location"><span>工作台</span><span aria-hidden="true">/</span><strong id="page-location">概览</strong></div>
+  <span class="connection" id="service-state">正在连接本地服务</span>
+</div>
 <main>
   <p class="err" id="fatal" hidden></p>
 
   <section id="overview">
-    <h2>三条路线</h2>
-    <div class="grid">
-      <div class="card"><h3>SmolVLA<span class="tag">训练</span></h3>
-        <p>小型 VLA，冻结 VLM 只训动作专家。用来第一个跑通管线。</p>
-        <ol><li>抓水瓶数据 30 到 50 条</li><li>训练，几小时</li><li>真机闭环测成功率</li></ol></div>
-      <div class="card"><h3>GR00T<span class="tag">训练</span></h3>
-        <p>人形基座模型，训本体投影层和动作头。叠衣服的主力。</p>
-        <ol><li>复用抓水瓶数据微调</li><li>与 SmolVLA 对比</li><li>采叠衣服数据继续</li></ol></div>
-      <div class="card"><h3>ASPIRE<span class="tag">不训练</span></h3>
-        <p>智能体写控制程序并迭代修正。不经过本网站，只用于抓水瓶。</p>
-        <ol><li>封装感知和运动 API</li><li>仿真里迭代</li><li>上真机对比</li></ol></div>
+    <div class="hero">
+      <div class="hero-copy">
+        <p class="robot-maker">乐聚 · 夸父</p>
+        <h2>Kuavo 4 Pro</h2>
+        <p>从 Quest 遥操采集到双臂与灵巧手的策略训练。</p>
+        <div class="row">
+          <button class="act" type="button" data-open-tab="live">查看实时机器人 <span aria-hidden="true">↗</span></button>
+          <button class="ghost" type="button" data-open-tab="recordings">导入录制</button>
+        </div>
+        <ul class="robot-specs">
+          <li><strong>3 路</strong> 相机</li><li><strong>28</strong> 个关节</li><li><strong>15 Hz</strong> 训练帧率</li>
+        </ul>
+      </div>
+      <div class="robot-stage">
+        <img src="/assets/kuavo-4-pro.png" alt="乐聚夸父 Kuavo 4 Pro 人形机器人">
+        <button class="sensor-link sensor-head" type="button" data-camera-target="head_cam_h"><span>头部相机</span></button>
+        <button class="sensor-link sensor-right" type="button" data-camera-target="wrist_cam_r"><span>右腕相机</span></button>
+        <button class="sensor-link sensor-left" type="button" data-camera-target="wrist_cam_l"><span>左腕相机</span></button>
+      </div>
+    </div>
+    <div class="metrics" aria-label="本机统计">
+      <div class="card"><span>数据集</span><strong id="dataset-count">—</strong></div>
+      <div class="card"><span>任务总数</span><strong id="job-count">—</strong></div>
+      <div class="card"><span>运行中</span><strong id="running-count">—</strong></div>
     </div>
     <h2>本机环境</h2>
-    <div class="card"><dl class="kv" id="env"></dl></div>
-    <h2>当前状态</h2>
-    <div class="card"><dl class="kv" id="counts"></dl></div>
+    <div class="overview-info">
+      <div class="card"><h3>运行环境</h3><dl class="kv" id="env"></dl></div>
+      <div class="card"><h3>存储位置</h3><dl class="kv" id="counts"></dl></div>
+    </div>
+    <h2>训练与研究路线</h2>
+    <div class="grid route-grid">
+      <div class="card"><h3>SmolVLA</h3><p>冻结 VLM、微调动作专家，先验证抓水瓶的采集与训练流程。</p></div>
+      <div class="card"><h3>GR00T N1.7</h3><p>微调本体投影层和动作头，覆盖抓水瓶与叠衣服任务。</p></div>
+      <div class="card"><h3>ASPIRE</h3><p>在训练台外用控制程序验证抓水瓶任务。</p></div>
+    </div>
   </section>
 
   <section id="live" hidden>
@@ -172,6 +296,7 @@ svg text { fill: var(--muted); font-size: 11px; }
   </section>
 
   <section id="recordings" hidden>
+    <h2>录制与回放</h2>
     <div class="recording-grid">
       <div class="card">
         <div class="row" style="justify-content:space-between;margin-bottom:8px">
@@ -259,7 +384,7 @@ svg text { fill: var(--muted); font-size: 11px; }
 
   <section id="train" hidden>
     <h2>新建训练</h2>
-    <form id="form">
+    <form class="card" id="form">
       <label>模型<select id="tpl"></select></label>
       <p class="note" id="tplnote" hidden></p>
       <label id="dswrap">数据集<select id="ds"></select></label>
@@ -284,7 +409,7 @@ svg text { fill: var(--muted); font-size: 11px; }
       <p id="remote-job-status" role="status"></p>
     </div>
     <div id="joblist"></div>
-    <div id="detail" hidden>
+    <div class="card" id="detail" hidden>
       <h2 id="dtitle"></h2>
       <div class="row" style="margin-bottom:10px">
         <span class="st" id="dstatus"></span>
@@ -299,6 +424,8 @@ svg text { fill: var(--muted); font-size: 11px; }
     </div>
   </section>
 </main>
+</div>
+</div>
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -315,19 +442,38 @@ const fmtTime = t => t ? new Date(t * 1000).toLocaleString("zh-CN", {hour12:fals
 const quote = a => /^[\w@%+=:,./-]+$/.test(a) ? a : "'" + a.replace(/'/g, "'\\''") + "'";
 
 function showTab(name) {
-  document.querySelectorAll("nav button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === name));
+  document.querySelectorAll("nav button").forEach(b => {
+    const active = b.dataset.tab === name;
+    b.setAttribute("aria-selected", active);
+    if (active) $("page-location").textContent = b.lastChild.textContent.trim();
+  });
   document.querySelectorAll("main section").forEach(s => s.hidden = s.id !== name);
+  window.scrollTo(0, 0);
   try { localStorage.setItem("tab", name); } catch (e) {}
   document.dispatchEvent(new CustomEvent("kuavo-tab", {detail: name}));
   refresh();
 }
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => showTab(b.dataset.tab));
+document.querySelectorAll("[data-open-tab]").forEach(b => b.onclick = () => showTab(b.dataset.openTab));
+document.querySelectorAll("[data-camera-target]").forEach(button => {
+  button.onclick = () => {
+    showTab("live");
+    const camera = $("live-cameras").querySelector(`[data-camera="${button.dataset.cameraTarget}"]`);
+    camera.tabIndex = -1;
+    camera.focus({preventScroll: true});
+    camera.scrollIntoView({block: "nearest"});
+  };
+});
 
 async function refresh() {
   try {
     data = await api("/api/overview");
     $("fatal").hidden = true;
+    $("service-state").dataset.state = "online";
+    $("service-state").textContent = "本地服务在线";
   } catch (e) {
+    $("service-state").dataset.state = "offline";
+    $("service-state").textContent = "本地服务不可用";
     $("fatal").textContent = "无法读取服务状态：" + e.message; $("fatal").hidden = false; return;
   }
   renderOverview(); renderDatasets(); renderForm();
@@ -339,12 +485,14 @@ function renderOverview() {
   $("env").innerHTML =
     `<dt>Python</dt><dd>${esc(e.python)}（${esc(e.platform)}）</dd>` +
     `<dt>显卡</dt><dd>${e.gpus.length ? e.gpus.map(esc).join("<br>") : "未检测到 NVIDIA 显卡，这台机器不能训练模型"}</dd>` +
-    `<dt>lerobot</dt><dd>${e.lerobot_train ? esc(e.lerobot_train) : "未安装，SmolVLA 训练无法启动"}</dd>`;
+    `<dt>训练命令</dt><dd>${e.lerobot_train ? esc(e.lerobot_train) : "当前环境找不到 lerobot-train"}</dd>`;
   const running = data.jobs.filter(j => j.status === "running").length;
+  $("dataset-count").textContent = data.datasets.length;
+  $("job-count").textContent = data.jobs.length;
+  $("running-count").textContent = running;
   $("counts").innerHTML =
-    `<dt>数据集</dt><dd>${data.datasets.length} 个</dd>` +
-    `<dt>任务</dt><dd>共 ${data.jobs.length} 个，运行中 ${running} 个</dd>` +
-    `<dt>输出目录</dt><dd><code>${esc(data.runs_path)}</code></dd>`;
+    `<dt>数据集</dt><dd><code>${esc(data.datasets_path)}</code></dd>` +
+    `<dt>训练输出</dt><dd><code>${esc(data.runs_path)}</code></dd>`;
 }
 
 function renderDatasets() {
