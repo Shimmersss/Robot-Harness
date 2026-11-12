@@ -1,0 +1,254 @@
+#!/usr/bin/env bash
+set -eo pipefail
+
+workspace=/home/lab/kuavo-ros-opensource
+controller_session=humanoid_robot
+quest_session=vr_remote_control
+controller_pattern='[/]roslaunch .*load_kuavo_real[^ ]*[.]launch( |$)'
+hardware_pattern='[/]nodelet (manager __name:=nodelet_manager|load (HardwareNodelet|HumanoidControllerNodelet))'
+quest_pattern='[/]roslaunch .*launch_quest3_ik[.]launch( |$)'
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+record_dir="$script_dir/../record"
+
+usage() {
+    cat <<'HELP'
+用法：
+  quest_session.sh start [Quest IPv4]
+  quest_session.sh status
+  quest_session.sh record <任务名> [最长秒数 | --unlimited]
+  quest_session.sh check <bag 路径>
+  quest_session.sh stop-vr
+
+录制默认最多 30 秒。加 --unlimited 后按 Ctrl+C 停止并保存。
+HELP
+}
+
+fail() {
+    printf '%s\n' "$*" >&2
+    exit 1
+}
+
+setup_ros() {
+    export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/sbin:/usr/local/bin
+    unset PYTHONHOME PYTHONPATH
+    # shellcheck disable=SC1091
+    source "$workspace/devel/setup.bash"
+    export ROBOT_VERSION=45 ROS_MASTER_URI=http://kuavo_master:11311
+    export ROS_IP=kuavo_master ROS_HOSTNAME=kuavo_master
+}
+
+setup_drake() {
+    export PYTHONPATH="/opt/drake/lib/python3.8/site-packages${PYTHONPATH:+:$PYTHONPATH}"
+    export LD_LIBRARY_PATH="/opt/drake/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+}
+
+launch_in_tmux() {
+    local session=$1 window=$2 kind=$3
+    shift 3
+    local -a target
+    if sudo -n tmux has-session -t "=$session" 2>/dev/null; then
+        target=(new-window -t "$session:")
+    else
+        target=(new-session -d -s "$session")
+    fi
+    sudo -n tmux "${target[@]}" -n "$window-$(date +%H%M%S)" -c "$workspace" \
+        /bin/bash --noprofile --norc "$script_dir/quest_session.sh" _launch "$kind" "$@"
+}
+
+confirm() {
+    local answer
+    [[ -t 0 ]] || fail '请在现场可交互的下位机终端操作。'
+    read -r -p "$1 输入 YES 继续：" answer && [[ $answer == YES ]] ||
+        fail '已取消。'
+}
+
+has_sample() {
+    timeout 3 rostopic echo -n 1 "$1" >/dev/null 2>&1
+}
+
+controller_running() {
+    local pids
+    pids=$(pgrep -f "$controller_pattern") && [[ $pids =~ ^[0-9]+$ ]]
+}
+
+standing() {
+    controller_running &&
+        [[ $(timeout 3 rosparam get /hardware/is_ready 2>/dev/null) == 1 ]] &&
+        timeout 3 rosservice call /humanoid_get_current_gait_name 2>/dev/null |
+            grep -Eq '^gait_name: "?stance"?$' &&
+        has_sample /humanoid_mpc_observation
+}
+
+waiting_to_stand() {
+    controller_running &&
+        [[ $(timeout 3 rosparam get /hardware/is_ready 2>/dev/null) == 0 ]] &&
+        [[ $(timeout 3 rosservice type /humanoid_controller/real_initial_start 2>/dev/null) == std_srvs/Trigger ]] &&
+        has_sample /sensors_data_raw
+}
+
+motors_clear() {
+    timeout 4 rostopic echo -n 1 /sensor_data_motor/motor_error_code/data |
+        python3 -c '
+import sys
+import yaml
+
+values = next(yaml.safe_load_all(sys.stdin), None)
+valid = isinstance(values, list) and len(values) == 28 and all(value == 0 for value in values)
+sys.exit(0 if valid else 1)
+'
+}
+
+wait_for() {
+    local deadline=$((SECONDS + $1))
+    while (( SECONDS < deadline )); do
+        if "$2"; then return 0; fi
+        sleep 1
+    done
+    return 1
+}
+
+start_session() {
+    local quest_ip=${1-} controller_pids quest_pids reply
+    local -a quest_args=()
+    if [[ -n $quest_ip ]]; then
+        python3 -c 'import ipaddress, sys; ipaddress.IPv4Address(sys.argv[1])' "$quest_ip" 2>/dev/null ||
+            fail '请填写头显 Wi-Fi 设置中的 IPv4 地址。'
+        quest_args=("ip_address:=$quest_ip")
+    fi
+    controller_pids=$(pgrep -f "$controller_pattern" || true)
+    quest_pids=$(pgrep -f "$quest_pattern" || true)
+    [[ -z $controller_pids || $controller_pids =~ ^[0-9]+$ ]] || fail '发现多套实机控制器。'
+    [[ -z $quest_pids || $quest_pids =~ ^[0-9]+$ ]] || fail '发现多套 Quest 进程。'
+    if [[ -n $quest_pids && -n $quest_ip ]]; then
+        ps -p "$quest_pids" -o args= | grep -Fq "ip_address:=$quest_ip" ||
+            fail '现有 Quest 进程使用其他连接配置。需要切换时请先执行 stop-vr。'
+    fi
+    timeout 3 rosparam list >/dev/null || fail '无法连接下位机 ROS 主节点。'
+    if [[ -z $controller_pids ]]; then
+        [[ -z $quest_pids ]] || fail '控制器已退出但 Quest 仍在运行。请先执行 stop-vr。'
+        if pgrep -f "$hardware_pattern" >/dev/null; then
+            fail '仍有硬件节点在运行，请查看现有控制台。'
+        fi
+        confirm '确认机器人已吊挂、现场急停在手，允许启动一套实机控制器。'
+        if pgrep -f "$controller_pattern|$hardware_pattern" >/dev/null; then
+            fail '确认期间发现已有控制器或硬件进程。'
+        fi
+        launch_in_tmux "$controller_session" controller controller
+        echo '已启动控制器，等待硬件反馈。'
+    fi
+    if ! standing; then
+        [[ $(timeout 3 rosparam get /hardware/is_ready 2>/dev/null || true) != 1 ]] ||
+            fail '控制器已就绪，但尚未确认站立步态，请检查现场状态。'
+        wait_for 45 waiting_to_stand ||
+            fail '未等到站立服务和关节反馈。请检查 humanoid_robot 控制台。'
+        confirm '确认双脚落点平整、吊挂与急停就绪，允许触发一次站立。'
+        if ! waiting_to_stand || ! motors_clear; then
+            fail '未确认准备状态或 28 项电机错误码全为零。'
+        fi
+        reply=$(timeout 8 rosservice call /humanoid_controller/real_initial_start) ||
+            fail '站立调用异常，请检查现场姿态和控制台。'
+        printf '%s\n' "$reply"
+        grep -Eq '^success: [Tt]rue$' <<<"$reply" || fail '站立服务返回失败。'
+        wait_for 20 standing || fail '机器人未进入站立状态，请检查控制台。'
+        sleep 3
+        standing || fail '站立未保持，请检查控制台。'
+    fi
+    if ! standing || ! motors_clear; then
+        fail '未确认站立或电机反馈。'
+    fi
+    if [[ -z $quest_pids ]]; then
+        setup_drake
+        python3 -c 'from pydrake.all import MultibodyPlant' ||
+            fail '无法加载本机的 Drake Python 3.8 绑定。'
+        launch_in_tmux "$quest_session" quest quest "${quest_args[@]}"
+    fi
+    echo '机器人已站稳。打开 KUAVO_HAND_TRACK_MR，等待骨骼数据。'
+    wait_for 30 quest_ready ||
+        fail '未确认 Quest 骨骼帧或 IK 节点，请查看 vr_remote_control 控制台。'
+    echo 'Quest 已连通。准备好演示后运行 record。'
+}
+
+quest_ready() {
+    timeout 3 rosnode ping -c 1 /ik_ros_uni >/dev/null 2>&1 &&
+        has_sample /leju_quest_bone_poses
+}
+
+stop_vr() {
+    local pids process_tty pane_ttys
+    pids=$(pgrep -f "$quest_pattern" || true)
+    if [[ -z $pids ]]; then
+        echo 'Quest 遥操已停止。'
+        return
+    fi
+    [[ $pids =~ ^[0-9]+$ ]] || fail '发现多套 Quest 进程，请查看原 VR 窗口。'
+    process_tty=$(ps -p "$pids" -o tty= | tr -d '[:space:]')
+    pane_ttys=$(sudo -n tmux list-panes -s -t "$quest_session" -F '#{pane_tty}')
+    grep -Fxq "/dev/$process_tty" <<<"$pane_ttys" ||
+        fail 'Quest 进程在其他终端，请在原 VR 窗口按 Ctrl+C。'
+    sudo -n kill -INT "$pids"
+    for ((attempt=0; attempt<20; attempt++)); do
+        if ! kill_process_exists "$pids"; then
+            echo 'Quest 遥操已停止。'
+            return
+        fi
+        sleep 1
+    done
+    fail 'Quest 退出超时，请查看 VR 控制台。'
+}
+
+kill_process_exists() {
+    ps -p "$1" -o pid= >/dev/null
+}
+
+command=${1-}
+case $command in
+    -h|--help|'') usage; exit 0 ;;
+    start) [[ $# -le 2 ]] || fail 'start 最多接受一个 Quest IPv4 参数。' ;;
+    status|stop-vr) [[ $# -eq 1 ]] || fail "$command 不接受参数。" ;;
+    record) [[ $# -ge 2 && $# -le 3 ]] || fail '用法：record <任务名> [最长秒数 | --unlimited]' ;;
+    check) [[ $# -eq 2 ]] || fail 'check 需要一个 bag 路径。' ;;
+    _launch) [[ $# -ge 2 && $EUID -eq 0 ]] || fail '这是 root 控制台的启动入口。' ;;
+    *) usage >&2; exit 2 ;;
+esac
+shift
+setup_ros
+
+case $command in
+    _launch)
+        case $1 in
+            controller)
+                exec roslaunch humanoid_controllers load_kuavo_real.launch joystick_type:=h12 start_way:=manual
+                ;;
+            quest)
+                shift
+                setup_drake
+                exec roslaunch noitom_hi5_hand_udp_python launch_quest3_ik.launch use_cpp_incremental_ik:=false "$@"
+                ;;
+            *) fail '未知的启动类型。' ;;
+        esac
+        ;;
+    start|stop-vr)
+        [[ $EUID -ne 0 ]] || fail '请以 lab 用户运行此命令。'
+        exec 9>"$HOME/kuavo_vla/.quest_session.lock"
+        flock -n 9 || fail '另一条 Quest 启停命令正在运行。'
+        if [[ $command == start ]]; then start_session "$@"; else stop_vr; fi
+        ;;
+    status)
+        if controller_running; then echo '实机控制器运行中。'; else echo '未发现唯一的实机控制器进程。'; fi
+        if standing; then echo '站立反馈正常。'; else echo '未确认站立反馈。'; fi
+        if quest_ready; then echo 'Quest 骨骼帧和 IK 正常。'; else echo '未确认 Quest 骨骼帧和 IK。'; fi
+        ;;
+    record)
+        [[ $EUID -ne 0 ]] || fail '请以 lab 用户录制。'
+        standing || fail '未确认站立反馈。'
+        motors_clear || fail '未确认 28 项电机错误码全为零。'
+        quest_ready || fail '未确认 Quest 骨骼帧和 IK。'
+        if [[ ${2-} == --unlimited ]]; then
+            exec "$record_dir/record_episode.sh" "$1"
+        fi
+        exec "$record_dir/record_episode.sh" "$1" "${2:-30}"
+        ;;
+    check)
+        exec python3 "$record_dir/check_bag.py" --require-continuous "$1"
+        ;;
+esac

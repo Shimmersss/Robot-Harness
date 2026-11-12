@@ -55,7 +55,7 @@ pre { background: var(--code); padding: 12px; border-radius: 8px; margin: 8px 0;
 form { display: grid; gap: 12px; max-width: 560px; }
 label { display: grid; gap: 4px; font-size: 13.5px; color: var(--muted); }
 label.check { display: flex; gap: 8px; align-items: center; color: var(--ink); }
-select, input[type=number] { font: inherit; padding: 7px 9px; border: 1px solid var(--line);
+select, input[type=number], input[type=text] { font: inherit; padding: 7px 9px; border: 1px solid var(--line);
   border-radius: 7px; background: var(--panel); color: var(--ink); width: 100%; }
 .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 button.act { font: inherit; padding: 8px 16px; border-radius: 7px; border: 1px solid var(--accent);
@@ -70,6 +70,43 @@ button:disabled { opacity: .5; cursor: default; }
 .st.failed, .st.lost { color: var(--bad); } .st.stopped { color: var(--muted); }
 svg text { fill: var(--muted); font-size: 11px; }
 .chart { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; }
+.recording-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(250px, 1fr); gap: 12px; align-items: start; }
+.recording-grid h2 { margin-top: 0; }
+.recording-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.recording-list button { width: 100%; text-align: left; }
+.recording-list button[aria-pressed=true] { border-color: var(--accent); background: var(--soft); }
+.recording-list small { display: block; color: var(--muted); }
+.recording-player { margin-top: 14px; }
+.recording-player h2 { margin-bottom: 2px; }
+.recording-source { overflow-wrap: anywhere; }
+.camera-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 14px 0; }
+.camera-grid figure { margin: 0; min-width: 0; }
+.camera-grid .camera-image { aspect-ratio: 4/3; background: var(--code); border-radius: 6px; overflow: hidden; }
+.camera-grid img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.camera-grid figcaption { color: var(--muted); font-size: 13px; margin-top: 3px; }
+.playback { margin: 10px 0 18px; }
+.playback input { flex: 1; min-width: 100px; accent-color: var(--accent); }
+.playback output { font-variant-numeric: tabular-nums; }
+.series-panel { padding: 12px; border: 1px solid var(--line); border-radius: 7px; }
+.series-panel canvas { display: block; width: 100%; height: 190px; }
+.series-panel select, .review-row select { width: auto; max-width: 100%; }
+.legend { font-size: 13px; color: var(--muted); }
+.legend span::before { display: inline-block; width: 16px; margin: 0 5px 3px 0; content: ""; border-top: 2px solid var(--accent); }
+.legend span + span::before { border-color: var(--warn); border-top-style: dashed; }
+.review-row { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-top: 16px; }
+.recording-player details { margin-top: 14px; }
+.live-card { margin-top: 14px; }
+.live-camera { position: relative; display: grid; place-items: center; }
+.live-camera img { position: absolute; inset: 0; }
+.live-camera span { color: var(--muted); font-size: 13px; }
+.live-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+.live-grid output { display: block; color: var(--muted); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.job-result { margin: 12px 0; }
+@media (max-width: 680px) {
+  .recording-grid { grid-template-columns: minmax(0, 1fr); }
+  .camera-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .camera-grid figure:first-child { grid-column: 1 / -1; }
+}
 </style>
 </head>
 <body>
@@ -77,7 +114,10 @@ svg text { fill: var(--muted); font-size: 11px; }
   <h1>Kuavo 训练台<small>本地训练任务管理</small></h1>
   <nav role="tablist">
     <button role="tab" data-tab="overview" aria-selected="true">概览</button>
+    <button role="tab" data-tab="live" aria-selected="false">实时机器人</button>
+    <button role="tab" data-tab="recordings" aria-selected="false">录制与回放</button>
     <button role="tab" data-tab="datasets" aria-selected="false">数据集</button>
+    <button role="tab" data-tab="exports" aria-selected="false">导出</button>
     <button role="tab" data-tab="train" aria-selected="false">新建训练</button>
     <button role="tab" data-tab="jobs" aria-selected="false">任务</button>
   </nav>
@@ -104,10 +144,117 @@ svg text { fill: var(--muted); font-size: 11px; }
     <div class="card"><dl class="kv" id="counts"></dl></div>
   </section>
 
+  <section id="live" hidden>
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0">实时机器人</h2>
+      <p id="live-status" role="status">正在连接…</p>
+    </div>
+    <p id="live-error" class="err" hidden></p>
+    <div class="camera-grid" id="live-cameras">
+      <figure data-camera="head_cam_h"><div class="camera-image live-camera"><span>等待画面</span></div><figcaption>头部相机</figcaption></figure>
+      <figure data-camera="wrist_cam_l"><div class="camera-image live-camera"><span>等待画面</span></div><figcaption>左腕相机</figcaption></figure>
+      <figure data-camera="wrist_cam_r"><div class="camera-image live-camera"><span>等待画面</span></div><figcaption>右腕相机</figcaption></figure>
+    </div>
+    <div class="card live-card">
+      <h3>机器人状态</h3>
+      <dl class="kv">
+        <dt>控制器就绪</dt><dd id="live-ready">—</dd>
+        <dt>手臂模式</dt><dd id="live-mode">—</dd>
+        <dt>电机故障</dt><dd id="live-faults">—</dd>
+      </dl>
+    </div>
+    <div class="live-grid live-card">
+      <div class="card"><h3>关节反馈（弧度）</h3><output id="live-joints">—</output></div>
+      <div class="card"><h3>灵巧手反馈</h3><output id="live-hands">—</output></div>
+      <div class="card"><h3>手臂目标角（度）</h3><output id="live-arm-command">—</output></div>
+      <div class="card"><h3>灵巧手指令</h3><output id="live-hand-command">—</output></div>
+    </div>
+  </section>
+
+  <section id="recordings" hidden>
+    <div class="recording-grid">
+      <div class="card">
+        <div class="row" style="justify-content:space-between;margin-bottom:8px">
+          <h2 style="margin:0">录制列表</h2>
+          <button type="button" class="ghost" id="recording-refresh">刷新</button>
+        </div>
+        <ul class="recording-list" id="recording-list"></ul>
+        <p id="recording-empty" hidden>暂无已导入的录制。</p>
+      </div>
+      <div class="card">
+        <h2>导入录制</h2>
+        <form id="bag-import">
+          <label>Bag 文件<select id="bag-file" required></select></label>
+          <label>或从电脑选择 .bag<input id="bag-upload" type="file" accept=".bag"></label>
+          <p id="bag-empty" hidden>可选择电脑上的 .bag 文件上传。</p>
+          <label>任务描述<input id="bag-task" type="text" maxlength="500" required placeholder="pick up the water bottle"></label>
+          <div><button class="act" id="bag-submit" type="submit">导入</button></div>
+        </form>
+        <p id="bag-status" role="status"></p>
+      </div>
+    </div>
+    <p class="err" id="recording-error" role="alert" hidden></p>
+    <article class="card recording-player" id="recording-player" hidden>
+      <h2 id="recording-title"></h2>
+      <p id="recording-source" class="recording-source"></p>
+      <p id="recording-summary"></p>
+      <button type="button" class="ghost" id="export-recording" hidden>转换这段录制</button>
+      <p id="frame-status" role="status" hidden></p>
+      <div id="recording-media" hidden>
+        <div class="camera-grid" id="recording-cameras"></div>
+        <div class="row playback">
+          <button class="act" id="play-recording" type="button">播放</button>
+          <input id="recording-position" type="range" min="0" step="1" value="0" aria-label="回放进度">
+          <output id="recording-time" for="recording-position"></output>
+        </div>
+        <div class="series-panel">
+          <div class="row" style="justify-content:space-between">
+            <label>关节<select id="recording-joint"></select></label>
+            <div class="row legend"><span>状态反馈</span><span>动作指令</span></div>
+          </div>
+          <canvas id="recording-chart" role="img" aria-label="状态与动作曲线"></canvas>
+          <p id="recording-values"></p>
+        </div>
+      </div>
+      <details>
+        <summary>话题检查</summary>
+        <div class="scroll" id="recording-topics"></div>
+      </details>
+      <form id="recording-review" class="review-row">
+        <label>抓取结果<select id="recording-outcome">
+          <option value="unreviewed">待复核</option><option value="success">成功</option><option value="failure">失败</option>
+        </select></label>
+        <button class="ghost" id="save-review" type="submit">保存复核</button>
+        <p id="review-status" role="status"></p>
+      </form>
+    </article>
+  </section>
+
   <section id="datasets" hidden>
     <h2>数据集</h2>
     <p style="color:var(--muted);font-size:13.5px;margin-top:0">扫描目录 <code id="dsroot"></code> 下的 LeRobot 格式数据集（含 <code>meta/info.json</code> 的文件夹）。</p>
     <div id="dslist"></div>
+  </section>
+
+  <section id="exports" hidden>
+    <h2>导出数据集</h2>
+    <div class="card">
+      <form id="export-form">
+        <label>目标格式<select id="export-format">
+          <option value="lerobot-v3">LeRobot v3</option>
+          <option value="groot-v2.1">GR00T v2.1</option>
+        </select></label>
+        <label><span id="export-source-label">录制</span><select id="export-source" required></select></label>
+        <label>数据集名称<input id="export-name" type="text" maxlength="64" required pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,63}"></label>
+        <p id="export-source-hint" hidden></p>
+        <div class="row">
+          <button class="act" id="export-submit" type="submit">开始导出</button>
+          <button class="ghost" id="export-show-datasets" type="button" hidden>查看数据集</button>
+        </div>
+      </form>
+      <p id="export-status" role="status"></p>
+      <p id="export-error" class="err" role="alert" hidden></p>
+    </div>
   </section>
 
   <section id="train" hidden>
@@ -132,6 +279,10 @@ svg text { fill: var(--muted); font-size: 11px; }
 
   <section id="jobs" hidden>
     <h2>任务</h2>
+    <div class="row">
+      <label>任务来源<select id="job-source"><option value="local">本机</option><option value="remote">训练机</option></select></label>
+      <p id="remote-job-status" role="status"></p>
+    </div>
     <div id="joblist"></div>
     <div id="detail" hidden>
       <h2 id="dtitle"></h2>
@@ -140,6 +291,9 @@ svg text { fill: var(--muted); font-size: 11px; }
         <button class="ghost" id="stop" hidden>停止</button>
       </div>
       <div class="chart" id="chart"></div>
+      <dl class="kv job-result" id="job-result"></dl>
+      <p class="err" id="job-failure" hidden></p>
+      <p id="dcheckpoint" hidden></p>
       <h2>命令</h2><pre id="dcmd"></pre>
       <h2>日志（末尾部分）</h2><pre id="dlog"></pre>
     </div>
@@ -149,7 +303,7 @@ svg text { fill: var(--muted); font-size: 11px; }
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const STATUS = {running:"运行中", finished:"已完成", failed:"失败", stopped:"已停止", lost:"中断（服务重启，结果未知）"};
-let data = null, selected = null, timer = null;
+let data = null, selected = null, timer = null, remoteJobs = [];
 
 async function api(path, body) {
   const res = await fetch(path, body ? {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)} : {});
@@ -164,6 +318,7 @@ function showTab(name) {
   document.querySelectorAll("nav button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === name));
   document.querySelectorAll("main section").forEach(s => s.hidden = s.id !== name);
   try { localStorage.setItem("tab", name); } catch (e) {}
+  document.dispatchEvent(new CustomEvent("kuavo-tab", {detail: name}));
   refresh();
 }
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => showTab(b.dataset.tab));
@@ -175,8 +330,8 @@ async function refresh() {
   } catch (e) {
     $("fatal").textContent = "无法读取服务状态：" + e.message; $("fatal").hidden = false; return;
   }
-  renderOverview(); renderDatasets(); renderForm(); renderJobs();
-  if (selected) loadDetail();
+  renderOverview(); renderDatasets(); renderForm();
+  if (!$("jobs").hidden) await refreshJobs();
 }
 
 function renderOverview() {
@@ -197,27 +352,38 @@ function renderDatasets() {
   if (!data.datasets.length) {
     $("dslist").innerHTML = `<div class="empty">还没有数据集。把转换好的 LeRobot 数据集文件夹放进上面的目录后刷新。</div>`; return;
   }
-  $("dslist").innerHTML = `<div class="scroll"><table><tr><th>名称</th><th>机器人</th><th>演示数</th><th>帧数</th><th>帧率</th><th>相机</th><th>状态/动作维度</th></tr>` +
-    data.datasets.map(d => `<tr><td>${esc(d.name)}</td><td>${esc(d.robot_type ?? "未知")}</td><td>${esc(d.episodes ?? "?")}</td>` +
+  const layers = [
+    ["LeRobot v3", data.datasets.filter(d => d.version === "v3.0")],
+    ["GR00T v2.1", data.datasets.filter(d => d.version === "v2.1")],
+    ["其他数据集", data.datasets.filter(d => !["v3.0", "v2.1"].includes(d.version))],
+  ];
+  $("dslist").innerHTML = layers.filter(([, items]) => items.length).map(([label, items]) =>
+    `<h2>${label}</h2><div class="scroll"><table><tr><th>名称</th><th>机器人</th><th>演示数</th><th>帧数</th><th>帧率</th><th>相机</th><th>状态/动作维度</th></tr>` +
+    items.map(d => `<tr><td>${esc(d.name)}</td><td>${esc(d.robot_type ?? "未知")}</td><td>${esc(d.episodes ?? "?")}</td>` +
       `<td>${esc(d.frames ?? "?")}</td><td>${esc(d.fps ?? "?")}</td><td>${d.cameras.length}</td>` +
-      `<td>${esc(JSON.stringify(d.state_dim ?? "?"))} / ${esc(JSON.stringify(d.action_dim ?? "?"))}</td></tr>`).join("") + `</table></div>`;
+      `<td>${esc(JSON.stringify(d.state_dim ?? "?"))} / ${esc(JSON.stringify(d.action_dim ?? "?"))}</td></tr>`).join("") + `</table></div>`).join("");
 }
 
 function renderForm() {
   const tpl = $("tpl"), keep = tpl.value;
   tpl.innerHTML = Object.entries(data.templates).map(([k, t]) => `<option value="${esc(k)}">${esc(t.label)}</option>`).join("");
   if (keep && data.templates[keep]) tpl.value = keep;
-  const dsKeep = $("ds").value;
-  $("ds").innerHTML = data.datasets.length
-    ? data.datasets.map(d => `<option>${esc(d.name)}</option>`).join("")
-    : `<option value="">（没有数据集）</option>`;
-  if (dsKeep) $("ds").value = dsKeep;
   onTemplate(false);
 }
 function onTemplate(resetOpts = true) {
   const t = data.templates[$("tpl").value]; if (!t) return;
   $("tplnote").textContent = t.note; $("tplnote").hidden = !t.note;
   $("dswrap").hidden = !t.needs_dataset;
+  const compatible = data.datasets.filter(item => !t.dataset_version || item.version === t.dataset_version);
+  const dataset = $("ds"), selectedDataset = dataset.value;
+  dataset.innerHTML = compatible.length
+    ? compatible.map(item => `<option>${esc(item.name)}</option>`).join("")
+    : `<option value="">（没有符合格式的数据集）</option>`;
+  if (compatible.some(item => item.name === selectedDataset)) dataset.value = selectedDataset;
+  if (resetOpts) {
+    $("steps").value = t.default_steps;
+    $("batch").value = t.default_batch;
+  }
   const box = $("opts");
   if (resetOpts || box.dataset.tpl !== $("tpl").value) {
     box.dataset.tpl = $("tpl").value;
@@ -244,17 +410,43 @@ $("form").onsubmit = async ev => {
   ev.preventDefault(); formError();
   try {
     const r = await api("/api/start", formBody());
+    $("job-source").value = "local";
     selected = r.job.id; showTab("jobs");
   } catch (e) { formError(e.message); }
 };
 
+async function refreshJobs() {
+  const source = $("job-source").value;
+  if (source === "remote") {
+    try {
+      const remote = await api("/api/training/jobs");
+      if ($("job-source").value !== source) return;
+      remoteJobs = remote.jobs;
+      $("remote-job-status").textContent = remote.gpus.join(" · ");
+    } catch (e) {
+      if ($("job-source").value !== source) return;
+      remoteJobs = [];
+      $("remote-job-status").textContent = e.message;
+    }
+  } else {
+    $("remote-job-status").textContent = "";
+  }
+  renderJobs();
+  if (selected) loadDetail();
+}
+$("job-source").onchange = () => {
+  selected = null;
+  $("detail").hidden = true;
+  refreshJobs();
+};
 function renderJobs() {
-  if (!data.jobs.length) {
+  const jobs = $("job-source").value === "remote" ? remoteJobs : data?.jobs || [];
+  if (!jobs.length) {
     $("joblist").innerHTML = `<div class="empty">还没有任务。到“新建训练”里启动一个，可以先用“管线自检”试流程。</div>`;
     $("detail").hidden = true; return;
   }
   $("joblist").innerHTML = `<div class="scroll"><table><tr><th>任务</th><th>模型</th><th>数据集</th><th>步数</th><th>开始时间</th><th>状态</th></tr>` +
-    data.jobs.map(j => `<tr class="pick ${j.id === selected ? "on" : ""}" data-id="${esc(j.id)}"><td><code>${esc(j.id)}</code></td>` +
+    jobs.map(j => `<tr class="pick ${j.id === selected ? "on" : ""}" data-id="${esc(j.id)}"><td><button type="button" class="ghost"><code>${esc(j.id)}</code></button></td>` +
       `<td>${esc(j.label)}</td><td>${esc(j.params.dataset || "无")}</td><td>${esc(j.params.steps)}</td>` +
       `<td>${esc(fmtTime(j.started))}</td><td><span class="st ${esc(j.status)}">${esc(STATUS[j.status] || j.status)}</span></td></tr>`).join("") + `</table></div>`;
   $("joblist").querySelectorAll("tr.pick").forEach(tr => tr.onclick = () => { selected = tr.dataset.id; renderJobs(); loadDetail(); });
@@ -262,24 +454,39 @@ function renderJobs() {
 
 async function loadDetail() {
   let d;
-  try { d = await api("/api/job?id=" + encodeURIComponent(selected)); }
-  catch (e) { $("detail").hidden = true; return; }
+  const id = selected, source = $("job-source").value;
+  const route = source === "remote" ? "/api/training/job" : "/api/job";
+  try { d = await api(route + "?id=" + encodeURIComponent(id)); }
+  catch (e) { if (id === selected && source === $("job-source").value) $("detail").hidden = true; return; }
+  if (id !== selected || source !== $("job-source").value) return;
   const j = d.job;
   $("detail").hidden = false;
   $("dtitle").textContent = j.label + " · " + j.id;
   $("dstatus").className = "st " + j.status;
   $("dstatus").textContent = (STATUS[j.status] || j.status) + (j.returncode != null ? `（退出码 ${j.returncode}）` : "");
-  $("stop").hidden = j.status !== "running";
+  $("stop").hidden = source === "remote" || j.status !== "running";
   $("dcmd").textContent = "cd " + quote(j.cwd) + "\n" + j.argv.map(quote).join(" ");
   const log = $("dlog"), atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 30;
   log.textContent = d.log || "（暂无输出）";
   if (atEnd) log.scrollTop = log.scrollHeight;
   $("chart").innerHTML = chart(d.points);
+  const result = d.summary || {};
+  const stats = [
+    ["训练进度", result.steps == null ? "未报告步数" : result.steps + " / " + result.total_steps],
+    ["最新 loss", result.latest_loss == null ? "未记录" : result.latest_loss],
+    ["学习率", result.learning_rate ?? "未记录"],
+    ["总耗时", result.seconds == null ? "—" : result.seconds.toFixed(1) + " 秒"],
+  ];
+  $("job-result").innerHTML = stats.map(([key, value]) => "<dt>" + esc(key) + "</dt><dd>" + esc(value) + "</dd>").join("");
+  $("job-failure").hidden = !result.error;
+  $("job-failure").textContent = result.error || "";
+  $("dcheckpoint").hidden = !d.checkpoint;
+  $("dcheckpoint").textContent = d.checkpoint ? "检查点 " + d.checkpoint : "";
 }
 $("stop").onclick = async () => { try { await api("/api/stop", {id: selected}); } catch (e) {} refresh(); };
 
 function chart(pts) {
-  if (pts.length < 2) return `<div class="empty" style="border:0">日志里还没有解析到 loss 数值。</div>`;
+  if (!pts.length) return `<div class="empty" style="border:0">这次任务还没有 loss 记录。</div>`;
   const W = 720, H = 264, L = 52, R = 14, T = 14, B = 54;
   const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
   const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(0, ...ys), y1 = Math.max(...ys) * 1.05 || 1;
@@ -302,7 +509,11 @@ function chart(pts) {
 timer = setInterval(() => { if (!document.hidden) refresh(); }, 2500);
 let first = "overview";
 try { first = localStorage.getItem("tab") || first; } catch (e) {}
-showTab($(first) ? first : "overview");
+if (["#live", "#recordings", "#exports", "#jobs"].includes(location.hash)) first = location.hash.slice(1);
+showTab(document.querySelector("nav button[data-tab='" + CSS.escape(first) + "']") ? first : "overview");
 </script>
+<script src="/recordings.js" defer></script>
+<script src="/exports.js" defer></script>
+<script src="/live.js" defer></script>
 </body>
 </html>

@@ -1,0 +1,12 @@
+# LeRobot 的数据读写依赖。另以 --no-deps 安装 lerobot==0.4.4。
+accelerate==1.15.0
+av==15.1.0
+datasets==4.8.5
+huggingface-hub==0.36.2
+jsonlines==4.0.0
+numpy==2.2.6
+packaging==25.0
+pillow==13.0.0
+pyarrow==26.0.1
+torch==2.10.0
+torchvision==0.25.0

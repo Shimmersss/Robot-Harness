@@ -1,0 +1,107 @@
+"use strict";
+
+(() => {
+  const form = $("export-form");
+  const format = $("export-format");
+  const source = $("export-source");
+  const name = $("export-name");
+  const submit = $("export-submit");
+  const status = $("export-status");
+  const error = $("export-error");
+  const hint = $("export-source-hint");
+  const showDatasets = $("export-show-datasets");
+  let busy = false;
+  let loadVersion = 0;
+
+  function showError(message = "") {
+    error.textContent = message;
+    error.hidden = !message;
+  }
+
+  async function loadSources(preferred = source.value) {
+    const request = ++loadVersion;
+    const fromBag = format.value === "lerobot-v3";
+    $("export-source-label").textContent = fromBag ? "录制" : "LeRobot v3 数据集";
+    source.disabled = true;
+    submit.disabled = true;
+    hint.hidden = true;
+    try {
+      const options = fromBag
+        ? (await api("/api/episodes")).episodes.filter(item => item.quality === "passed" && item.frame_count)
+          .map(item => ({
+            value: item.id,
+            label: item.task + " · " + item.duration_s.toFixed(1) + " 秒 · " + item.file,
+            outcome: item.outcome,
+          }))
+        : (await api("/api/overview")).datasets.filter(item => item.version === "v3.0")
+          .map(item => ({value: item.name, label: item.name}));
+      if (request !== loadVersion) return;
+      source.replaceChildren(...options.map(item => {
+        const option = new Option(item.label, item.value);
+        if (item.outcome) option.dataset.outcome = item.outcome;
+        return option;
+      }));
+      if (options.some(item => item.value === preferred)) source.value = preferred;
+      if (!options.length) {
+        hint.textContent = fromBag ? "先导入并检查一段录制。" : "先导出一份 LeRobot v3 数据集。";
+        hint.hidden = false;
+      } else {
+        updateHint();
+      }
+      source.disabled = busy || !options.length;
+      submit.disabled = busy || !options.length;
+    } catch (e) {
+      if (request === loadVersion) showError(e.message);
+    }
+  }
+
+  function updateHint() {
+    const outcome = source.selectedOptions[0]?.dataset.outcome;
+    hint.hidden = !outcome || outcome === "success";
+    hint.textContent = outcome === "failure"
+      ? "这段录制的抓取复核为失败。导出的结果保留该标记。"
+      : "这段录制仍待人工复核，导出的结果保留该标记。";
+  }
+
+  format.onchange = () => { showError(); loadSources(""); };
+  source.onchange = updateHint;
+  showDatasets.onclick = () => showTab("datasets");
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (busy || !source.value) return;
+    const payload = {format: format.value, source: source.value, name: name.value.trim()};
+    busy = true;
+    format.disabled = source.disabled = name.disabled = submit.disabled = true;
+    status.textContent = "正在导出图像、动作和元数据…";
+    showDatasets.hidden = true;
+    showError();
+    let preferred = payload.source;
+    try {
+      const result = await api("/api/datasets/export", payload);
+      status.textContent = result.name + " 已保存 · " + result.frames + " 帧 · " + result.path;
+      showDatasets.hidden = false;
+      if (payload.format === "lerobot-v3") {
+        format.value = "groot-v2.1";
+        preferred = result.name;
+        name.value = result.name.slice(0, 53) + "-groot-v21";
+      }
+    } catch (e) {
+      status.textContent = "";
+      showError(e.message);
+    } finally {
+      busy = false;
+      format.disabled = name.disabled = false;
+      await loadSources(preferred);
+    }
+  };
+  document.addEventListener("kuavo-tab", event => {
+    if (event.detail === "exports") loadSources();
+  });
+  document.addEventListener("kuavo-export-episode", event => {
+    if (busy) return;
+    format.value = "lerobot-v3";
+    showError();
+    loadSources(event.detail);
+  });
+  if (!$("exports").hidden) loadSources();
+})();

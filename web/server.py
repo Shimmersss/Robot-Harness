@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Kuavo 训练网站的本地服务。只依赖 Python 标准库。
+"""Kuavo 训练网站的本地服务。导入 bag 时需要 rosbags。
 
 用法: python3 web/server.py [--host 127.0.0.1] [--port 8765]
 
@@ -13,6 +13,8 @@ import shutil
 import signal
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
+from threading import Lock
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -20,7 +22,15 @@ from urllib.parse import parse_qs, urlparse
 
 WEB = Path(__file__).resolve().parent
 ROOT = WEB.parent
+if not __package__:
+    sys.path.insert(0, str(ROOT))
+
+from web import episodes, live, training_view
+from pipeline.convert.export_dataset import ExportError, write_groot, write_lerobot
+from pipeline.gr00t import training as groot_training
+
 PROCS = {}  # job id -> Popen，仅限本次服务启动的任务
+EXPORT_LOCK = Lock()
 
 STEP_RE = re.compile(r"\bstep['\"]?\s*[:=]\s*(\d+(?:\.\d+)?)([KkMm]?)")
 LOSS_RE = re.compile(r"\bloss['\"]?\s*[:=]\s*([0-9]*\.?[0-9]+(?:[eE][-+]?\d+)?)")
@@ -30,6 +40,11 @@ def load_config():
     cfg = json.loads((WEB / "commands.json").read_text(encoding="utf-8"))
     cfg["datasets_path"] = (ROOT / cfg.get("datasets_root", "datasets")).resolve()
     cfg["runs_path"] = (ROOT / cfg.get("runs_root", "runs")).resolve()
+    cfg["bags_path"] = Path(os.environ.get("KUAVO_BAGS_DIR", "~/Downloads/kuavo-bags")).expanduser().resolve()
+    cfg["episodes_path"] = cfg["datasets_path"] / "raw-episodes"
+    cfg["nvidia_converter"] = Path(os.environ.get(
+        "KUAVO_NVIDIA_CONVERTER", ROOT / ".venv" / "kuavo-upstream" / "convert_v3_to_v2.py",
+    )).expanduser().resolve()
     return cfg
 
 
@@ -40,7 +55,7 @@ def scan_datasets(cfg):
         return out
     for d in sorted(root.iterdir()):
         info_file = d / "meta" / "info.json"
-        if not info_file.is_file():
+        if d.name.startswith(".") or not info_file.is_file():
             continue
         try:
             info = json.loads(info_file.read_text(encoding="utf-8"))
@@ -50,6 +65,7 @@ def scan_datasets(cfg):
         out.append({
             "name": d.name,
             "path": str(d),
+            "version": info.get("codebase_version"),
             "robot_type": info.get("robot_type"),
             "episodes": info.get("total_episodes"),
             "frames": info.get("total_frames"),
@@ -59,6 +75,47 @@ def scan_datasets(cfg):
             "state_dim": (feats.get("observation.state") or {}).get("shape"),
         })
     return out
+
+
+def export_dataset(cfg, body):
+    name = body.get("name")
+    format_name = body.get("format")
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name):
+        raise ExportError("数据集名称须以字母或数字开头，最多 64 个字符，仅可用字母、数字、下划线和连字符")
+    if format_name not in ("lerobot-v3", "groot-v2.1"):
+        raise ExportError("请选择导出格式")
+    root = cfg["datasets_path"]
+    target = root / name
+    if target.exists() or target.is_symlink():
+        raise ExportError("目标数据集已存在，请换一个名称")
+
+    if format_name == "lerobot-v3":
+        episode_id = body.get("source")
+        episode_file = episodes.episode_path(cfg["episodes_path"], episode_id)
+        episode = episodes.get_episode(cfg["episodes_path"], episode_id)
+        if episode["quality"] != "passed":
+            raise ExportError("这段录制未通过数据连续性检查")
+    else:
+        source_name = body.get("source")
+        source = next((item for item in scan_datasets(cfg)
+                       if item["version"] == "v3.0" and item["name"] == source_name), None)
+        if source is None:
+            raise ExportError("请选择现有的 LeRobot v3 数据集")
+
+    root.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=root, prefix=".export-") as staging:
+        pending = Path(staging) / name
+        if format_name == "lerobot-v3":
+            write_lerobot(episode_file, pending, name, episode["task"], {
+                "bag_sha256": episode_id, "bag_file": episode["file"], "outcome": episode["outcome"],
+            })
+        else:
+            write_groot(Path(source["path"]), pending, cfg["nvidia_converter"])
+        with EXPORT_LOCK:
+            if target.exists() or target.is_symlink():
+                raise ExportError("目标数据集已存在，请换一个名称")
+            pending.rename(target)
+    return next(item for item in scan_datasets(cfg) if item["name"] == name)
 
 
 def env_info():
@@ -106,10 +163,11 @@ def build_command(cfg, body, job_id="<任务编号>"):
 
     dataset, dataset_path = "", ""
     if tpl.get("needs_dataset"):
-        known = {d["name"]: d["path"] for d in scan_datasets(cfg)}
+        version = tpl.get("dataset_version")
+        known = {d["name"]: d["path"] for d in scan_datasets(cfg) if not version or d["version"] == version}
         dataset = body.get("dataset")
-        if dataset not in known:
-            raise BadRequest("请选择一个已有的数据集")
+        if not isinstance(dataset, str) or dataset not in known:
+            raise BadRequest(f"请选择一个已有的 {version} 数据集" if version else "请选择一个已有的数据集")
         dataset_path = known[dataset]
 
     cwd = tpl.get("cwd") or ""
@@ -128,7 +186,23 @@ def build_command(cfg, body, job_id="<任务编号>"):
         "batch": batch,
         "out": str(cfg["runs_path"] / job_id / "output"),
     }
+    if name == "gr00t":
+        try:
+            groot_training.validate_dataset(Path(dataset_path))
+        except groot_training.TrainingSetupError as e:
+            raise BadRequest(str(e)) from e
+        cwd_path, groot_python, groot_model = groot_training.runtime(ROOT)
+        values.update(
+            groot_python=str(groot_python), groot_model=str(groot_model),
+            groot_modality=str(groot_training.MODALITY_CONFIG), save_steps=min(steps, 1000),
+        )
     argv = [a.format_map(values) for a in tpl["argv"]]
+    if name == "gr00t":
+        optimizer = os.environ.get("KUAVO_GROOT_OPTIM", "adamw_torch")
+        if optimizer not in ("adamw_torch", "adamw_bnb_8bit"):
+            raise BadRequest("KUAVO_GROOT_OPTIM 须为 adamw_torch 或 adamw_bnb_8bit")
+        launcher = groot_training.MODALITY_CONFIG.with_name("launch_finetune.py")
+        argv[2:4] = [str(launcher), optimizer]
     chosen = body.get("options") or {}
     for key, opt in (tpl.get("options") or {}).items():
         on = bool(chosen.get(key, opt.get("default", False)))
@@ -195,6 +269,18 @@ def start_job(cfg, body):
     name = body.get("template")
     job_id = f"{time.strftime('%Y%m%d-%H%M%S')}-{name}"
     tpl, argv, cwd, params = build_command(cfg, body, job_id)
+    kwargs = {"start_new_session": True} if os.name == "posix" else {}
+    if name == "gr00t":
+        try:
+            groot_training.check_runtime(*groot_training.runtime(ROOT))
+        except groot_training.TrainingSetupError as e:
+            raise BadRequest(str(e)) from e
+        kwargs["env"] = {
+            **os.environ,
+            "HF_HOME": str(cfg["runs_path"] / ".groot-cache" / "huggingface"),
+            "HF_HUB_DISABLE_TELEMETRY": "1",
+            "WANDB_MODE": "disabled",
+        }
     d = cfg["runs_path"] / job_id
     if d.exists():
         raise BadRequest("同一秒内已启动过同类任务，请稍后再试")
@@ -205,7 +291,6 @@ def start_job(cfg, body):
     }
     log = open(d / "log.txt", "wb")
     try:
-        kwargs = {"start_new_session": True} if os.name == "posix" else {}
         proc = subprocess.Popen(argv, cwd=cwd, stdout=log, stderr=subprocess.STDOUT, **kwargs)
     except OSError as e:
         log.write(f"无法启动命令: {e}\n".encode("utf-8"))
@@ -267,10 +352,25 @@ def job_detail(cfg, job_id):
         else:
             step = len(points) + 1
         points.append([step, float(m.group(1))])
+    checkpoint = None
+    if job["template"] == "gr00t":
+        candidates = [p for p in (d / "output").glob("checkpoint-*")
+                      if re.fullmatch(r"checkpoint-\d+", p.name) and (p / "trainer_state.json").is_file()]
+        if candidates:
+            latest = max(candidates, key=lambda p: int(p.name.split("-")[-1]))
+            try:
+                history = json.loads((latest / "trainer_state.json").read_text(encoding="utf-8"))["log_history"]
+                saved_points = [[entry["step"], entry["loss"]] for entry in history if "step" in entry and "loss" in entry]
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+            else:
+                checkpoint = str(latest)
+                if job["status"] != "running" and saved_points:
+                    points = saved_points
     if len(points) > 400:
         stride = len(points) / 400
         points = [points[int(i * stride)] for i in range(400)] + [points[-1]]
-    return {"job": job, "log": text[-20000:], "points": points}
+    return {"job": job, "log": text[-20000:], "points": points, "checkpoint": checkpoint}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -279,31 +379,33 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def send_json(self, obj, status=200):
-        data = json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8")
+    def send_data(self, data, content_type, status=200):
         self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
+
+    def send_json(self, obj, status=200):
+        data = json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8")
+        self.send_data(data, "application/json; charset=utf-8", status)
 
     def do_GET(self):
         url = urlparse(self.path)
         try:
             cfg = load_config()
             if url.path in ("/", "/index.html"):
-                data = (WEB / "index.html").read_bytes()
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(data)))
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                self.wfile.write(data)
+                self.send_data((WEB / "index.html").read_bytes(), "text/html; charset=utf-8")
+            elif url.path in ("/recordings.js", "/exports.js", "/live.js"):
+                self.send_data((WEB / url.path[1:]).read_bytes(), "text/javascript; charset=utf-8")
             elif url.path == "/api/overview":
                 templates = {
                     k: {"label": t["label"], "note": t.get("note", ""),
                         "needs_dataset": bool(t.get("needs_dataset")),
+                        "dataset_version": t.get("dataset_version"),
+                        "default_steps": t.get("default_steps", 20000),
+                        "default_batch": t.get("default_batch", 32),
                         "options": {ok: {"label": o["label"], "default": bool(o.get("default"))}
                                     for ok, o in (t.get("options") or {}).items()}}
                     for k, t in cfg["templates"].items()
@@ -316,10 +418,55 @@ class Handler(BaseHTTPRequestHandler):
                 })
             elif url.path == "/api/job":
                 job_id = (parse_qs(url.query).get("id") or [""])[0]
-                self.send_json(job_detail(cfg, job_id))
+                self.send_json(training_view.add_summary(job_detail(cfg, job_id)))
+            elif url.path in ("/api/training/jobs", "/api/training/job"):
+                try:
+                    if url.path.endswith("/jobs"):
+                        remote = training_view.remote_api("overview")
+                        self.send_json({"jobs": remote["jobs"], "gpus": remote["env"]["gpus"]})
+                    else:
+                        job_id = (parse_qs(url.query).get("id") or [""])[0]
+                        if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[A-Za-z0-9_]+", job_id):
+                            raise BadRequest("任务编号无效")
+                        result = training_view.remote_api("job", {"id": job_id})
+                        self.send_json(training_view.add_summary(result))
+                except BadRequest:
+                    raise
+                except (OSError, ValueError, KeyError):
+                    self.send_json({"error": "训练机转发未连通或未返回任务"}, 503)
+            elif url.path == "/api/live":
+                self.send_json(live.feed.status())
+            elif url.path == "/api/live/image":
+                query = parse_qs(url.query)
+                serial = as_int(query.get("serial", [""])[0], "serial", 1, 2**63 - 1)
+                frame = live.feed.frame(query.get("camera", [""])[0], serial)
+                if frame:
+                    self.send_data(frame[1], frame[0])
+                else:
+                    self.send_json({"error": "当前相机帧已更新或暂不可用"}, 404)
+            elif url.path == "/api/bags":
+                self.send_json({"bags": episodes.list_bags(cfg["bags_path"])})
+            elif url.path == "/api/episodes":
+                self.send_json({"episodes": episodes.list_episodes(cfg["episodes_path"])})
+            elif url.path in ("/api/episode", "/api/episode/frames", "/api/episode/image"):
+                query = {key: values[0] for key, values in parse_qs(url.query).items()}
+                episode_id = query.get("id")
+                root = cfg["episodes_path"]
+                if url.path == "/api/episode":
+                    self.send_json(episodes.get_episode(root, episode_id))
+                elif url.path == "/api/episode/frames":
+                    offset = as_int(query.get("offset", 0), "offset", 0, 2**63 - 1)
+                    limit = as_int(query.get("limit", 100), "limit", 1, 1000)
+                    self.send_json({"frames": episodes.read_frames(root, episode_id, offset, limit)})
+                else:
+                    frame = as_int(query.get("frame"), "frame", 0, 2**63 - 1)
+                    mime, data = episodes.read_image(root, episode_id, frame, query.get("camera"))
+                    self.send_data(data, mime)
             else:
                 self.send_json({"error": "未找到"}, 404)
-        except BadRequest as e:
+        except episodes.EpisodeNotFound as e:
+            self.send_json({"error": str(e)}, 404)
+        except (BadRequest, episodes.InvalidBag) as e:
             self.send_json({"error": str(e)}, 400)
         except Exception as e:  # 配置文件写错等情况，直接把原因显示给页面
             self.send_json({"error": f"{type(e).__name__}: {e}"}, 500)
@@ -329,10 +476,24 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if origin and urlparse(origin).netloc != self.headers.get("Host"):
             return self.send_json({"error": "拒绝跨站请求"}, 403)
-        if not (self.headers.get("Content-Type") or "").startswith("application/json"):
+        content_type = self.headers.get("Content-Type") or ""
+        if url.path == "/api/bags/upload":
+            if content_type != "application/octet-stream":
+                return self.send_json({"error": "只接受原始 .bag 文件"}, 415)
+            try:
+                length = as_int(self.headers.get("Content-Length"), "文件大小", 1, 2**63 - 1)
+                name = parse_qs(url.query).get("file", [""])[0]
+                self.connection.settimeout(30)
+                path = episodes.upload_bag(load_config()["bags_path"], name, length, self.rfile)
+                return self.send_json({"file": path}, 201)
+            except (BadRequest, episodes.InvalidBag, OSError, ValueError) as e:
+                return self.send_json({"error": str(e)}, 422)
+        if not content_type.startswith("application/json"):
             return self.send_json({"error": "只接受 JSON 请求"}, 415)
         try:
             length = int(self.headers.get("Content-Length") or 0)
+            if not 0 <= length <= 64 * 1024:
+                return self.send_json({"error": "JSON 请求体过大或长度无效"}, 413)
             body = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(body, dict):
                 raise BadRequest("请求格式错误")
@@ -344,8 +505,29 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"job": start_job(cfg, body)})
             elif url.path == "/api/stop":
                 self.send_json({"job": stop_job(cfg, body.get("id"))})
+            elif url.path == "/api/episodes/import":
+                episode, created = episodes.import_bag(
+                    cfg["episodes_path"], cfg["bags_path"], body.get("file"), body.get("task"),
+                )
+                self.send_json(episode, 201 if created else 200)
+            elif url.path == "/api/episodes/review":
+                self.send_json(episodes.review_episode(
+                    cfg["episodes_path"], body.get("id"), body.get("outcome"),
+                ))
+            elif url.path == "/api/datasets/export":
+                try:
+                    exported = export_dataset(cfg, body)
+                except episodes.EpisodeNotFound:
+                    raise
+                except (ValueError, RuntimeError, OSError, ImportError, subprocess.SubprocessError) as e:
+                    raise ExportError(str(e)) from e
+                self.send_json(exported, 201)
             else:
                 self.send_json({"error": "未找到"}, 404)
+        except episodes.EpisodeNotFound as e:
+            self.send_json({"error": str(e)}, 404)
+        except (episodes.InvalidBag, ExportError) as e:
+            self.send_json({"error": str(e)}, 422)
         except BadRequest as e:
             self.send_json({"error": str(e)}, 400)
         except ValueError:

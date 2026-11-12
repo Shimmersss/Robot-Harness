@@ -26,29 +26,29 @@
     },
     "gr00t": {
       "label": "GR00T N1.7 微调",
-      "note": "参数名对照过公开文档，但未在训练机上运行过。cwd 填 Isaac-GR00T 仓库路径；modality 配置文件要按 docs/数据与训练管线.md 重写后放到下面的路径。",
+      "note": "在已配置的 GPU 训练机运行。使用 GR00T v2.1 数据集，冻结视觉和语言骨干。默认 20 步，批量大小 1。",
       "needs_dataset": true,
-      "requires_cwd": true,
-      "cwd": "",
+      "dataset_version": "v2.1",
+      "default_steps": 20,
+      "default_batch": 1,
       "argv": [
-        "{python}", "gr00t/experiment/launch_finetune.py",
-        "--base-model-path", "nvidia/GR00T-N1.7-3B",
+        "{groot_python}", "-u", "-m", "gr00t.experiment.launch_finetune",
+        "--base-model-path", "{groot_model}",
         "--dataset-path", "{dataset_path}",
         "--embodiment-tag", "NEW_EMBODIMENT",
-        "--modality-config-path", "examples/leju/leju_config.py",
+        "--modality-config-path", "{groot_modality}",
         "--num-gpus", "1",
         "--output-dir", "{out}",
         "--max-steps", "{steps}",
-        "--global-batch-size", "{batch}"
-      ],
-      "options": {
-        "tune_llm": {
-          "label": "解冻 VLM 顶层（显存偏紧）",
-          "default": false,
-          "on": ["--tune-llm"],
-          "off": ["--no-tune-llm"]
-        }
-      }
+        "--global-batch-size", "{batch}",
+        "--save-steps", "{save_steps}",
+        "--save-total-limit", "1",
+        "--save-only-model",
+        "--dataloader-num-workers", "1",
+        "--episode-sampling-rate", "1.0",
+        "--no-tune-llm", "--no-tune-visual", "--tune-projector", "--tune-diffusion-model",
+        "--no-use-wandb"
+      ]
     }
   }
 }

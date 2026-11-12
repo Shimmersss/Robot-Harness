@@ -1,0 +1,193 @@
+"""录制导入和回放索引。原始 bag 由导入目录保管。"""
+
+from contextlib import closing
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import tempfile
+
+from pipeline.convert.bag_episode import CAMERA_KEYS, JOINT_NAMES, InvalidBag, read_episode
+
+SCHEMA = """
+CREATE TABLE episode (metadata TEXT NOT NULL, outcome TEXT NOT NULL DEFAULT 'unreviewed');
+CREATE TABLE frames (
+    id INTEGER PRIMARY KEY, stamp_ns INTEGER NOT NULL,
+    head INTEGER NOT NULL, left_wrist INTEGER NOT NULL, right_wrist INTEGER NOT NULL,
+    state TEXT NOT NULL, action TEXT NOT NULL
+);
+CREATE TABLE images (
+    camera TEXT NOT NULL, id INTEGER NOT NULL, mime TEXT NOT NULL, payload BLOB NOT NULL,
+    PRIMARY KEY (camera, id)
+) WITHOUT ROWID;
+"""
+OUTCOMES = ("unreviewed", "success", "failure")
+
+
+class EpisodeNotFound(ValueError):
+    pass
+
+
+def source_bag(inbox, name):
+    if not isinstance(name, str) or not name.endswith(".bag"):
+        raise InvalidBag("请选择已保存的 .bag")
+    relative = Path(name)
+    path = (inbox / relative).resolve()
+    if relative.is_absolute() or not path.is_relative_to(inbox) or path.suffix != ".bag" or not path.is_file():
+        raise InvalidBag("请选择导入目录内存在的 .bag")
+    return path
+
+
+def snapshot(path):
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def episode_path(root, episode_id):
+    if not isinstance(episode_id, str) or not re.fullmatch(r"[a-f0-9]{64}", episode_id):
+        raise EpisodeNotFound("演示编号无效")
+    path = root / f"{episode_id}.sqlite3"
+    if not path.is_file():
+        raise EpisodeNotFound("演示不存在")
+    return path
+
+
+def connect(path, mode="ro"):
+    return sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True)
+
+
+def metadata(db):
+    raw, outcome = db.execute("SELECT metadata, outcome FROM episode").fetchone()
+    return {**json.loads(raw), "outcome": outcome}
+
+
+def get_episode(root, episode_id):
+    with closing(connect(episode_path(root, episode_id))) as db:
+        return metadata(db)
+
+
+def list_episodes(root):
+    episodes = [get_episode(root, path.stem) for path in root.glob("*.sqlite3")]
+    return sorted(episodes, key=lambda item: int(item["start_ns"]), reverse=True)
+
+
+def list_bags(inbox):
+    bags = []
+    for path in sorted(inbox.rglob("*.bag")):
+        name = str(path.relative_to(inbox))
+        try:
+            source = source_bag(inbox, name)
+            bags.append({"file": name, "bytes": source.stat().st_size})
+        except (InvalidBag, FileNotFoundError):
+            continue
+    return bags
+
+
+def upload_bag(inbox, name, length, stream):
+    if (not name or len(name.encode("utf-8")) > 255 or any(ord(c) < 32 for c in name)
+            or Path(name).name != name or "\\" in name or not name.endswith(".bag")):
+        raise InvalidBag("请选择 .bag 文件")
+    header = b"#ROSBAG V2.0\n"
+    if length <= len(header):
+        raise InvalidBag("上传文件为空或不是 ROS1 bag")
+    inbox.mkdir(parents=True, exist_ok=True)
+    if length > shutil.disk_usage(inbox).free:
+        raise InvalidBag("导入目录所在磁盘没有足够空间")
+    with tempfile.TemporaryDirectory(dir=inbox, prefix=".upload-") as stage:
+        pending = Path(stage) / "upload.part"
+        digest = hashlib.sha256()
+        with pending.open("wb") as out:
+            first = stream.read(len(header))
+            if first != header:
+                raise InvalidBag("文件不是 ROS1 bag")
+            out.write(first)
+            digest.update(first)
+            remaining = length - len(first)
+            while remaining:
+                chunk = stream.read(min(remaining, 1024 * 1024))
+                if not chunk:
+                    raise InvalidBag("上传中断，请重试")
+                out.write(chunk)
+                digest.update(chunk)
+                remaining -= len(chunk)
+        target = inbox / "uploads" / digest.hexdigest() / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.link(pending, target)
+        except FileExistsError:
+            pass
+    return str(target.relative_to(inbox))
+
+
+def import_bag(root, inbox, name, task):
+    path = source_bag(inbox, name)
+    if not isinstance(task, str) or not task.strip() or len(task) > 500:
+        raise InvalidBag("请输入任务描述（1 到 500 字符）")
+    task = task.strip()
+    initial = snapshot(path)
+    with path.open("rb") as source:
+        episode_id = hashlib.file_digest(source, "sha256").hexdigest()
+    if snapshot(path) != initial:
+        raise InvalidBag("bag 在读取时发生变化，请等保存完成后重试")
+    root.mkdir(parents=True, exist_ok=True)
+    target = root / f"{episode_id}.sqlite3"
+    created = False
+    if not target.exists():
+        with tempfile.TemporaryDirectory(dir=root, prefix=".import-") as staging:
+            pending = Path(staging) / "episode.sqlite3"
+            with closing(sqlite3.connect(pending)) as db, db:
+                db.executescript(SCHEMA)
+                entry = read_episode(path, db)
+                if snapshot(path) != initial:
+                    raise InvalidBag("bag 在导入时发生变化，请重试")
+                entry.update(
+                    id=episode_id, file=str(path.relative_to(inbox)), bytes=initial[2],
+                    task=task, cameras=list(CAMERA_KEYS), joints=JOINT_NAMES,
+                )
+                db.execute("INSERT INTO episode (metadata) VALUES (?)", (json.dumps(entry),))
+            try:
+                os.link(pending, target)
+                created = True
+            except FileExistsError:
+                pass  # 同一 bag 已由另一个请求导入
+    result = get_episode(root, episode_id)
+    if result["task"] != task:
+        raise InvalidBag("该 bag 已导入，任务描述为：" + result["task"])
+    return result, created
+
+
+def review_episode(root, episode_id, outcome):
+    if outcome not in OUTCOMES:
+        raise InvalidBag("outcome 必须是 unreviewed、success 或 failure")
+    with closing(connect(episode_path(root, episode_id), "rw")) as db, db:
+        db.execute("UPDATE episode SET outcome = ?", (outcome,))
+        return metadata(db)
+
+
+def read_frames(root, episode_id, offset, limit):
+    with closing(connect(episode_path(root, episode_id))) as db:
+        rows = db.execute(
+            "SELECT id, stamp_ns, state, action FROM frames WHERE id >= ? ORDER BY id LIMIT ?",
+            (offset, limit),
+        )
+        return [
+            {"index": frame, "time_s": stamp / 1e9, "state": json.loads(state), "action": json.loads(action)}
+            for frame, stamp, state, action in rows
+        ]
+
+
+def read_image(root, episode_id, frame, camera):
+    columns = dict(zip(CAMERA_KEYS, ("head", "left_wrist", "right_wrist")))
+    if camera not in columns:
+        raise InvalidBag("未知的相机")
+    with closing(connect(episode_path(root, episode_id))) as db:
+        result = db.execute(
+            f"SELECT mime, payload FROM images WHERE camera = ? AND id = (SELECT {columns[camera]} FROM frames WHERE id = ?)",
+            (camera, frame),
+        ).fetchone()
+    if result is None:
+        raise EpisodeNotFound("图像帧不存在")
+    return result
