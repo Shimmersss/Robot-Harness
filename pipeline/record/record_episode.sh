@@ -37,4 +37,5 @@ exec rosbag record "${duration[@]}" -O "$output" \
     /sensors_data_raw \
     /dexhand/state \
     /kuavo_arm_traj \
-    /control_robot_hand_position
+    /control_robot_hand_position \
+    /sensor_data_motor/motor_error_code

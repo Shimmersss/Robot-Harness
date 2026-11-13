@@ -79,7 +79,12 @@ def main():
             for topic in subscribers.keys() - topics.keys():
                 subscribers.pop(topic).unregister()
             try:
-                for topic, msg_name in rospy.get_published_topics():
+                published = rospy.get_published_topics()
+                present = {topic for topic, _ in published}
+                print(json.dumps({"key": "ros_topics", "value": {
+                    spec[0]: topic in present for topic, spec in {**CAMERAS, **TOPICS}.items()
+                }}), flush=True)
+                for topic, msg_name in published:
                     if topic in topics and topic not in subscribers:
                         msg_type = roslib.message.get_message_class(msg_name)
                         if msg_type is not None:

@@ -8,6 +8,29 @@
   let running = false;
   let generation = 0;
 
+  function diagnostics(payload) {
+    const ssh = payload.ssh || payload.state;
+    const ros = payload.ros?.age <= 5;
+    $("diag-ssh").textContent = {
+      connected: "已连通", connecting: "正在连接…", offline: "连接失败", unconfigured: "未配置",
+    }[ssh] || "状态未知";
+    $("diag-ros").textContent = ssh !== "connected" ? "等待 SSH" : ros ? "ROS 主节点在线" : "未收到 ROS 心跳";
+    const joints = payload.data.joints;
+    const stream = (key, item, timeout) => {
+      if (!ros) return "等待 ROS";
+      if (payload.ros.topics[key] === false) return "未发现话题";
+      if (!item) return "等待数据";
+      return item.age < timeout ? "收到数据 · " + item.age.toFixed(2) + " 秒前" : "数据超时";
+    };
+    $("diag-joints").textContent = joints?.age < 2 &&
+      (joints.value?.length !== 28 || !Array.from(joints.value).every(Number.isFinite))
+      ? "关节反馈无效，需 28 个有效角度" : stream("joints", joints, 2);
+    for (const figure of cameras) {
+      const key = figure.dataset.camera;
+      $("diag-" + key).textContent = enabled.has(key) ? stream(key, payload.cameras[key], 3) : "预览关闭";
+    }
+  }
+
   function displayCamera(figure, item) {
     const key = figure.dataset.camera;
     const box = figure.querySelector(".live-camera");
@@ -39,6 +62,7 @@
   }
 
   function update(payload) {
+    diagnostics(payload);
     $("live-status").textContent = stateLabels[payload.state] || "连接状态未知";
     $("live-error").textContent = payload.error || "";
     $("live-error").hidden = !payload.error;
@@ -88,6 +112,7 @@
       button.textContent = open ? "关闭" : "打开";
       figure.querySelector(".live-camera span").textContent = open ? "等待画面" : "预览已关闭";
       if (!open) displayCamera(figure);
+      $("diag-" + key).textContent = open ? "等待数据" : "预览关闭";
     }
     $("camera-all-on").disabled = enabled.size === cameras.length;
     $("camera-all-off").disabled = enabled.size === 0;

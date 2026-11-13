@@ -18,6 +18,69 @@
   let listRequest = 0;
   let playback = null;
   let cameraSlots = [];
+  let replay;
+  let committed = false;
+
+  function showPose() {
+    const joints = committed ? replay?.poses[current] : null;
+    document.dispatchEvent(new CustomEvent("kuavo-replay-pose", {
+      detail: joints && frames[current] ? {joints, time: frames[current].time_s} : null,
+    }));
+  }
+
+  async function loadReplay(item, request) {
+    const markers = $("replay-markers");
+    const events = $("replay-events");
+    const status = $("replay-diagnostic-status");
+    markers.hidden = true;
+    markers.replaceChildren();
+    events.replaceChildren();
+    status.textContent = "正在索引原始 Bag…";
+    try {
+      const result = await api("/api/episode/replay?" + episodeQuery(item));
+      if (request !== selection) return;
+      replay = result;
+      showPose();
+      const labels = {camera_gap: "相机帧间隔过长", joint_gap: "关节反馈中断", alignment: "对齐跳帧", motor: "电机故障"};
+      const topics = {
+        "/head_camera/color/image_raw/compressed": "头部相机",
+        "/left_wrist_camera/color/image_raw/compressed": "左腕相机",
+        "/right_wrist_camera/color/image_raw/compressed": "右腕相机",
+      };
+      status.textContent = (result.events.length ? "找到 " + result.events.length + " 项异常。" : "未发现异常。")
+        + (result.motor_samples ? "" : " 这段 Bag 缺少有效电机故障码，无法判断电机状态。");
+      const duration = item.duration_s || 1;
+      const fragment = document.createDocumentFragment();
+      const pins = document.createDocumentFragment();
+      for (const entry of result.events) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "ghost";
+        const end = entry.end_s > entry.time_s ? "–" + entry.end_s.toFixed(2) : "";
+        button.textContent = entry.time_s.toFixed(2) + end + " 秒 · " + labels[entry.kind]
+          + (topics[entry.topic] ? " · " + topics[entry.topic] : "")
+          + (entry.codes ? " · " + entry.codes.map(([id, code]) => id + "号 " + code).join("、") : "");
+        button.disabled = !frames.length;
+        button.onclick = () => {
+          stopPlayback();
+          const before = frameAtTime(entry.time_s);
+          const after = Math.min(frames.length - 1, before + 1);
+          showFrame(Math.abs(frames[before].time_s - entry.time_s) <= Math.abs(frames[after].time_s - entry.time_s) ? before : after);
+        };
+        const pin = document.createElement("span");
+        pin.dataset.kind = entry.kind;
+        pin.style.left = 100 * Math.min(0.995, Math.max(0, entry.time_s / duration)) + "%";
+        pin.style.width = 100 * Math.max(0, (entry.end_s - entry.time_s) / duration) + "%";
+        pins.append(pin);
+        fragment.append(button);
+      }
+      markers.append(pins);
+      markers.hidden = !result.events.length;
+      events.append(fragment);
+    } catch (e) {
+      if (request === selection) status.textContent = e.message;
+    }
+  }
 
   function error(message = "") {
     $("recording-error").textContent = message;
@@ -68,6 +131,8 @@
         stopPlayback();
         selection += 1;
         episode = null;
+        replay = null;
+        showPose();
         $("recording-player").hidden = true;
       }
       renderList();
@@ -98,12 +163,16 @@
     const request = ++selection;
     episode = item;
     frames = [];
+    committed = false;
+    replay = null;
+    showPose();
     requestedFrame = null;
     current = 0;
     error();
     renderList();
     $("recording-player").hidden = false;
     $("recording-media").hidden = true;
+    $("replay-diagnostics").hidden = true;
     $("recording-title").textContent = item.task;
     $("recording-source").textContent = item.file;
     $("export-recording").hidden = item.quality !== "passed" || !item.frame_count;
@@ -113,7 +182,11 @@
     const status = $("frame-status");
     status.hidden = false;
     status.textContent = item.frame_count ? "正在读取回放…" : "这段录制没有可对齐的帧。";
-    if (!item.frame_count) return;
+    if (!item.frame_count) {
+      $("replay-diagnostics").hidden = false;
+      loadReplay(item, request);
+      return;
+    }
 
     try {
       const loaded = [];
@@ -142,6 +215,8 @@
       status.hidden = true;
       showFrame(0);
       drawChart();
+      $("replay-diagnostics").hidden = false;
+      loadReplay(item, request);
     } catch (e) {
       if (request === selection) status.textContent = "读取回放失败：" + e.message;
     }
@@ -171,6 +246,8 @@
         if (version !== selection || requestedFrame !== null) continue;
         slots.forEach(({imageBox}, idx) => imageBox.replaceChildren(images[idx]));
         current = index;
+        committed = true;
+        showPose();
         status.hidden = true;
         position.value = index;
         $("recording-time").textContent = frames[index].time_s.toFixed(2) + " / " + frames.at(-1).time_s.toFixed(2) + " 秒";

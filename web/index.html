@@ -83,6 +83,15 @@ h2:first-child { margin-top: 0; }
   background: linear-gradient(transparent, #0d192b); }
 .pose-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
 .pose-stage canvas:active { cursor: grabbing; }
+.replay-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); gap: 12px; }
+.replay-layout .robot-stage { min-height: 230px; border-radius: 12px; }
+.replay-layout .camera-grid { align-content: start; }
+.replay-markers { position: relative; height: 12px; margin: 8px 4px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.replay-markers span { position: absolute; height: 100%; min-width: 2px; background: var(--warn); }
+.replay-markers [data-kind="motor"] { background: var(--bad); }
+.replay-events { max-height: 190px; overflow: auto; }
+.replay-events button { text-align: left; width: 100%; margin-bottom: 4px; }
+@media (max-width: 760px) { .replay-layout { grid-template-columns: minmax(0, 1fr); } }
 .pose-tools { position: absolute; z-index: 2; bottom: 10px; left: 10px; right: 10px; display: flex; flex-wrap: wrap; gap: 4px; pointer-events: none; }
 .pose-tools button { pointer-events: auto; padding: 4px 8px; color: #e5f5ff; background: #102436; border: 1px solid #43677e; border-radius: 6px; font-size: 12px; }
 .pose-tools button:hover { background: #25465c; }
@@ -328,6 +337,17 @@ svg text { fill: var(--muted); font-size: 11px; }
     </div>
     <p id="live-error" class="err" hidden></p>
     <div class="card live-card">
+      <h3>连接诊断</h3>
+      <dl class="kv">
+        <dt>SSH</dt><dd id="diag-ssh">等待连接</dd>
+        <dt>ROS</dt><dd id="diag-ros">等待连接</dd>
+        <dt>关节反馈</dt><dd id="diag-joints">等待数据</dd>
+        <dt>头部相机</dt><dd id="diag-head_cam_h">预览关闭</dd>
+        <dt>左腕相机</dt><dd id="diag-wrist_cam_l">预览关闭</dd>
+        <dt>右腕相机</dt><dd id="diag-wrist_cam_r">预览关闭</dd>
+      </dl>
+    </div>
+    <div class="card live-card">
       <h3>下位机 SSH</h3>
       <form id="robot-connection">
         <div class="connection-fields">
@@ -452,7 +472,20 @@ svg text { fill: var(--muted); font-size: 11px; }
       <button type="button" class="ghost" id="export-recording" hidden>转换这段录制</button>
       <p id="frame-status" role="status" hidden></p>
       <div id="recording-media" hidden>
-        <div class="camera-grid" id="recording-cameras"></div>
+        <div class="replay-layout">
+          <div class="robot-stage pose-stage" data-replay>
+            <canvas aria-label="录制的三维关节姿态" hidden></canvas>
+            <output class="pose-status">等待录制关节数据</output>
+            <div class="pose-tools" aria-label="三维视角" hidden>
+              <button type="button" data-pose-view="front">正面</button>
+              <button type="button" data-pose-view="side">侧面</button>
+              <button type="button" data-pose-view="reset">重置</button>
+              <button type="button" data-pose-view="closer" aria-label="放大模型">＋</button>
+              <button type="button" data-pose-view="farther" aria-label="缩小模型">−</button>
+            </div>
+          </div>
+          <div class="camera-grid" id="recording-cameras"></div>
+        </div>
         <div class="row playback">
           <button class="act" id="play-recording" type="button">播放</button>
           <input id="recording-position" type="range" min="0" step="1" value="0" aria-label="回放进度">
@@ -467,6 +500,12 @@ svg text { fill: var(--muted); font-size: 11px; }
           <p id="recording-values"></p>
         </div>
       </div>
+      <details id="replay-diagnostics" open hidden>
+        <summary>录制异常</summary>
+        <div class="replay-markers" id="replay-markers" aria-hidden="true" hidden></div>
+        <p id="replay-diagnostic-status" role="status"></p>
+        <div class="replay-events" id="replay-events"></div>
+      </details>
       <details>
         <summary>话题检查</summary>
         <div class="scroll" id="recording-topics"></div>

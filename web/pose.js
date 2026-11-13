@@ -13,6 +13,7 @@ const sensorOrder = [
 let model;
 let latest;
 let receivedAt;
+let replayFrame;
 
 function transform(object, [xyz, rpy]) {
   object.position.fromArray(xyz);
@@ -71,6 +72,7 @@ async function setup(stage) {
   const status = stage.querySelector(".pose-status");
   const canvas = stage.querySelector("canvas");
   const overview = stage.closest("#overview") !== null;
+  const replay = stage.hasAttribute("data-replay");
   const tools = stage.querySelector(".pose-tools");
   let renderer;
   try {
@@ -111,13 +113,14 @@ async function setup(stage) {
 
     function render() {
       if (document.hidden || stage.closest("[hidden]")) return;
-      const live = Boolean(latest && performance.now() - receivedAt < 2000);
-      if (live !== wasLive) {
-        wasLive = live;
-        canvas.hidden = overview && !live;
+      const angles = replay ? replayFrame?.joints : performance.now() - receivedAt < 2000 ? latest : null;
+      const available = Boolean(angles);
+      if (available !== wasLive) {
+        wasLive = available;
+        canvas.hidden = (overview || replay) && !available;
         stage.toggleAttribute("data-active", !canvas.hidden);
         if (tools) tools.hidden = canvas.hidden;
-        status.textContent = live ? "实时关节 · 28 轴"
+        status.textContent = replay ? "等待录制关节数据" : available ? "实时关节 · 28 轴"
           : overview ? "等待实时关节数据" : "参考姿态 · 等待实时关节";
         dirty = true;
       }
@@ -133,11 +136,12 @@ async function setup(stage) {
         oldHeight = h;
         dirty = true;
       }
-      if (live && latest !== renderedPose) {
-        joints.forEach(([node, axis], i) => node.quaternion.setFromAxisAngle(axis, latest[i]));
-        renderedPose = latest;
+      if (angles && angles !== renderedPose) {
+        joints.forEach(([node, axis], i) => node.quaternion.setFromAxisAngle(axis, angles[i]));
+        renderedPose = angles;
+        if (replay) status.textContent = "录制关节 · " + replayFrame.time.toFixed(2) + " 秒";
         dirty = true;
-      } else if (!live && renderedPose) {
+      } else if (!angles && renderedPose) {
         joints.forEach(([node]) => node.quaternion.identity());
         renderedPose = undefined;
       }
@@ -170,7 +174,7 @@ async function setup(stage) {
       render();
     });
     new ResizeObserver(render).observe(stage);
-    document.addEventListener("kuavo-joints", render);
+    document.addEventListener(replay ? "kuavo-replay-pose" : "kuavo-joints", render);
     document.addEventListener("kuavo-tab", render);
     document.addEventListener("visibilitychange", render);
     setInterval(render, 250);
@@ -190,4 +194,5 @@ document.addEventListener("kuavo-joints", ({detail}) => {
   }
 });
 
+document.addEventListener("kuavo-replay-pose", ({detail}) => { replayFrame = detail; });
 document.querySelectorAll(".pose-stage").forEach(setup);

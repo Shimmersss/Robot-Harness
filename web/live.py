@@ -20,6 +20,7 @@ from pipeline.convert.bag_episode import CAMERA_KEYS, InvalidBag, image_type
 SCRIPT = Path(__file__).resolve().parents[1] / "pipeline/operate/live_ros.py"
 REMOTE = """
 set -e
+printf '%s\n' '{"key":"ssh_ready"}'
 source "$HOME/kuavo-ros-opensource/devel/setup.bash"
 export ROS_MASTER_URI=http://kuavo_master:11311 ROS_IP=192.168.26.1
 unset ROS_HOSTNAME
@@ -42,6 +43,7 @@ class LiveFeed:
         self.selected = {}
         self.generation = 0
         self.cameras = ()
+        self.ssh_ready = False
 
     def select(self, selected):
         with self.lock:
@@ -50,6 +52,7 @@ class LiveFeed:
             self.frames.clear()
             self.values.clear()
             self.received = self.error = None
+            self.ssh_ready = False
             self.retry = 0
             return self.generation
 
@@ -70,16 +73,20 @@ class LiveFeed:
                 self.frames.clear()
                 self.values.clear()
                 self.received = None
+                self.ssh_ready = False
                 self.worker = Thread(target=self.run, args=(self.selected, self.generation), daemon=True)
                 self.worker.start()
             fresh = self.received is not None and now - self.received < 5
             state = "connected" if fresh else "offline" if self.error or self.received is not None else "connecting"
+            ros = self.values.get("ros_topics")
             return {
                 "state": state, "error": self.error,
+                "ssh": "connected" if self.ssh_ready else "offline" if self.error else "connecting",
+                "ros": {"age": round(now - ros[1], 2), "topics": ros[0]} if ros else None,
                 "cameras": {key: {"serial": history[-1][0], "age": round(now - history[-1][1], 2)}
                             for key, history in self.frames.items()},
                 "data": {key: {"value": value, "age": round(now - stamp, 2)}
-                         for key, (value, stamp) in self.values.items()},
+                         for key, (value, stamp) in self.values.items() if key in DATA_KEYS},
             }
 
     def frame(self, key, serial):
@@ -92,7 +99,12 @@ class LiveFeed:
         item = json.loads(line)
         key = item.get("key")
         now = monotonic()
-        if key in CAMERA_KEYS:
+        if key == "ssh_ready":
+            with self.lock:
+                if generation == self.generation:
+                    self.ssh_ready = True
+                    self.error = None
+        elif key in CAMERA_KEYS:
             payload = base64.b64decode(item["image"], validate=True)
             mime = image_type(payload)
             with self.lock:
@@ -102,7 +114,7 @@ class LiveFeed:
                 self.frames.setdefault(key, deque(maxlen=6)).append((self.serial, now, mime, payload))
                 self.received = now
                 self.error = None
-        elif key in DATA_KEYS:
+        elif key in DATA_KEYS or key == "ros_topics":
             with self.lock:
                 if generation != self.generation:
                     return
@@ -141,6 +153,7 @@ class LiveFeed:
 
     def run(self, selected, generation):
         error = None
+        ssh_lost = False
         try:
             args = robot_ssh.ssh_args(selected)
             script = SCRIPT.read_bytes()
@@ -152,6 +165,8 @@ class LiveFeed:
                     process.stdin.write(script)
                     process.stdin.flush()
                     self.read(process, generation)
+                except BrokenPipeError:
+                    pass  # Keep SSH's exit status and stderr for the connection diagnostics.
                 finally:
                     if process.poll() is None:
                         process.terminate()
@@ -159,6 +174,7 @@ class LiveFeed:
                             process.wait(timeout=2)
                         except subprocess.TimeoutExpired:
                             process.kill()
+                    ssh_lost = process.poll() == 255
                 if monotonic() - self.requested < 12:
                     stderr.seek(max(0, stderr.seek(0, os.SEEK_END) - 1400))
                     error = stderr.read().decode(errors="replace").strip() or "下位机连接已结束"
@@ -169,6 +185,8 @@ class LiveFeed:
                 self.frames.clear()
                 self.values.clear()
                 self.received = None
+                if ssh_lost:
+                    self.ssh_ready = False
                 self.error = error if generation == self.generation else None
                 self.retry = monotonic() + 3 if generation == self.generation else 0
                 self.worker = None

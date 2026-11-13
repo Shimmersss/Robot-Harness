@@ -26,7 +26,7 @@ ROOT = WEB.parent
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
-from web import episodes, live, robot_ssh, training_view
+from web import episodes, live, replay_diagnostics, robot_ssh, training_view
 from pipeline.convert.export_dataset import ExportError, write_groot, write_lerobot
 from pipeline.gr00t import training as groot_training
 
@@ -523,12 +523,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"bags": episodes.list_bags(cfg["bags_path"])})
             elif url.path == "/api/episodes":
                 self.send_json({"episodes": episodes.list_episodes(cfg["episodes_path"])})
-            elif url.path in ("/api/episode", "/api/episode/frames", "/api/episode/image"):
+            elif url.path in ("/api/episode", "/api/episode/frames", "/api/episode/image", "/api/episode/replay"):
                 query = {key: values[0] for key, values in parse_qs(url.query).items()}
                 episode_id = query.get("id")
                 root = cfg["episodes_path"]
                 if url.path == "/api/episode":
                     self.send_json(episodes.get_episode(root, episode_id))
+                elif url.path == "/api/episode/replay":
+                    self.send_json(replay_diagnostics.replay_index(root, cfg["bags_path"], episode_id))
                 elif url.path == "/api/episode/frames":
                     offset = as_int(query.get("offset", 0), "offset", 0, 2**63 - 1)
                     limit = as_int(query.get("limit", 100), "limit", 1, 1000)
