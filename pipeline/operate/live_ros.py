@@ -3,6 +3,7 @@
 import base64
 import json
 import math
+import sys
 import threading
 import time
 
@@ -10,10 +11,13 @@ import roslib.message
 import rospy
 
 
-TOPICS = {
+CAMERAS = {
     "/head_camera/color/image_raw/compressed": ("head_cam_h", lambda m: m.data, 0.15),
     "/left_wrist_camera/color/image_raw/compressed": ("wrist_cam_l", lambda m: m.data, 0.15),
     "/right_wrist_camera/color/image_raw/compressed": ("wrist_cam_r", lambda m: m.data, 0.15),
+}
+CAMERA_KEYS = {spec[0] for spec in CAMERAS.values()}
+TOPICS = {
     "/sensors_data_raw": ("joints", lambda m: m.joint_data.joint_q, 0.25),
     "/dexhand/state": ("hands", lambda m: m.position, 0.25),
     "/kuavo_arm_traj": ("arm_command", lambda m: m.position, 0.25),
@@ -22,6 +26,7 @@ TOPICS = {
     ),
     "/sensor_data_motor/motor_error_code": ("motor_errors", lambda m: m.data, 0.5),
     "/humanoid/mpc/arm_control_mode": ("arm_mode", lambda m: m.data, 0.5),
+    "/leju_quest_bone_poses": ("quest_frames", lambda m: [1], 0.5),
 }
 
 
@@ -31,6 +36,16 @@ def main():
     last = {}
     subscribers = {}
     lock = threading.Lock()
+    enabled = set()
+
+    def read_previews():
+        nonlocal enabled
+        for line in sys.stdin.buffer:
+            with lock:
+                enabled = set(line.decode("ascii").strip().split(",")) & CAMERA_KEYS
+        rospy.signal_shutdown("已关闭网页监看")
+
+    threading.Thread(target=read_previews, daemon=True).start()
 
     def receive(msg, spec):
         key, read, interval = spec
@@ -48,20 +63,28 @@ def main():
         except (TypeError, AttributeError, ValueError):
             return
         with lock:
-            pending[key] = result
+            if key not in CAMERA_KEYS or key in enabled:
+                pending[key] = result
 
     next_poll = 0
+    previous = None
     while not rospy.is_shutdown():
         now = time.monotonic()
-        if now >= next_poll:
+        with lock:
+            previews = enabled
+        if previews != previous or now >= next_poll:
+            previous = previews
             next_poll = now + 2
+            topics = {**TOPICS, **{topic: spec for topic, spec in CAMERAS.items() if spec[0] in previews}}
+            for topic in subscribers.keys() - topics.keys():
+                subscribers.pop(topic).unregister()
             try:
                 for topic, msg_name in rospy.get_published_topics():
-                    if topic in TOPICS and topic not in subscribers:
+                    if topic in topics and topic not in subscribers:
                         msg_type = roslib.message.get_message_class(msg_name)
                         if msg_type is not None:
                             subscribers[topic] = rospy.Subscriber(
-                                topic, msg_type, receive, TOPICS[topic], queue_size=1,
+                                topic, msg_type, receive, topics[topic], queue_size=1,
                                 buff_size=2**22,
                             )
                 ready = rospy.get_param("/hardware/is_ready", None)

@@ -4,27 +4,29 @@
   const stateLabels = {connected: "已连到下位机", connecting: "正在连接…", offline: "下位机未连接", unconfigured: "未配置下位机连接"};
   const cameras = [...$("live-cameras").querySelectorAll("figure")];
   const images = new Map();
+  const enabled = new Set();
   let running = false;
+  let generation = 0;
 
   function displayCamera(figure, item) {
     const key = figure.dataset.camera;
     const box = figure.querySelector(".live-camera");
-    if (!item || item.age > 3) {
+    if (!enabled.has(key) || !item || item.age > 3) {
       box.querySelector("img")?.remove();
       images.delete(key);
       return;
     }
-    if (images.get(key) === item.serial) return;
-    images.set(key, item.serial);
+    if (images.get(key)?.serial === item.serial) return;
     const img = new Image();
-    img.alt = figure.querySelector("figcaption").textContent;
+    images.set(key, {serial: item.serial, img});
+    img.alt = figure.querySelector("figcaption span").textContent;
     img.onload = () => {
-      if (images.get(key) !== item.serial) return;
+      if (images.get(key)?.img !== img) return;
       box.querySelector("img")?.remove();
       box.append(img);
     };
     img.onerror = () => {
-      if (images.get(key) === item.serial) images.delete(key);
+      if (images.get(key)?.img === img) images.delete(key);
     };
     img.src = "/api/live/image?" + new URLSearchParams({camera: key, serial: item.serial});
   }
@@ -33,8 +35,12 @@
     $("live-status").textContent = stateLabels[payload.state] || "连接状态未知";
     $("live-error").textContent = payload.error || "";
     $("live-error").hidden = !payload.error;
-    cameras.forEach(figure => displayCamera(figure, payload.cameras[figure.dataset.camera]));
+    if (!$("live").hidden || payload.state !== "connected") {
+      cameras.forEach(figure => displayCamera(figure, payload.cameras[figure.dataset.camera]));
+    }
     const value = key => payload.data[key]?.age <= 4 ? payload.data[key].value : null;
+    document.dispatchEvent(new CustomEvent("kuavo-joints", {detail: payload.data.joints}));
+    $("live-quest").textContent = value("quest_frames") ? "收到骨骼帧" : "未收到近期骨骼帧";
     const format = data => Array.isArray(data) ? data.map(v => v == null ? "—" : Number(v.toFixed(3))).join(" · ") : "等待数据";
     const ready = value("hardware_ready");
     $("live-ready").textContent = ready == null ? "等待数据" : Number(ready) === 1 ? "就绪" : "未就绪";
@@ -48,20 +54,53 @@
   }
 
   async function poll() {
-    if ($("live").hidden || document.hidden) {
+    if (($("live").hidden && $("overview").hidden) || document.hidden) {
       running = false;
       return;
     }
     running = true;
+    const request = generation;
     try {
-      update(await api("/api/live"));
+      const requested = $("live").hidden ? [] : [...enabled];
+      const result = await api("/api/live?" + new URLSearchParams({cameras: requested.join(",")}));
+      if (request === generation) update(result);
     } catch (e) {
-      update({state: "offline", error: e.message, cameras: {}, data: {}});
+      if (request === generation) update({state: "offline", error: e.message, cameras: {}, data: {}});
     }
     setTimeout(poll, 350);
   }
 
-  const show = () => { if (!running && !$("live").hidden && !document.hidden) poll(); };
+  const show = () => { if (!running && (!$("live").hidden || !$("overview").hidden) && !document.hidden) poll(); };
+  function setPreviews(figures, open) {
+    for (const figure of figures) {
+      const key = figure.dataset.camera;
+      if (open) enabled.add(key);
+      else enabled.delete(key);
+      const button = figure.querySelector("button");
+      button.setAttribute("aria-pressed", String(open));
+      button.textContent = open ? "关闭" : "打开";
+      figure.querySelector(".live-camera span").textContent = open ? "等待画面" : "预览已关闭";
+      if (!open) displayCamera(figure);
+    }
+    $("camera-all-on").disabled = enabled.size === cameras.length;
+    $("camera-all-off").disabled = enabled.size === 0;
+    generation += 1;
+  }
+  setPreviews(cameras, false);
+  cameras.forEach(figure => {
+    figure.querySelector("button").onclick = () => setPreviews([figure], !enabled.has(figure.dataset.camera));
+  });
+  $("camera-all-on").onclick = () => setPreviews(cameras, true);
+  $("camera-all-off").onclick = () => setPreviews(cameras, false);
+  document.addEventListener("kuavo-camera-open", event => {
+    setPreviews(cameras.filter(figure => figure.dataset.camera === event.detail), true);
+  });
+  document.addEventListener("kuavo-connection-changed", () => {
+    generation += 1;
+    images.clear();
+    cameras.forEach(figure => figure.querySelector("img")?.remove());
+    update({state: "connecting", cameras: {}, data: {}});
+  });
   document.addEventListener("kuavo-tab", show);
   document.addEventListener("visibilitychange", show);
   show();

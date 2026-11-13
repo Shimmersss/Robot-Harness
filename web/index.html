@@ -80,6 +80,29 @@ h2:first-child { margin-top: 0; }
   filter: drop-shadow(0 6px 25px #050e20); }
 .robot-stage::after { content: ""; position: absolute; inset: auto 0 0; height: 18%; pointer-events: none;
   background: linear-gradient(transparent, #0d192b); }
+.pose-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.pose-stage[data-active] img, .pose-stage[data-active] .sensor-link { display: none; }
+.pose-status { position: absolute; z-index: 2; top: 10px; left: 10px; margin: 0;
+  border-radius: 6px; padding: 5px 8px; color: #d7fff7; background: #102436; font-size: 12px; }
+.robot-panel { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 14px 0; }
+.robot-panel .robot-stage { border-radius: 14px; aspect-ratio: auto; min-height: 230px; }
+.robot-panel .robot-stage, .robot-controls { min-width: 0; }
+.robot-controls { display: grid; align-content: start; gap: 9px; }
+.robot-controls label { margin: 0; }
+.robot-controls input { width: 100%; }
+.robot-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.robot-steps button.ghost { padding-inline: 5px; }
+.robot-controls #robot-copy { justify-self: start; }
+.robot-controls #robot-actions { display: grid; gap: 9px; }
+.robot-controls details summary { color: var(--muted); }
+.robot-controls pre { max-height: 145px; }
+.connection-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(72px, 1fr) minmax(0, 1fr); gap: 10px; }
+.robot-terminal { white-space: pre-wrap; overflow-wrap: anywhere; }
+.robot-message { overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  .robot-panel, .connection-fields { grid-template-columns: minmax(0, 1fr); }
+  .robot-panel .robot-stage { min-height: 0; aspect-ratio: 1.4; }
+}
 .sensor-link { position: absolute; z-index: 1; display: flex; align-items: center; gap: 7px; padding: 0;
   border: 0; background: none; color: #d7fff7; white-space: nowrap; font-size: clamp(11px, 1.15vw, 13px); }
 .sensor-link::before { content: ""; width: 9px; height: 9px; flex: none; border-radius: 50%; background: #a3eee0;
@@ -172,6 +195,11 @@ svg text { fill: var(--muted); font-size: 11px; }
 .live-camera { position: relative; display: grid; place-items: center; }
 .live-camera img { position: absolute; inset: 0; }
 .live-camera span { color: #c3cde0; font-size: 13px; }
+.live-camera-tools { justify-content: space-between; margin-bottom: 9px; }
+.live-camera-tools h3 { margin: 0; }
+#live-cameras figcaption { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 5px; }
+.camera-toggle { padding: 4px 8px; font-size: 12px; }
+.camera-toggle[aria-pressed=true] { color: var(--accent); background: var(--soft); }
 .live-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr)); }
 .live-grid output { display: block; color: var(--muted); overflow-wrap: anywhere; }
 #live-status { margin: 0; color: var(--muted); background: var(--panel); border: 1px solid var(--line); padding: 6px 10px; border-radius: 99px; font-size: 13px; }
@@ -243,8 +271,10 @@ svg text { fill: var(--muted); font-size: 11px; }
           <li><strong>3 路</strong> 相机</li><li><strong>28</strong> 个关节</li><li><strong>15 Hz</strong> 训练帧率</li>
         </ul>
       </div>
-      <div class="robot-stage">
+      <div class="robot-stage pose-stage">
         <img src="/assets/kuavo-4-pro.png" alt="乐聚夸父 Kuavo 4 Pro 人形机器人">
+        <canvas aria-label="机器人实时关节姿态示意" hidden></canvas>
+        <output class="pose-status">等待实时关节数据</output>
         <button class="sensor-link sensor-head" type="button" data-camera-target="head_cam_h"><span>头部相机</span></button>
         <button class="sensor-link sensor-right" type="button" data-camera-target="wrist_cam_r"><span>右腕相机</span></button>
         <button class="sensor-link sensor-left" type="button" data-camera-target="wrist_cam_l"><span>左腕相机</span></button>
@@ -274,10 +304,61 @@ svg text { fill: var(--muted); font-size: 11px; }
       <p id="live-status" role="status">正在连接…</p>
     </div>
     <p id="live-error" class="err" hidden></p>
+    <div class="card live-card">
+      <h3>下位机 SSH</h3>
+      <form id="robot-connection">
+        <div class="connection-fields">
+          <label>用户与主机<input id="robot-target" type="text" required maxlength="320" placeholder="用户@主机"></label>
+          <label>端口<input id="robot-port" type="number" min="1" max="65535" value="22" required></label>
+          <label>网卡（可选）<input id="robot-interface" type="text" maxlength="32" placeholder="例如 en0"></label>
+        </div>
+        <div class="row">
+          <button type="submit" class="act">使用此连接</button>
+          <button type="button" class="ghost" id="robot-default">恢复默认连接</button>
+        </div>
+      </form>
+      <p id="robot-connection-status" class="robot-message" role="status">使用本机 SSH 密钥及已登记的主机密钥。</p>
+    </div>
+    <div class="robot-panel">
+      <div class="robot-stage pose-stage">
+        <canvas aria-label="机器人实时关节姿态示意" hidden></canvas>
+        <output class="pose-status">等待实时关节数据</output>
+      </div>
+      <div class="card robot-controls" id="robot-controls">
+        <h3>现场控制流程</h3>
+        <p>复制命令到本机终端运行。启动控制器和触发站立时，按脚本提示在现场确认。</p>
+        <div id="robot-actions">
+          <div class="robot-steps">
+            <button class="ghost" type="button" data-robot-action="start-controller">1. 启动控制器</button>
+            <button class="ghost" type="button" data-robot-action="stand">2. 站立</button>
+            <button class="ghost" type="button" data-robot-action="start-vr">3. 进入 VR</button>
+          </div>
+          <label>Quest Wi-Fi IPv4（可选）<input id="robot-quest" type="text" maxlength="15" placeholder="留空使用脚本默认设置"></label>
+          <div class="row">
+            <button class="ghost" type="button" data-robot-action="status">检查状态</button>
+            <button class="ghost" type="button" data-robot-action="stop-vr">关闭 VR</button>
+          </div>
+        </div>
+        <pre class="robot-terminal" id="robot-status-output" hidden></pre>
+        <button class="ghost" id="robot-copy" type="button" hidden>复制命令</button>
+        <details id="robot-command-details" hidden>
+          <summary>查看命令</summary>
+          <pre class="robot-terminal" id="robot-command"></pre>
+        </details>
+        <p id="robot-command-status" class="robot-message" role="status" hidden></p>
+      </div>
+    </div>
+    <div class="row live-camera-tools">
+      <h3>相机预览</h3>
+      <div class="row">
+        <button class="ghost camera-toggle" id="camera-all-on" type="button">全部打开</button>
+        <button class="ghost camera-toggle" id="camera-all-off" type="button">全部关闭</button>
+      </div>
+    </div>
     <div class="camera-grid" id="live-cameras">
-      <figure data-camera="head_cam_h"><div class="camera-image live-camera"><span>等待画面</span></div><figcaption>头部相机</figcaption></figure>
-      <figure data-camera="wrist_cam_l"><div class="camera-image live-camera"><span>等待画面</span></div><figcaption>左腕相机</figcaption></figure>
-      <figure data-camera="wrist_cam_r"><div class="camera-image live-camera"><span>等待画面</span></div><figcaption>右腕相机</figcaption></figure>
+      <figure data-camera="head_cam_h"><div class="camera-image live-camera"><span>预览已关闭</span></div><figcaption><span>头部相机</span><button class="ghost camera-toggle" type="button" aria-label="头部相机预览" aria-pressed="false">打开</button></figcaption></figure>
+      <figure data-camera="wrist_cam_l"><div class="camera-image live-camera"><span>预览已关闭</span></div><figcaption><span>左腕相机</span><button class="ghost camera-toggle" type="button" aria-label="左腕相机预览" aria-pressed="false">打开</button></figcaption></figure>
+      <figure data-camera="wrist_cam_r"><div class="camera-image live-camera"><span>预览已关闭</span></div><figcaption><span>右腕相机</span><button class="ghost camera-toggle" type="button" aria-label="右腕相机预览" aria-pressed="false">打开</button></figcaption></figure>
     </div>
     <div class="card live-card">
       <h3>机器人状态</h3>
@@ -285,6 +366,7 @@ svg text { fill: var(--muted); font-size: 11px; }
         <dt>控制器就绪</dt><dd id="live-ready">—</dd>
         <dt>手臂模式</dt><dd id="live-mode">—</dd>
         <dt>电机故障</dt><dd id="live-faults">—</dd>
+        <dt>Quest 骨骼数据</dt><dd id="live-quest">—</dd>
       </dl>
     </div>
     <div class="live-grid live-card">
@@ -297,6 +379,20 @@ svg text { fill: var(--muted); font-size: 11px; }
 
   <section id="recordings" hidden>
     <h2>录制与回放</h2>
+    <div class="card live-card" style="margin-bottom:14px">
+      <div class="row" style="justify-content:space-between">
+        <h3>从下位机下载 Bag</h3>
+        <button class="ghost" type="button" data-open-tab="live">选择 SSH</button>
+      </div>
+      <p id="robot-bag-source" class="robot-message">正在读取连接…</p>
+      <label>已保存的录制<select id="robot-bag" disabled></select></label>
+      <div class="row">
+        <button class="act" id="robot-bag-latest" type="button" disabled>下载最新 Bag</button>
+        <button class="ghost" id="robot-bag-list" type="button">读取下位机录制</button>
+        <button class="ghost" id="robot-bag-download" type="button" disabled>下载所选 Bag</button>
+      </div>
+      <p id="robot-bag-status" class="robot-message" role="status" hidden></p>
+    </div>
     <div class="recording-grid">
       <div class="card">
         <div class="row" style="justify-content:space-between;margin-bottom:8px">
@@ -459,6 +555,7 @@ document.querySelectorAll("[data-camera-target]").forEach(button => {
   button.onclick = () => {
     showTab("live");
     const camera = $("live-cameras").querySelector(`[data-camera="${button.dataset.cameraTarget}"]`);
+    document.dispatchEvent(new CustomEvent("kuavo-camera-open", {detail: button.dataset.cameraTarget}));
     camera.tabIndex = -1;
     camera.focus({preventScroll: true});
     camera.scrollIntoView({block: "nearest"});
@@ -663,5 +760,6 @@ showTab(document.querySelector("nav button[data-tab='" + CSS.escape(first) + "']
 <script src="/recordings.js" defer></script>
 <script src="/exports.js" defer></script>
 <script src="/live.js" defer></script>
+<script src="/robot.js" defer></script>
 </body>
 </html>

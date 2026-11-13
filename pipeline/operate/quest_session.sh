@@ -14,6 +14,9 @@ usage() {
     cat <<'HELP'
 用法：
   quest_session.sh start [Quest IPv4]
+  quest_session.sh start-controller
+  quest_session.sh stand
+  quest_session.sh start-vr [Quest IPv4]
   quest_session.sh status
   quest_session.sh record <任务名> [最长秒数 | --unlimited]
   quest_session.sh check <bag 路径>
@@ -107,22 +110,12 @@ wait_for() {
     return 1
 }
 
-start_session() {
-    local quest_ip=${1-} controller_pids quest_pids reply
-    local -a quest_args=()
-    if [[ -n $quest_ip ]]; then
-        python3 -c 'import ipaddress, sys; ipaddress.IPv4Address(sys.argv[1])' "$quest_ip" 2>/dev/null ||
-            fail '请填写头显 Wi-Fi 设置中的 IPv4 地址。'
-        quest_args=("ip_address:=$quest_ip")
-    fi
+start_controller() {
+    local controller_pids quest_pids
     controller_pids=$(pgrep -f "$controller_pattern" || true)
     quest_pids=$(pgrep -f "$quest_pattern" || true)
     [[ -z $controller_pids || $controller_pids =~ ^[0-9]+$ ]] || fail '发现多套实机控制器。'
     [[ -z $quest_pids || $quest_pids =~ ^[0-9]+$ ]] || fail '发现多套 Quest 进程。'
-    if [[ -n $quest_pids && -n $quest_ip ]]; then
-        ps -p "$quest_pids" -o args= | grep -Fq "ip_address:=$quest_ip" ||
-            fail '现有 Quest 进程使用其他连接配置。需要切换时请先执行 stop-vr。'
-    fi
     timeout 3 rosparam list >/dev/null || fail '无法连接下位机 ROS 主节点。'
     if [[ -z $controller_pids ]]; then
         [[ -z $quest_pids ]] || fail '控制器已退出但 Quest 仍在运行。请先执行 stop-vr。'
@@ -136,23 +129,61 @@ start_session() {
         launch_in_tmux "$controller_session" controller controller
         echo '已启动控制器，等待硬件反馈。'
     fi
-    if ! standing; then
-        [[ $(timeout 3 rosparam get /hardware/is_ready 2>/dev/null || true) != 1 ]] ||
-            fail '控制器已就绪，但尚未确认站立步态，请检查现场状态。'
-        wait_for 45 waiting_to_stand ||
-            fail '未等到站立服务和关节反馈。请检查 humanoid_robot 控制台。'
-        confirm '确认双脚落点平整、吊挂与急停就绪，允许触发一次站立。'
-        if ! waiting_to_stand || ! motors_clear; then
-            fail '未确认准备状态或 28 项电机错误码全为零。'
-        fi
-        reply=$(timeout 8 rosservice call /humanoid_controller/real_initial_start) ||
-            fail '站立调用异常，请检查现场姿态和控制台。'
-        printf '%s\n' "$reply"
-        grep -Eq '^success: [Tt]rue$' <<<"$reply" || fail '站立服务返回失败。'
-        wait_for 20 standing || fail '机器人未进入站立状态，请检查控制台。'
-        sleep 3
-        standing || fail '站立未保持，请检查控制台。'
+    if standing; then
+        echo '控制器正在运行，已确认站立。'
+    elif [[ $(timeout 3 rosparam get /hardware/is_ready 2>/dev/null || true) == 1 ]]; then
+        fail '控制器已就绪，但尚未确认站立步态，请检查现场状态。'
+    elif wait_for 45 waiting_to_stand; then
+        echo '控制器已准备好，等待现场执行站立。'
+    else
+        fail '未等到站立服务和关节反馈。请检查 humanoid_robot 控制台。'
     fi
+}
+
+stand_robot() {
+    local reply
+    if standing; then
+        echo '已确认站立。'
+        return
+    fi
+    if pgrep -f "$quest_pattern" >/dev/null; then
+        fail '检测到 Quest 进程。请先关闭 VR，再执行站立。'
+    fi
+    [[ $(timeout 3 rosparam get /hardware/is_ready 2>/dev/null || true) != 1 ]] ||
+        fail '控制器已就绪，但尚未确认站立步态，请检查现场状态。'
+    waiting_to_stand || fail '控制器未处于待站立状态。请先启动控制器。'
+    confirm '确认双脚落点平整、吊挂与急停就绪，允许触发一次站立。'
+    if ! waiting_to_stand || ! motors_clear || pgrep -f "$quest_pattern" >/dev/null; then
+        fail '请检查待站立状态、电机错误码和 Quest 进程。'
+    fi
+    reply=$(timeout 8 rosservice call /humanoid_controller/real_initial_start) ||
+        fail '站立调用异常，请检查现场姿态和控制台。'
+    printf '%s\n' "$reply"
+    grep -Eq '^success: [Tt]rue$' <<<"$reply" || fail '站立服务返回失败。'
+    wait_for 20 standing || fail '机器人未进入站立状态，请检查控制台。'
+    sleep 3
+    standing || fail '站立未保持，请检查控制台。'
+    echo '机器人已站稳。'
+}
+
+find_quest() {
+    local quest_pids
+    quest_pids=$(pgrep -f "$quest_pattern" || true)
+    [[ -z $quest_pids || $quest_pids =~ ^[0-9]+$ ]] || fail '发现多套 Quest 进程。'
+    if [[ -n $quest_pids && -n ${1-} ]]; then
+        ps -p "$quest_pids" -o args= | grep -Fq "ip_address:=$1" ||
+            fail '现有 Quest 进程使用其他连接配置。需要切换时请先执行 stop-vr。'
+    fi
+    printf '%s' "$quest_pids"
+}
+
+start_vr() {
+    local quest_pids
+    local -a quest_args=()
+    if [[ -n ${1-} ]]; then
+        quest_args=("ip_address:=$1")
+    fi
+    quest_pids=$(find_quest "$@") || return 1
     if ! standing || ! motors_clear; then
         fail '未确认站立或电机反馈。'
     fi
@@ -203,8 +234,8 @@ kill_process_exists() {
 command=${1-}
 case $command in
     -h|--help|'') usage; exit 0 ;;
-    start) [[ $# -le 2 ]] || fail 'start 最多接受一个 Quest IPv4 参数。' ;;
-    status|stop-vr) [[ $# -eq 1 ]] || fail "$command 不接受参数。" ;;
+    start|start-vr) [[ $# -le 2 ]] || fail "$command 最多接受一个 Quest IPv4 参数。" ;;
+    status|start-controller|stand|stop-vr) [[ $# -eq 1 ]] || fail "$command 不接受参数。" ;;
     record) [[ $# -ge 2 && $# -le 3 ]] || fail '用法：record <任务名> [最长秒数 | --unlimited]' ;;
     check) [[ $# -eq 2 ]] || fail 'check 需要一个 bag 路径。' ;;
     _launch) [[ $# -ge 2 && $EUID -eq 0 ]] || fail '这是 root 控制台的启动入口。' ;;
@@ -227,11 +258,21 @@ case $command in
             *) fail '未知的启动类型。' ;;
         esac
         ;;
-    start|stop-vr)
+    start|start-controller|stand|start-vr|stop-vr)
         [[ $EUID -ne 0 ]] || fail '请以 lab 用户运行此命令。'
         exec 9>"$HOME/kuavo_vla/.quest_session.lock"
         flock -n 9 || fail '另一条 Quest 启停命令正在运行。'
-        if [[ $command == start ]]; then start_session "$@"; else stop_vr; fi
+        if [[ $command == start || $command == start-vr ]] && [[ -n ${1-} ]]; then
+            python3 -c 'import ipaddress, sys; ipaddress.IPv4Address(sys.argv[1])' "$1" 2>/dev/null ||
+                fail '请填写头显 Wi-Fi 设置中的 IPv4 地址。'
+        fi
+        case $command in
+            start) find_quest "$@" >/dev/null; start_controller; stand_robot; start_vr "$@" ;;
+            start-controller) start_controller ;;
+            stand) stand_robot ;;
+            start-vr) start_vr "$@" ;;
+            stop-vr) stop_vr ;;
+        esac
         ;;
     status)
         if controller_running; then echo '实机控制器运行中。'; else echo '未发现唯一的实机控制器进程。'; fi

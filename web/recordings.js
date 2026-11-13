@@ -50,14 +50,14 @@
     }));
   }
 
-  async function refreshRecordings() {
+  async function refreshRecordings(preferred) {
     const request = ++listRequest;
     error();
     try {
       const [{bags}, {episodes}] = await Promise.all([api("/api/bags"), api("/api/episodes")]);
       if (request !== listRequest) return;
       const file = $("bag-file");
-      const previous = file.value;
+      const previous = typeof preferred === "string" ? preferred : file.value;
       file.replaceChildren(...bags.map(bag => new Option(bag.file, bag.file)));
       if (bags.some(bag => bag.file === previous)) file.value = previous;
       file.disabled = !bags.length;
@@ -292,6 +292,7 @@
   $("recording-joint").onchange = drawChart;
   new ResizeObserver(drawChart).observe(canvas);
   $("recording-refresh").onclick = refreshRecordings;
+  document.addEventListener("kuavo-bag-downloaded", event => refreshRecordings(event.detail));
 
   $("export-recording").onclick = () => {
     showTab("exports");

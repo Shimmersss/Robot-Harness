@@ -6,13 +6,14 @@ from collections import deque
 import json
 import os
 from pathlib import Path
-import re
 import selectors
 import shlex
 import subprocess
 from tempfile import TemporaryFile
 from threading import Lock, Thread
 from time import monotonic
+
+from web import robot_ssh
 
 from pipeline.convert.bag_episode import CAMERA_KEYS, InvalidBag, image_type
 
@@ -22,9 +23,9 @@ set -e
 source "$HOME/kuavo-ros-opensource/devel/setup.bash"
 export ROS_MASTER_URI=http://kuavo_master:11311 ROS_IP=192.168.26.1
 unset ROS_HOSTNAME
-exec /usr/bin/python3 -u -
+exec /usr/bin/python3 -u -c 'import sys; exec(compile(sys.stdin.buffer.read(int(sys.argv[1])), "live_ros.py", "exec"))' "$1"
 """
-DATA_KEYS = ("joints", "hands", "arm_command", "hand_command", "motor_errors", "arm_mode", "hardware_ready")
+DATA_KEYS = ("joints", "hands", "arm_command", "hand_command", "motor_errors", "arm_mode", "hardware_ready", "quest_frames")
 
 
 class LiveFeed:
@@ -38,19 +39,38 @@ class LiveFeed:
         self.retry = 0
         self.error = None
         self.received = None
+        self.selected = {}
+        self.generation = 0
+        self.cameras = ()
 
-    def status(self):
-        target = os.environ.get("KUAVO_ROBOT_SSH")
-        if not target:
-            return {"state": "unconfigured", "cameras": {}, "data": {}}
-        now = monotonic()
+    def select(self, selected):
         with self.lock:
+            self.selected = selected
+            self.generation += 1
+            self.frames.clear()
+            self.values.clear()
+            self.received = self.error = None
+            self.retry = 0
+            return self.generation
+
+    def connection(self):
+        with self.lock:
+            return self.selected, self.generation
+
+    def status(self, cameras=()):
+        with self.lock:
+            if not (self.selected or robot_ssh.default_profile()):
+                return {"state": "unconfigured", "cameras": {}, "data": {}}
+            now = monotonic()
             self.requested = now
+            self.cameras = cameras
+            for key in self.frames.keys() - set(cameras):
+                del self.frames[key]
             if self.worker is None and now >= self.retry:
                 self.frames.clear()
                 self.values.clear()
                 self.received = None
-                self.worker = Thread(target=self.run, args=(target,), daemon=True)
+                self.worker = Thread(target=self.run, args=(self.selected, self.generation), daemon=True)
                 self.worker.start()
             fresh = self.received is not None and now - self.received < 5
             state = "connected" if fresh else "offline" if self.error or self.received is not None else "connecting"
@@ -68,7 +88,7 @@ class LiveFeed:
                 if item[0] == serial and monotonic() - item[1] < 5:
                     return item[2:]
 
-    def accept(self, line):
+    def accept(self, line, generation):
         item = json.loads(line)
         key = item.get("key")
         now = monotonic()
@@ -76,24 +96,34 @@ class LiveFeed:
             payload = base64.b64decode(item["image"], validate=True)
             mime = image_type(payload)
             with self.lock:
+                if generation != self.generation or key not in self.cameras:
+                    return
                 self.serial += 1
                 self.frames.setdefault(key, deque(maxlen=6)).append((self.serial, now, mime, payload))
                 self.received = now
                 self.error = None
         elif key in DATA_KEYS:
             with self.lock:
+                if generation != self.generation:
+                    return
                 self.values[key] = (item["value"], now)
                 self.received = now
                 self.error = None
 
-    def read(self, process):
+    def read(self, process, generation):
         start = monotonic()
         buffer = b""
+        previews = None
         with selectors.DefaultSelector() as select:
             select.register(process.stdout, selectors.EVENT_READ)
-            while monotonic() - self.requested < 12:
+            while generation == self.generation and monotonic() - self.requested < 12:
                 if monotonic() - (self.received or start) > 12:
                     raise TimeoutError("下位机未返回 ROS 数据")
+                current = self.cameras
+                if current != previews:
+                    process.stdin.write((",".join(current) + "\n").encode("ascii"))
+                    process.stdin.flush()
+                    previews = current
                 if not select.select(timeout=0.5):
                     continue
                 data = os.read(process.stdout.fileno(), 65536)
@@ -105,43 +135,23 @@ class LiveFeed:
                 for line in lines:
                     try:
                         if line.startswith(b"{"):
-                            self.accept(line)
+                            self.accept(line, generation)
                     except (KeyError, TypeError, ValueError, binascii.Error, InvalidBag):
                         continue
 
-    def run(self, target):
+    def run(self, selected, generation):
         error = None
         try:
-            if not re.fullmatch(r"[\w.-]+@[\w.-]+", target):
-                raise ValueError("KUAVO_ROBOT_SSH 应为 用户@地址")
-            args = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=4",
-                    "-o", "ServerAliveInterval=4", "-o", "ServerAliveCountMax=2"]
-            interface = os.environ.get("KUAVO_ROBOT_INTERFACE")
-            alias = os.environ.get("KUAVO_ROBOT_HOST_KEY")
-            # 直连的 Mac 网卡有机器人网段地址时，优先走网线。
-            wired = os.environ.get("KUAVO_ROBOT_WIRED_IP")
-            if wired:
-                network = subprocess.run(["ifconfig", "-a"], capture_output=True, text=True, timeout=2)
-                for block in re.split(r"(?m)^(?=\w+:)", network.stdout):
-                    if "status: inactive" not in block and re.search(
-                        r"\binet 192\.168\.26\.(?!1\s)\d+\s", block,
-                    ):
-                        alias = alias or target.rsplit("@", 1)[1]
-                        target = f"{target.split('@', 1)[0]}@{wired}"
-                        interface = block.split(":", 1)[0]
-                        break
-            if interface:
-                args += ["-B", interface]
-            if alias:
-                args += ["-o", f"HostKeyAlias={alias}"]
+            args = robot_ssh.ssh_args(selected)
+            script = SCRIPT.read_bytes()
             with TemporaryFile() as stderr, subprocess.Popen(
-                [*args, "--", target, "bash -c " + shlex.quote(REMOTE)],
+                [*args, shlex.join(["bash", "-c", REMOTE, "kuavo-web", str(len(script))])],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
             ) as process:
                 try:
-                    process.stdin.write(SCRIPT.read_bytes())
-                    process.stdin.close()
-                    self.read(process)
+                    process.stdin.write(script)
+                    process.stdin.flush()
+                    self.read(process, generation)
                 finally:
                     if process.poll() is None:
                         process.terminate()
@@ -159,8 +169,8 @@ class LiveFeed:
                 self.frames.clear()
                 self.values.clear()
                 self.received = None
-                self.error = error
-                self.retry = monotonic() + 3
+                self.error = error if generation == self.generation else None
+                self.retry = monotonic() + 3 if generation == self.generation else 0
                 self.worker = None
 
 

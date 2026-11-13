@@ -25,7 +25,7 @@ ROOT = WEB.parent
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
-from web import episodes, live, training_view
+from web import episodes, live, robot_ssh, training_view
 from pipeline.convert.export_dataset import ExportError, write_groot, write_lerobot
 from pipeline.gr00t import training as groot_training
 
@@ -400,7 +400,7 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path == "/assets/kuavo-4-pro.png":
                 image = ROOT / "docs/kuavo-basic/official/assets/kuavo_4pro-cf84d43f1c370666c6e810d2807ae3e4.png"
                 self.send_data(image.read_bytes(), "image/png")
-            elif url.path in ("/recordings.js", "/exports.js", "/live.js"):
+            elif url.path in ("/recordings.js", "/exports.js", "/live.js", "/robot.js"):
                 self.send_data((WEB / url.path[1:]).read_bytes(), "text/javascript; charset=utf-8")
             elif url.path == "/api/overview":
                 templates = {
@@ -438,7 +438,12 @@ class Handler(BaseHTTPRequestHandler):
                 except (OSError, ValueError, KeyError):
                     self.send_json({"error": "训练机转发未连通或未返回任务"}, 503)
             elif url.path == "/api/live":
-                self.send_json(live.feed.status())
+                query = parse_qs(url.query)
+                requested = query.get("cameras", [""])[0].split(",")
+                self.send_json(live.feed.status(tuple(key for key in live.CAMERA_KEYS if key in requested)))
+            elif url.path == "/api/robot/connection":
+                selected, revision = live.feed.connection()
+                self.send_json({"selected": selected, "revision": revision, "default": robot_ssh.default_profile()})
             elif url.path == "/api/live/image":
                 query = parse_qs(url.query)
                 serial = as_int(query.get("serial", [""])[0], "serial", 1, 2**63 - 1)
@@ -501,7 +506,32 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(body, dict):
                 raise BadRequest("请求格式错误")
             cfg = load_config()
-            if url.path == "/api/preview":
+            if url.path.startswith("/api/robot/"):
+                if self.client_address[0] not in ("127.0.0.1", "::1") or not re.fullmatch(
+                    r"(?:127[.]0[.]0[.]1|localhost|\[::1\])(?::[0-9]+)?", self.headers.get("Host", ""),
+                ):
+                    return self.send_json({"error": "机器人 SSH 设置仅在本机页面可用"}, 403)
+                try:
+                    if url.path == "/api/robot/connection":
+                        selected = {} if body.get("default") is True else robot_ssh.profile(body)
+                        revision = live.feed.select(selected)
+                        return self.send_json({"selected": selected, "revision": revision})
+                    selected, revision = live.feed.connection()
+                    if body.get("revision") != revision:
+                        return self.send_json({"error": "下位机连接已切换，请刷新页面后重试"}, 409)
+                    if url.path == "/api/robot/command":
+                        self.send_json({"command": robot_ssh.command(selected, body.get("action"), body.get("quest_ip"))})
+                    elif url.path == "/api/robot/status":
+                        self.send_json({"status": robot_ssh.read_status(selected)})
+                    elif url.path == "/api/robot/bags":
+                        self.send_json({"bags": robot_ssh.list_bags(selected)})
+                    elif url.path == "/api/robot/download":
+                        self.send_json(robot_ssh.download_bag(selected, cfg["bags_path"], body.get("file")))
+                    else:
+                        self.send_json({"error": "未找到"}, 404)
+                except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                    self.send_json({"error": str(exc)}, 422)
+            elif url.path == "/api/preview":
                 _, argv, cwd, _ = build_command(cfg, body)
                 self.send_json({"argv": argv, "cwd": str(cwd)})
             elif url.path == "/api/start":

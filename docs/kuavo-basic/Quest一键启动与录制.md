@@ -15,6 +15,16 @@ quest=~/kuavo_vla/operate/quest_session.sh
 
 按提示在现场分别确认启动和站立。脚本会检查电机反馈、`stance` 步态和 MPC 观测，再启动带本机 Drake 环境的 Quest 接收端。控制器与 Quest 日志分别保存在下位机的 `humanoid_robot` 和 `vr_remote_control` 会话。已有且匹配的实例会复用。若电机报错或控制器退出，先保持吊架承重并查日志。
 
+也可以在网页的「实时机器人」依次复制三条命令，在现场终端分别运行。下位机的脚本需要支持下列子命令，用 `"$quest" --help` 检查。如果仍是旧版，按[机器登录说明](../../machines.md)将项目中的 [quest_session.sh](../../pipeline/operate/quest_session.sh) 同步到下位机的 `~/kuavo_vla/operate/` 后再使用分步流程。
+
+```bash
+"$quest" start-controller
+"$quest" stand
+"$quest" start-vr 192.168.31.104
+```
+
+每一步成功后再运行下一步。关闭 VR 前先锁定手臂并结束录制。异常恢复前先用 `status` 检查现场状态。
+
 ## 2. 连接 Quest 和录制
 
 在 Quest 3 上打开 `KUAVO_HAND_TRACK_MR`，若出现「继续」就点击。MR 使用透视画面。终端显示「Quest 已连通」表示下位机已收到骨骼帧且 IK 在线。 [乐聚 MR 遥操教程](https://www.lejugym.com/manual/docs/训练场管理/机器人遥操教程/)
@@ -96,6 +106,8 @@ read -r -p '粘贴 bag 路径：' bag
 运动控制器继续维持站立。需要整机关机时先让吊架承重，再按现场停机规程处理。
 
 ## 4. 把 bag 拷到 Mac
+
+也可以在本机训练台完成。打开「实时机器人」并设置下位机 SSH，再到「录制与回放」点「下载最新 Bag」，或先读取录制列表再选文件下载。文件默认保存在 Mac 的 `~/Downloads/kuavo-bags/robot/` 下，页面显示完整路径并选中该文件供导入。 [训练台操作说明](../../web/README.md)
 
 等录制终端返回提示符，确认文件后缀是 `.bag`。在 **Mac 自己的终端**运行下面的准备命令，输入机器登录说明里下位机的 `lab@IP`，例如从登录命令末尾复制。文件会存到 Mac 的「下载」文件夹。 [机器登录说明](../../machines.md)
 
