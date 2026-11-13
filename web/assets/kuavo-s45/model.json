@@ -1,0 +1,2118 @@
+{
+  "joints": [
+    {
+      "name": "base_link_to_dummy_link",
+      "parent": "base_link",
+      "child": "dummy_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": null
+    },
+    {
+      "name": "leg_l1_joint",
+      "parent": "base_link",
+      "child": "leg_l1_link",
+      "origin": [
+        [
+          -0.0024999,
+          0.087,
+          -0.066
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        1.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "leg_l2_joint",
+      "parent": "leg_l1_link",
+      "child": "leg_l2_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "name": "leg_l3_joint",
+      "parent": "leg_l2_link",
+      "child": "leg_l3_link",
+      "origin": [
+        [
+          0.000500354536093913,
+          -0.00100000000000011,
+          -0.1287
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "name": "leg_l4_joint",
+      "parent": "leg_l3_link",
+      "child": "leg_l4_link",
+      "origin": [
+        [
+          -6.87185435835039e-05,
+          0.0,
+          -0.284
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "name": "leg_l5_joint",
+      "parent": "leg_l4_link",
+      "child": "leg_l5_link",
+      "origin": [
+        [
+          -0.000431635992531742,
+          0.0,
+          -0.346000000000001
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "name": "leg_l6_joint",
+      "parent": "leg_l5_link",
+      "child": "leg_l6_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        1.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "ll_foot_toe_joint",
+      "parent": "leg_l6_link",
+      "child": "ll_foot_toe",
+      "origin": [
+        [
+          0.17084,
+          0.04773,
+          -0.0595
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": null
+    },
+    {
+      "name": "ll_foot_heel_joint",
+      "parent": "leg_l6_link",
+      "child": "ll_foot_heel",
+      "origin": [
+        [
+          -0.073164,
+          0.04773,
+          -0.0595
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": null
+    },
+    {
+      "name": "lr_foot_toe_joint",
+      "parent": "leg_l6_link",
+      "child": "lr_foot_toe",
+      "origin": [
+        [
+          0.17084,
+          -0.04773,
+          -0.0595
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": null
+    },
+    {
+      "name": "lr_foot_heel_joint",
+      "parent": "leg_l6_link",
+      "child": "lr_foot_heel",
+      "origin": [
+        [
+          -0.073164,
+          -0.04773,
+          -0.0595
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": null
+    },
+    {
+      "name": "l_foot_toe_joint",
+      "parent": "leg_l6_link",
+      "child": "l_foot_toe",
+      "origin": [
+        [
+          0.17084,
+          0.0,
+          -0.0595
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": null
+    },
+    {
+      "name": "l_foot_heel_joint",
+      "parent": "leg_l6_link",
+      "child": "l_foot_heel",
+      "origin": [
+        [
+          -0.073164,
+          0.0,
+          -0.0595
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": null
+    },
+    {
+      "name": "leg_r1_joint",
+      "parent": "base_link",
+      "child": "leg_r1_link",
+      "origin": [
+        [
+          -0.0024999,
+          -0.087,
+          -0.066
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        1.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "leg_r2_joint",
+      "parent": "leg_r1_link",
+      "child": "leg_r2_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "name": "leg_r3_joint",
+      "parent": "leg_r2_link",
+      "child": "leg_r3_link",
+      "origin": [
+        [
+          -4.88006581312577e-05,
+          0.0,
+          -0.1287
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "name": "leg_r4_joint",
+      "parent": "leg_r3_link",
+      "child": "leg_r4_link",
+      "origin": [
+        [
+          0.000147138572785148,
+          0.0,
+          -0.283999982974744
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "name": "leg_r5_joint",
+      "parent": "leg_r4_link",
+      "child": "leg_r5_link",
+      "origin": [
+        [
+          0.000119806050928577,
+          0.0,
+          -0.345999979257963
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "name": "leg_r6_joint",
+      "parent": "leg_r5_link",
+      "child": "leg_r6_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        1.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "rl_foot_toe_joint",
+      "parent": "leg_r6_link",
+      "child": "rl_foot_toe",
+      "origin": [
+        [
+          0.17084,
+          0.04773,
+          -0.0595
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": null
+    },
+    {
+      "name": "rl_foot_heel_joint",
+      "parent": "leg_r6_link",
+      "child": "rl_foot_heel",
+      "origin": [
+        [
+          -0.073164,
+          0.04773,
+          -0.0595
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": null
+    },
+    {
+      "name": "rr_foot_toe_joint",
+      "parent": "leg_r6_link",
+      "child": "rr_foot_toe",
+      "origin": [
+        [
+          0.17084,
+          -0.04773,
+          -0.0595
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": null
+    },
+    {
+      "name": "rr_foot_heel_joint",
+      "parent": "leg_r6_link",
+      "child": "rr_foot_heel",
+      "origin": [
+        [
+          -0.073164,
+          -0.04773,
+          -0.0595
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": null
+    },
+    {
+      "name": "r_foot_toe_joint",
+      "parent": "leg_r6_link",
+      "child": "r_foot_toe",
+      "origin": [
+        [
+          0.17084,
+          0.0,
+          -0.0595
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": null
+    },
+    {
+      "name": "r_foot_heel_joint",
+      "parent": "leg_r6_link",
+      "child": "r_foot_heel",
+      "origin": [
+        [
+          -0.073164,
+          0.0,
+          -0.0595
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": null
+    },
+    {
+      "name": "zarm_l1_joint",
+      "parent": "base_link",
+      "child": "zarm_l1_link",
+      "origin": [
+        [
+          -0.017499853,
+          0.29269999999999996,
+          0.4245
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "name": "zarm_l2_joint",
+      "parent": "zarm_l1_link",
+      "child": "zarm_l2_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        1.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "zarm_l3_joint",
+      "parent": "zarm_l2_link",
+      "child": "zarm_l3_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "name": "zarm_l4_joint",
+      "parent": "zarm_l3_link",
+      "child": "zarm_l4_link",
+      "origin": [
+        [
+          0.0200000000000006,
+          0.0,
+          -0.283699999999996
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "name": "zarm_l5_joint",
+      "parent": "zarm_l4_link",
+      "child": "zarm_l5_link",
+      "origin": [
+        [
+          -0.0200000000000025,
+          0.0,
+          -0.127037274261591
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "name": "zarm_l6_joint",
+      "parent": "zarm_l5_link",
+      "child": "zarm_l6_link",
+      "origin": [
+        [
+          0.000199999999999079,
+          0.0,
+          -0.106462725738415
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        1.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "zarm_l7_joint",
+      "parent": "zarm_l6_link",
+      "child": "zarm_l7_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          -0.0210004653879916
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "name": "zarm_l7_end_effector_joint",
+      "parent": "zarm_l7_link",
+      "child": "zarm_l7_end_effector",
+      "origin": [
+        [
+          0.0,
+          -0.03,
+          -0.17
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": null
+    },
+    {
+      "name": "zarm_r1_joint",
+      "parent": "base_link",
+      "child": "zarm_r1_link",
+      "origin": [
+        [
+          -0.017499853,
+          -0.29269999999999996,
+          0.4245
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "name": "zarm_r2_joint",
+      "parent": "zarm_r1_link",
+      "child": "zarm_r2_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        1.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "zarm_r3_joint",
+      "parent": "zarm_r2_link",
+      "child": "zarm_r3_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "name": "zarm_r4_joint",
+      "parent": "zarm_r3_link",
+      "child": "zarm_r4_link",
+      "origin": [
+        [
+          0.0200000000000024,
+          0.0,
+          -0.2837
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "name": "zarm_r5_joint",
+      "parent": "zarm_r4_link",
+      "child": "zarm_r5_link",
+      "origin": [
+        [
+          -0.0200000000000001,
+          0.0,
+          -0.127037274261587
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "name": "zarm_r6_joint",
+      "parent": "zarm_r5_link",
+      "child": "zarm_r6_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          -0.106462725738415
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        1.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "name": "zarm_r7_joint",
+      "parent": "zarm_r6_link",
+      "child": "zarm_r7_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          -0.0209999999999999
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "name": "zarm_r7_end_effector_joint",
+      "parent": "zarm_r7_link",
+      "child": "zarm_r7_end_effector",
+      "origin": [
+        [
+          0.0,
+          0.03,
+          -0.17
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": null
+    },
+    {
+      "name": "zhead_1_joint",
+      "parent": "base_link",
+      "child": "zhead_1_link",
+      "origin": [
+        [
+          -0.018499853,
+          0.0,
+          0.6014
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "name": "zhead_2_joint",
+      "parent": "zhead_1_link",
+      "child": "zhead_2_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": [
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "name": "camera",
+      "parent": "zhead_2_link",
+      "child": "camera",
+      "origin": [
+        [
+          0.0967509784707853,
+          0.0175003248712456,
+          0.125953265112721
+        ],
+        [
+          0.0,
+          0.488692190558413,
+          0.0
+        ]
+      ],
+      "axis": null
+    },
+    {
+      "name": "camera_base",
+      "parent": "zhead_2_link",
+      "child": "camera_base",
+      "origin": [
+        [
+          0.0828919080642966,
+          0.0,
+          0.119165137551254
+        ],
+        [
+          0.0,
+          0.488692190558416,
+          0.0
+        ]
+      ],
+      "axis": null
+    },
+    {
+      "name": "radar",
+      "parent": "zhead_2_link",
+      "child": "radar",
+      "origin": [
+        [
+          0.0217799337881943,
+          0.0,
+          0.105417258037133
+        ],
+        [
+          0.0,
+          0.229686043245049,
+          0.0
+        ]
+      ],
+      "axis": null
+    },
+    {
+      "name": "torso-camera",
+      "parent": "base_link",
+      "child": "torso-camera",
+      "origin": [
+        [
+          0.115535332475413,
+          0.0175000000005085,
+          0.2883441440894
+        ],
+        [
+          0.0,
+          0.732666,
+          0.0
+        ]
+      ],
+      "axis": null
+    },
+    {
+      "name": "waist_camera",
+      "parent": "base_link",
+      "child": "waist_camera",
+      "origin": [
+        [
+          0.168717483101422,
+          0.0,
+          0.01355599662743
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": null
+    },
+    {
+      "name": "l_hand_tripod_joint",
+      "parent": "zarm_l7_link",
+      "child": "l_hand_tripod",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": null
+    },
+    {
+      "name": "l_hand_camera_joint",
+      "parent": "l_hand_tripod",
+      "child": "l_hand_camera",
+      "origin": [
+        [
+          0.11540559159102,
+          -0.0145586110669961,
+          -0.110123491595499
+        ],
+        [
+          1.919862177193763,
+          0.753528063917894,
+          -2.897246568680842
+        ]
+      ],
+      "axis": null
+    },
+    {
+      "name": "r_hand_tripod_joint",
+      "parent": "zarm_r7_link",
+      "child": "r_hand_tripod",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "axis": null
+    },
+    {
+      "name": "r_hand_camera_joint",
+      "parent": "r_hand_tripod",
+      "child": "r_hand_camera",
+      "origin": [
+        [
+          0.115405591590931,
+          0.0154312352120435,
+          -0.107724128430896
+        ],
+        [
+          1.208853693239594,
+          0.751879414295006,
+          2.888346587751982
+        ]
+      ],
+      "axis": null
+    }
+  ],
+  "visuals": [
+    {
+      "link": "base_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 0,
+      "vertices": 22696,
+      "triangles": 50000
+    },
+    {
+      "link": "leg_l1_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 872352,
+      "vertices": 4724,
+      "triangles": 10000
+    },
+    {
+      "link": "leg_l2_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 1049040,
+      "vertices": 9508,
+      "triangles": 19278
+    },
+    {
+      "link": "leg_l3_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 1394472,
+      "vertices": 4572,
+      "triangles": 9998
+    },
+    {
+      "link": "leg_l4_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 1569312,
+      "vertices": 4813,
+      "triangles": 9999
+    },
+    {
+      "link": "leg_l5_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 1747056,
+      "vertices": 666,
+      "triangles": 1328
+    },
+    {
+      "link": "leg_l6_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 1770984,
+      "vertices": 5336,
+      "triangles": 10826
+    },
+    {
+      "link": "leg_r1_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 1964928,
+      "vertices": 4723,
+      "triangles": 10000
+    },
+    {
+      "link": "leg_r2_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 2141604,
+      "vertices": 9507,
+      "triangles": 19278
+    },
+    {
+      "link": "leg_r3_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 2487024,
+      "vertices": 4561,
+      "triangles": 10000
+    },
+    {
+      "link": "leg_r4_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 2661756,
+      "vertices": 4812,
+      "triangles": 10000
+    },
+    {
+      "link": "leg_r5_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 2839500,
+      "vertices": 666,
+      "triangles": 1328
+    },
+    {
+      "link": "leg_r6_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 2863428,
+      "vertices": 5336,
+      "triangles": 10826
+    },
+    {
+      "link": "zarm_l1_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 3057372,
+      "vertices": 4888,
+      "triangles": 9999
+    },
+    {
+      "link": "zarm_l2_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 3236016,
+      "vertices": 4947,
+      "triangles": 9999
+    },
+    {
+      "link": "zarm_l3_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 3415368,
+      "vertices": 4848,
+      "triangles": 10000
+    },
+    {
+      "link": "zarm_l4_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 3593544,
+      "vertices": 4861,
+      "triangles": 9999
+    },
+    {
+      "link": "zarm_l5_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 3771864,
+      "vertices": 4795,
+      "triangles": 10000
+    },
+    {
+      "link": "zarm_l6_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 3949404,
+      "vertices": 4826,
+      "triangles": 9999
+    },
+    {
+      "link": "zarm_l7_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 4127304,
+      "vertices": 4825,
+      "triangles": 10000
+    },
+    {
+      "link": "zarm_r1_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 4305204,
+      "vertices": 4887,
+      "triangles": 9999
+    },
+    {
+      "link": "zarm_r2_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 4483836,
+      "vertices": 4952,
+      "triangles": 9999
+    },
+    {
+      "link": "zarm_r3_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 4663248,
+      "vertices": 4827,
+      "triangles": 9999
+    },
+    {
+      "link": "zarm_r4_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 4841160,
+      "vertices": 4862,
+      "triangles": 10000
+    },
+    {
+      "link": "zarm_r5_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 5019504,
+      "vertices": 4805,
+      "triangles": 10000
+    },
+    {
+      "link": "zarm_r6_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 5197164,
+      "vertices": 4831,
+      "triangles": 10000
+    },
+    {
+      "link": "zarm_r7_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 5375136,
+      "vertices": 4854,
+      "triangles": 9999
+    },
+    {
+      "link": "zhead_1_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 5553372,
+      "vertices": 30339,
+      "triangles": 62318
+    },
+    {
+      "link": "zhead_2_link",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 6665256,
+      "vertices": 9847,
+      "triangles": 19999
+    },
+    {
+      "link": "camera",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 7023408,
+      "vertices": 23548,
+      "triangles": 47224
+    },
+    {
+      "link": "camera_base",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 7872672,
+      "vertices": 23548,
+      "triangles": 47224
+    },
+    {
+      "link": "radar",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 8721936,
+      "vertices": 15270,
+      "triangles": 30548
+    },
+    {
+      "link": "torso-camera",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 9271752,
+      "vertices": 4936,
+      "triangles": 9999
+    },
+    {
+      "link": "waist_camera",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        0.752941176470588,
+        0.752941176470588,
+        0.752941176470588
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 9450972,
+      "vertices": 5035,
+      "triangles": 9999
+    },
+    {
+      "link": "l_hand_tripod",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 9631380,
+      "vertices": 810,
+      "triangles": 1640
+    },
+    {
+      "link": "l_hand_camera",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          -1.57,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 9660780,
+      "vertices": 384,
+      "triangles": 772
+    },
+    {
+      "link": "r_hand_tripod",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 9674652,
+      "vertices": 840,
+      "triangles": 1700
+    },
+    {
+      "link": "r_hand_camera",
+      "origin": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          -1.57,
+          0.0
+        ]
+      ],
+      "rgb": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "offset": 9705132,
+      "vertices": 384,
+      "triangles": 772
+    }
+  ]
+}

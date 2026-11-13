@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="modulepreload" href="/assets/three/viewer.min.js">
 <title>夸父具身训练台</title>
 <style>
 :root {
@@ -80,7 +81,11 @@ h2:first-child { margin-top: 0; }
   filter: drop-shadow(0 6px 25px #050e20); }
 .robot-stage::after { content: ""; position: absolute; inset: auto 0 0; height: 18%; pointer-events: none;
   background: linear-gradient(transparent, #0d192b); }
-.pose-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.pose-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+.pose-stage canvas:active { cursor: grabbing; }
+.pose-tools { position: absolute; z-index: 2; bottom: 10px; left: 10px; right: 10px; display: flex; flex-wrap: wrap; gap: 4px; pointer-events: none; }
+.pose-tools button { pointer-events: auto; padding: 4px 8px; color: #e5f5ff; background: #102436; border: 1px solid #43677e; border-radius: 6px; font-size: 12px; }
+.pose-tools button:hover { background: #25465c; }
 .pose-stage[data-active] img, .pose-stage[data-active] .sensor-link { display: none; }
 .pose-status { position: absolute; z-index: 2; top: 10px; left: 10px; margin: 0;
   border-radius: 6px; padding: 5px 8px; color: #d7fff7; background: #102436; font-size: 12px; }
@@ -194,6 +199,7 @@ svg text { fill: var(--muted); font-size: 11px; }
 .live-card { margin-top: 14px; }
 .live-camera { position: relative; display: grid; place-items: center; }
 .live-camera img { position: absolute; inset: 0; }
+.camera-timing { font-size: 11px; color: var(--muted); }
 .live-camera span { color: #c3cde0; font-size: 13px; }
 .live-camera-tools { justify-content: space-between; margin-bottom: 9px; }
 .live-camera-tools h3 { margin: 0; }
@@ -288,7 +294,24 @@ svg text { fill: var(--muted); font-size: 11px; }
     <h2>本机环境</h2>
     <div class="overview-info">
       <div class="card"><h3>运行环境</h3><dl class="kv" id="env"></dl></div>
-      <div class="card"><h3>存储位置</h3><dl class="kv" id="counts"></dl></div>
+      <div class="card">
+        <div class="row" style="justify-content:space-between;margin-bottom:8px">
+          <h3>存储位置</h3>
+          <button class="ghost" id="storage-edit" type="button" aria-expanded="false" aria-controls="storage-form" disabled>修改位置</button>
+        </div>
+        <dl class="kv" id="counts"></dl>
+        <form id="storage-form" hidden>
+          <label>数据集目录<input id="storage-datasets" type="text" required spellcheck="false"></label>
+          <label>训练输出目录<input id="storage-runs" type="text" required spellcheck="false"></label>
+          <p>支持绝对路径、相对项目根目录的路径和 ~。已有文件会留在原目录。</p>
+          <div class="row">
+            <button class="act" type="submit">保存位置</button>
+            <button class="ghost" id="storage-reset" type="button">恢复默认</button>
+            <button class="ghost" id="storage-cancel" type="button">取消</button>
+          </div>
+        </form>
+        <p id="storage-status" role="status" hidden></p>
+      </div>
     </div>
     <h2>训练与研究路线</h2>
     <div class="grid route-grid">
@@ -321,8 +344,15 @@ svg text { fill: var(--muted); font-size: 11px; }
     </div>
     <div class="robot-panel">
       <div class="robot-stage pose-stage">
-        <canvas aria-label="机器人实时关节姿态示意" hidden></canvas>
-        <output class="pose-status">等待实时关节数据</output>
+        <canvas aria-label="Kuavo 4 Pro 三维姿态" hidden></canvas>
+        <output class="pose-status">正在加载 3D 模型…</output>
+        <div class="pose-tools" aria-label="三维视角" hidden>
+          <button type="button" data-pose-view="front">正面</button>
+          <button type="button" data-pose-view="side">侧面</button>
+          <button type="button" data-pose-view="reset">重置</button>
+          <button type="button" data-pose-view="closer" aria-label="放大模型">＋</button>
+          <button type="button" data-pose-view="farther" aria-label="缩小模型">−</button>
+        </div>
       </div>
       <div class="card robot-controls" id="robot-controls">
         <h3>现场控制流程</h3>
@@ -356,9 +386,9 @@ svg text { fill: var(--muted); font-size: 11px; }
       </div>
     </div>
     <div class="camera-grid" id="live-cameras">
-      <figure data-camera="head_cam_h"><div class="camera-image live-camera"><span>预览已关闭</span></div><figcaption><span>头部相机</span><button class="ghost camera-toggle" type="button" aria-label="头部相机预览" aria-pressed="false">打开</button></figcaption></figure>
-      <figure data-camera="wrist_cam_l"><div class="camera-image live-camera"><span>预览已关闭</span></div><figcaption><span>左腕相机</span><button class="ghost camera-toggle" type="button" aria-label="左腕相机预览" aria-pressed="false">打开</button></figcaption></figure>
-      <figure data-camera="wrist_cam_r"><div class="camera-image live-camera"><span>预览已关闭</span></div><figcaption><span>右腕相机</span><button class="ghost camera-toggle" type="button" aria-label="右腕相机预览" aria-pressed="false">打开</button></figcaption></figure>
+      <figure data-camera="head_cam_h"><div class="camera-image live-camera"><span>预览已关闭</span></div><figcaption><span>头部相机</span><small class="camera-timing"></small><button class="ghost camera-toggle" type="button" aria-label="头部相机预览" aria-pressed="false">打开</button></figcaption></figure>
+      <figure data-camera="wrist_cam_l"><div class="camera-image live-camera"><span>预览已关闭</span></div><figcaption><span>左腕相机</span><small class="camera-timing"></small><button class="ghost camera-toggle" type="button" aria-label="左腕相机预览" aria-pressed="false">打开</button></figcaption></figure>
+      <figure data-camera="wrist_cam_r"><div class="camera-image live-camera"><span>预览已关闭</span></div><figcaption><span>右腕相机</span><small class="camera-timing"></small><button class="ghost camera-toggle" type="button" aria-label="右腕相机预览" aria-pressed="false">打开</button></figcaption></figure>
     </div>
     <div class="card live-card">
       <h3>机器人状态</h3>
@@ -562,13 +592,18 @@ document.querySelectorAll("[data-camera-target]").forEach(button => {
   };
 });
 
+let overviewRequest = 0;
 async function refresh() {
+  const request = ++overviewRequest;
   try {
-    data = await api("/api/overview");
+    const result = await api("/api/overview");
+    if (request !== overviewRequest) return;
+    data = result;
     $("fatal").hidden = true;
     $("service-state").dataset.state = "online";
     $("service-state").textContent = "本地服务在线";
   } catch (e) {
+    if (request !== overviewRequest) return;
     $("service-state").dataset.state = "offline";
     $("service-state").textContent = "本地服务不可用";
     $("fatal").textContent = "无法读取服务状态：" + e.message; $("fatal").hidden = false; return;
@@ -576,6 +611,53 @@ async function refresh() {
   renderOverview(); renderDatasets(); renderForm();
   if (!$("jobs").hidden) await refreshJobs();
 }
+
+function showStorageForm(open) {
+  $("storage-form").hidden = !open;
+  $("storage-edit").setAttribute("aria-expanded", String(open));
+  $("storage-edit").disabled = open;
+  if (open) {
+    $("storage-datasets").value = data.datasets_path;
+    $("storage-runs").value = data.runs_path;
+    $("storage-status").hidden = true;
+    $("storage-datasets").focus();
+  } else {
+    $("storage-edit").focus();
+  }
+}
+
+async function saveStorage(body) {
+  const status = $("storage-status");
+  const controls = [...$("storage-form").querySelectorAll("input, button")];
+  controls.forEach(control => { control.disabled = true; });
+  status.hidden = false;
+  status.classList.remove("err");
+  status.textContent = "正在保存…";
+  try {
+    const paths = await api("/api/storage", body);
+    Object.assign(data, paths);
+    selected = null;
+    showStorageForm(false);
+    status.textContent = body.reset ? "已恢复默认目录。" : "已保存，新目录已生效。";
+    await refresh();
+  } catch (error) {
+    status.classList.add("err");
+    status.textContent = error.message;
+  } finally {
+    controls.forEach(control => { control.disabled = false; });
+  }
+}
+
+$("storage-edit").onclick = () => showStorageForm(true);
+$("storage-cancel").onclick = () => {
+  showStorageForm(false);
+  $("storage-status").hidden = true;
+};
+$("storage-reset").onclick = () => saveStorage({reset: true});
+$("storage-form").onsubmit = event => {
+  event.preventDefault();
+  saveStorage({datasets_root: $("storage-datasets").value, runs_root: $("storage-runs").value});
+};
 
 function renderOverview() {
   const e = data.env;
@@ -590,6 +672,7 @@ function renderOverview() {
   $("counts").innerHTML =
     `<dt>数据集</dt><dd><code>${esc(data.datasets_path)}</code></dd>` +
     `<dt>训练输出</dt><dd><code>${esc(data.runs_path)}</code></dd>`;
+  $("storage-edit").disabled = !$("storage-form").hidden;
 }
 
 function renderDatasets() {
@@ -761,5 +844,6 @@ showTab(document.querySelector("nav button[data-tab='" + CSS.escape(first) + "']
 <script src="/exports.js" defer></script>
 <script src="/live.js" defer></script>
 <script src="/robot.js" defer></script>
+<script type="module" src="/pose.js"></script>
 </body>
 </html>

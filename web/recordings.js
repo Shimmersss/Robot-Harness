@@ -64,6 +64,12 @@
       updateImportButton();
       $("bag-empty").hidden = Boolean(bags.length);
       recordings = episodes;
+      if (episode && !recordings.some(item => item.id === episode.id)) {
+        stopPlayback();
+        selection += 1;
+        episode = null;
+        $("recording-player").hidden = true;
+      }
       renderList();
       if (!episode && recordings.length && !$("recordings").hidden) openEpisode(recordings[0]);
     } catch (e) {

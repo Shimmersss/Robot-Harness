@@ -11,12 +11,18 @@
   function displayCamera(figure, item) {
     const key = figure.dataset.camera;
     const box = figure.querySelector(".live-camera");
+    const time = figure.querySelector(".camera-timing");
     if (!enabled.has(key) || !item || item.age > 3) {
       box.querySelector("img")?.remove();
       images.delete(key);
+      time.textContent = "";
       return;
     }
-    if (images.get(key)?.serial === item.serial) return;
+    if (images.get(key)?.serial === item.serial) {
+      if (images.get(key).img.isConnected) time.textContent = "接收于 " + item.age.toFixed(1) + " 秒前";
+      return;
+    }
+    if (box.querySelector("img")) time.textContent = "正在更新画面";
     const img = new Image();
     images.set(key, {serial: item.serial, img});
     img.alt = figure.querySelector("figcaption span").textContent;
@@ -24,6 +30,7 @@
       if (images.get(key)?.img !== img) return;
       box.querySelector("img")?.remove();
       box.append(img);
+      time.textContent = "接收于 " + item.age.toFixed(1) + " 秒前";
     };
     img.onerror = () => {
       if (images.get(key)?.img === img) images.delete(key);

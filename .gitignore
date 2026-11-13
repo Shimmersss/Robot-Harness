@@ -18,3 +18,4 @@ runs/
 __pycache__/
 *.pyc
 .venv/
+/web/storage.local.json
