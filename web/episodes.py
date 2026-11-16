@@ -46,6 +46,13 @@ def snapshot(path):
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
 
+def bag_digest(stream):
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
 def episode_path(root, episode_id):
     if not isinstance(episode_id, str) or not re.fullmatch(r"[a-f0-9]{64}", episode_id):
         raise EpisodeNotFound("演示编号无效")
@@ -129,7 +136,7 @@ def import_bag(root, inbox, name, task):
     task = task.strip()
     initial = snapshot(path)
     with path.open("rb") as source:
-        episode_id = hashlib.file_digest(source, "sha256").hexdigest()
+        episode_id = bag_digest(source)
     if snapshot(path) != initial:
         raise InvalidBag("bag 在读取时发生变化，请等保存完成后重试")
     root.mkdir(parents=True, exist_ok=True)

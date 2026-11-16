@@ -91,6 +91,18 @@ h2:first-child { margin-top: 0; }
 .replay-markers [data-kind="motor"] { background: var(--bad); }
 .replay-events { max-height: 190px; overflow: auto; }
 .replay-events button { text-align: left; width: 100%; margin-bottom: 4px; }
+.aspire-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.aspire-toolbar { justify-content: space-between; margin-bottom: 12px; }
+.aspire-toolbar h3, .aspire-grid h3 { margin: 0; }
+.aspire-grid figure { margin: 0; min-width: 0; }
+.aspire-grid img, .aspire-grid canvas { display: block; width: 100%; aspect-ratio: 4 / 3; border-radius: 8px; background: #101827; }
+.aspire-grid figcaption { margin-bottom: 8px; font-weight: 650; }
+.aspire-controls { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; margin-top: 8px; }
+.aspire-controls label { flex: 1 1 110px; margin: 0; font-size: 12px; }
+.aspire-controls input { width: 100%; padding: 0; }
+#aspire > .card + .card { margin-top: 14px; }
+.aspire-review img { width: 100%; max-width: 640px; height: auto; display: block; border-radius: 8px; }
+@media (max-width: 820px) { .aspire-grid { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 760px) { .replay-layout { grid-template-columns: minmax(0, 1fr); } }
 .pose-tools { position: absolute; z-index: 2; bottom: 10px; left: 10px; right: 10px; display: flex; flex-wrap: wrap; gap: 4px; pointer-events: none; }
 .pose-tools button { pointer-events: auto; padding: 4px 8px; color: #e5f5ff; background: #102436; border: 1px solid #43677e; border-radius: 6px; font-size: 12px; }
@@ -288,6 +300,7 @@ svg text { fill: var(--muted); font-size: 11px; }
     <button role="tab" data-tab="overview" aria-selected="true"><span aria-hidden="true">▦</span>概览</button>
     <button role="tab" data-tab="live" aria-selected="false"><span aria-hidden="true">◎</span>实时机器人</button>
     <button role="tab" data-tab="recordings" aria-selected="false"><span aria-hidden="true">▷</span>录制与回放</button>
+    <button role="tab" data-tab="aspire" aria-selected="false"><span aria-hidden="true">◇</span>ASPIRE</button>
     <button role="tab" data-tab="datasets" aria-selected="false"><span aria-hidden="true">▤</span>数据集</button>
     <button role="tab" data-tab="exports" aria-selected="false"><span aria-hidden="true">↗</span>导出</button>
     <button role="tab" data-tab="train" aria-selected="false"><span aria-hidden="true">＋</span>新建训练</button>
@@ -582,6 +595,94 @@ svg text { fill: var(--muted); font-size: 11px; }
       </form>
       <p id="export-status" role="status"></p>
       <p id="export-error" class="err" role="alert" hidden></p>
+    </div>
+  </section>
+
+  <section id="aspire" hidden>
+    <h2>ASPIRE 工作台</h2>
+    <div class="card">
+      <h3>本地任务</h3>
+      <div class="row">
+        <button type="button" class="act" data-aspire-mode="sim">运行 RGB-D 仿真</button>
+        <button type="button" class="ghost" data-aspire-mode="replay">生成 Bag 回放追踪</button>
+        <button type="button" class="ghost" data-aspire-mode="compare">对比瓶子分割规则</button>
+        <button type="button" class="ghost" data-aspire-mode="repair" disabled>智能体自动改代码</button>
+        <button type="button" class="ghost" data-aspire-mode="evolution">进化搜索</button>
+      </div>
+      <label class="check"><input type="checkbox" id="aspire-evolution-model" disabled> 让模型为进化搜索提出候选</label>
+      <p id="aspire-model-status" role="status"></p>
+      <p id="aspire-task-status" role="status"></p>
+      <pre id="aspire-task-log" hidden></pre>
+    </div>
+    <div class="card aspire-review">
+      <h3>Bag 片段复核</h3>
+      <p id="aspire-review-status" role="status"></p>
+      <div id="aspire-review" hidden>
+        <div class="row">
+          <label>相机<select id="aspire-review-camera">
+            <option value="wrist_cam_l">左腕</option>
+            <option value="wrist_cam_r">右腕</option>
+            <option value="head_cam_h">头部</option>
+          </select></label>
+          <label>候选时间<select id="aspire-review-samples"></select></label>
+        </div>
+        <label>对齐帧<input id="aspire-review-frame" type="range" min="0" value="2"></label>
+        <p id="aspire-review-position"></p>
+        <img id="aspire-review-image" width="640" height="480" alt="选中的 Bag 对齐帧">
+      </div>
+    </div>
+    <div class="card">
+      <div class="row aspire-toolbar">
+        <h3>Kuavo v45 · 桌面水瓶</h3>
+        <button type="button" class="ghost" id="aspire-refresh">刷新结果</button>
+      </div>
+      <p id="aspire-status" role="status"></p>
+      <div id="aspire-result" hidden>
+        <div class="aspire-grid">
+          <figure>
+            <figcaption>头部 RGB</figcaption>
+            <img id="aspire-rgb" width="640" height="480" alt="仿真头部相机中的桌面和红色瓶子">
+          </figure>
+          <figure>
+            <figcaption>头部深度</figcaption>
+            <img id="aspire-depth" width="640" height="480" alt="头部相机深度图，近处亮、远处暗">
+            <p>近处亮、远处暗 · 0.5–2.0 米</p>
+          </figure>
+          <figure>
+            <figcaption>瓶子掩膜</figcaption>
+            <img id="aspire-mask" width="640" height="480" alt="白色区域为仿真中的瓶子">
+            <p>来自 MuJoCo 几何体标注</p>
+          </figure>
+          <figure>
+            <figcaption id="aspire-cloud-title">瓶子点云</figcaption>
+            <canvas id="aspire-cloud" width="640" height="480" role="img" aria-labelledby="aspire-cloud-title"></canvas>
+            <div class="aspire-controls">
+              <label>水平角度<input id="aspire-yaw" type="range" min="-180" max="180" value="28"></label>
+              <label>俯视角度<input id="aspire-pitch" type="range" min="-85" max="85" value="22"></label>
+              <button type="button" class="ghost" id="aspire-reset">重置视角</button>
+            </div>
+          </figure>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <h3>运行追踪</h3>
+      <label>运行记录<select id="aspire-runs"></select></label>
+      <p id="aspire-trace-summary" role="status"></p>
+      <pre id="aspire-trace-result" hidden></pre>
+      <div id="aspire-trace-calls"></div>
+    </div>
+    <div class="card">
+      <h3>技能库</h3>
+      <label>上游参考<select id="aspire-guides"></select></label>
+      <pre id="aspire-guide" hidden></pre>
+      <form id="aspire-skill-form">
+        <label>本地技能标题<input id="aspire-skill-title" required maxlength="80"></label>
+        <label>当前运行的复核笔记<input id="aspire-skill-note" required maxlength="2000"></label>
+        <button type="submit" class="ghost" id="aspire-save-skill">保存为待验证技能</button>
+      </form>
+      <p id="aspire-skill-status" role="status"></p>
+      <ul id="aspire-skills"></ul>
     </div>
   </section>
 
@@ -1148,6 +1249,7 @@ window.addEventListener("hashchange", () => {
   </form>
 </dialog>
 <script src="/robot.js" defer></script>
+<script src="/aspire.js" defer></script>
 <script type="module" src="/pose.js"></script>
 </body>
 </html>

@@ -1,7 +1,6 @@
 """为已导入的录制建立独立的 28 轴姿态和异常索引。"""
 
 from contextlib import closing
-import hashlib
 import json
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -110,7 +109,7 @@ def replay_index(root, inbox, episode_id):
             raise InvalidBag("原始 Bag 不在导入目录，无法补建 3D 姿态及异常索引。") from exc
         before = episodes.snapshot(source)
         with source.open("rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() != episode_id:
+            if episodes.bag_digest(stream) != episode_id:
                 raise InvalidBag("原始 Bag 与已导入记录不一致。")
         result = analyze(source, frames, int(info["start_ns"]))
         if episodes.snapshot(source) != before:

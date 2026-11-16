@@ -26,8 +26,8 @@ ROOT = WEB.parent
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
-from web import (episodes, live, pipeline_status, replay_diagnostics, robot_control, robot_ssh, training_remote,
-                 training_view)
+from web import (aspire_preview, aspire_workspace, episodes, live, pipeline_status, replay_diagnostics,
+                 robot_control, robot_ssh, training_remote, training_view)
 from pipeline.convert.export_dataset import ExportError, write_groot, write_lerobot
 from pipeline.gr00t import training as groot_training
 
@@ -477,10 +477,32 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path == "/assets/kuavo-4-pro.png":
                 image = ROOT / "docs/kuavo-basic/official/assets/kuavo_4pro-cf84d43f1c370666c6e810d2807ae3e4.png"
                 self.send_data(image.read_bytes(), "image/png")
-            elif url.path in ("/recordings.js", "/exports.js", "/live.js", "/robot.js", "/pose.js", "/pipeline.js"):
+            elif url.path in ("/recordings.js", "/exports.js", "/live.js", "/robot.js", "/pose.js", "/pipeline.js", "/aspire.js"):
                 self.send_data((WEB / url.path[1:]).read_bytes(), "text/javascript; charset=utf-8")
             elif url.path == "/api/health":
                 self.send_json({"service": "kuavo-training", "project": str(ROOT)})
+            elif url.path == "/api/aspire":
+                self.send_json(aspire_preview.latest(ROOT / "runs/aspire/sim"))
+            elif url.path == "/api/aspire/workspace":
+                self.send_json(aspire_workspace.catalog(ROOT))
+            elif url.path == "/api/aspire/task":
+                self.send_json({"task": aspire_workspace.task_status()})
+            elif url.path in ("/api/aspire/trace", "/api/aspire/review-image", "/api/aspire/guide"):
+                query = {key: values[0] for key, values in parse_qs(url.query).items()}
+                if url.path.endswith("/trace"):
+                    self.send_json(aspire_workspace.trace(ROOT, query.get("mode", ""), query.get("run", "")))
+                elif url.path.endswith("/guide"):
+                    self.send_json(aspire_workspace.guide(ROOT, query.get("key", "")))
+                else:
+                    frame = as_int(query.get("frame"), "帧号", 0, 2**31 - 1)
+                    mime, payload = aspire_workspace.review_image(ROOT, frame, query.get("camera", ""))
+                    self.send_data(payload, mime)
+            elif url.path == "/api/aspire/media":
+                query = parse_qs(url.query)
+                payload, mime = aspire_preview.read_media(
+                    ROOT / "runs/aspire/sim", query.get("run", [""])[0], query.get("view", [""])[0],
+                )
+                self.send_data(payload, mime)
             elif url.path == "/assets/kuavo-s45/meshes.bin":
                 asset = WEB / "assets/kuavo-s45/meshes.bin.gz"
                 self.send_data(asset.read_bytes(), "application/octet-stream", encoding="gzip")
@@ -574,7 +596,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_data(data, mime)
             else:
                 self.send_json({"error": "未找到"}, 404)
-        except episodes.EpisodeNotFound as e:
+        except (episodes.EpisodeNotFound, aspire_preview.PreviewNotFound) as e:
             self.send_json({"error": str(e)}, 404)
         except (BadRequest, episodes.InvalidBag) as e:
             self.send_json({"error": str(e)}, 400)
@@ -608,11 +630,19 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(body, dict):
                 raise BadRequest("请求格式错误")
             cfg = load_config()
-            if url.path.startswith(("/api/robot/", "/api/training/")) or url.path == "/api/storage":
+            if url.path.startswith(("/api/robot/", "/api/training/", "/api/aspire/")) or url.path == "/api/storage":
                 if self.client_address[0] not in ("127.0.0.1", "::1") or not re.fullmatch(
                     r"(?:127[.]0[.]0[.]1|localhost|\[::1\])(?::[0-9]+)?", self.headers.get("Host", ""),
                 ):
                     return self.send_json({"error": "此设置仅在本机页面可用"}, 403)
+            if url.path == "/api/aspire/start":
+                try:
+                    task = aspire_workspace.launch(ROOT, body.get("mode", ""), body.get("use_model") is True)
+                except ValueError as error:
+                    raise BadRequest(str(error)) from error
+                return self.send_json(task, 202)
+            if url.path == "/api/aspire/skills":
+                return self.send_json(aspire_workspace.save_skill(ROOT, body), 201)
             if url.path == "/api/storage":
                 return self.send_json(save_storage(body))
             if url.path.startswith("/api/training/"):
@@ -699,7 +729,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(exported, 201)
             else:
                 self.send_json({"error": "未找到"}, 404)
-        except episodes.EpisodeNotFound as e:
+        except (episodes.EpisodeNotFound, aspire_preview.PreviewNotFound) as e:
             self.send_json({"error": str(e)}, 404)
         except (episodes.InvalidBag, ExportError) as e:
             self.send_json({"error": str(e)}, 422)

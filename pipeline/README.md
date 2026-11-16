@@ -11,6 +11,7 @@
 | `serve/` | SmolVLA 的推理服务，线协议与已有 GR00T 部署一致 | 训练机 | 6 | 未开始 |
 | `smolvla/` | SmolVLA 短训入口，复用训练机已有的 lerobot 环境和基座权重 | 训练机 | 5 | 200 步短训在 RTX 4090 上跑通，可从 Mac 训练台网页启动，结束后自动做离线推理检查 |
 | `eval/` | 开环评测和真机试验记录 | 训练机 | 5、9、10 | SmolVLA 离线推理检查已接入任务页（四组平均绝对误差），开环评测图未做 |
+| `aspire/` | 接入 ASPIRE 的 Kuavo Bag 回放和 MuJoCo 观测 | 本机 | ASPIRE | 已验证真实 Bag 和 v45 仿真 RGB-D，[复现步骤](../docs/ASPIRE落地方案.md#nvidia-aspire-v10-接入实测) |
 
 ## 约定
 
