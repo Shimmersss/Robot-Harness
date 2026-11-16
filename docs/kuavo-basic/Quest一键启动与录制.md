@@ -1,6 +1,6 @@
 # Quest 3 一键启动与录制
 
-适用于本项目的 Kuavo 4 Pro 和 Quest 3。启动、站立、录制和关闭 VR 都在下位机终端操作。手臂跟随和抓取使用 Quest 手柄。
+适用于本项目的 Kuavo 4 Pro 和 Quest 3。启动、站立和 VR 启停可在网页现场确认后执行，也可在下位机终端操作。录制使用下位机终端，手臂跟随和抓取使用 Quest 手柄。
 
 ## 1. 上电和启动
 
@@ -15,7 +15,7 @@ quest=~/kuavo_vla/operate/quest_session.sh
 
 按提示在现场分别确认启动和站立。脚本会检查电机反馈、`stance` 步态和 MPC 观测，再启动带本机 Drake 环境的 Quest 接收端。控制器与 Quest 日志分别保存在下位机的 `humanoid_robot` 和 `vr_remote_control` 会话。已有且匹配的实例会复用。若电机报错或控制器退出，先保持吊架承重并查日志。
 
-也可以在网页的「实时机器人」依次复制三条命令，在现场终端分别运行。下位机的脚本需要支持下列子命令，用 `"$quest" --help` 检查。如果仍是旧版，按[机器登录说明](../../machines.md)将项目中的 [quest_session.sh](../../pipeline/operate/quest_session.sh) 同步到下位机的 `~/kuavo_vla/operate/` 后再使用分步流程。
+也可以在网页的「实时机器人」依次点击「启动控制器」「站立」「进入 VR」，核对下位机并勾选现场确认后执行，等待当前步骤完成再进入下一步。执行日志会显示在面板中，关闭 VR 前先锁定手臂并结束录制。直接执行需要下位机使用项目最新的 [quest_session.sh](../../pipeline/operate/quest_session.sh)。下面三条命令也可在终端分别运行。
 
 ```bash
 "$quest" start-controller

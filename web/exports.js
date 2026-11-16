@@ -42,6 +42,7 @@
         return option;
       }));
       if (options.some(item => item.value === preferred)) source.value = preferred;
+      if (options.length) suggestName();
       if (!options.length) {
         hint.textContent = fromBag ? "先导入并检查一段录制。" : "先导出一份 LeRobot v3 数据集。";
         hint.hidden = false;
@@ -55,6 +56,27 @@
     }
   }
 
+  // 名称留空或仍是上次自动生成的名称时，按来源给出建议名，避免和已有数据集重名。
+  let suggested = "";
+  async function suggestName() {
+    if (name.value && name.value !== suggested) return;
+    const option = source.selectedOptions[0];
+    if (!option) return;
+    let base;
+    if (format.value === "lerobot-v3") {
+      const stamp = option.textContent.match(/(\d{8})-(\d{6})/);
+      base = "kuavo-" + (stamp ? stamp[1].slice(4) + "-" + stamp[2] : option.value.slice(0, 8)) + "-v3";
+    } else {
+      base = option.value.slice(0, 53) + "-groot-v21";
+    }
+    let taken = [];
+    try { taken = (await api("/api/overview")).datasets.map(item => item.name); } catch (e) {}
+    let candidate = base, index = 2;
+    while (taken.includes(candidate)) candidate = base + "-" + index++;
+    if (name.value && name.value !== suggested) return;
+    name.value = suggested = candidate;
+  }
+
   function updateHint() {
     const outcome = source.selectedOptions[0]?.dataset.outcome;
     hint.hidden = !outcome || outcome === "success";
@@ -64,7 +86,7 @@
   }
 
   format.onchange = () => { showError(); loadSources(""); };
-  source.onchange = updateHint;
+  source.onchange = () => { updateHint(); suggestName(); };
   showDatasets.onclick = () => showTab("datasets");
   form.onsubmit = async event => {
     event.preventDefault();
@@ -83,7 +105,7 @@
       if (payload.format === "lerobot-v3") {
         format.value = "groot-v2.1";
         preferred = result.name;
-        name.value = result.name.slice(0, 53) + "-groot-v21";
+        name.value = suggested = result.name.slice(0, 53) + "-groot-v21";
       }
     } catch (e) {
       status.textContent = "";

@@ -84,7 +84,7 @@ h2:first-child { margin-top: 0; }
 .pose-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
 .pose-stage canvas:active { cursor: grabbing; }
 .replay-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); gap: 12px; }
-.replay-layout .robot-stage { min-height: 230px; border-radius: 12px; }
+.replay-layout .robot-stage { aspect-ratio: auto; min-height: 230px; border-radius: 12px; }
 .replay-layout .camera-grid { align-content: start; }
 .replay-markers { position: relative; height: 12px; margin: 8px 4px; border-radius: 4px; background: var(--line); overflow: hidden; }
 .replay-markers span { position: absolute; height: 100%; min-width: 2px; background: var(--warn); }
@@ -110,6 +110,11 @@ h2:first-child { margin-top: 0; }
 .robot-controls #robot-actions { display: grid; gap: 9px; }
 .robot-controls details summary { color: var(--muted); }
 .robot-controls pre { max-height: 145px; }
+#robot-execution-log { white-space: pre-wrap; overflow-wrap: anywhere; }
+#robot-confirm-dialog { max-width: min(500px, calc(100vw - 32px)); color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 24px; }
+#robot-confirm-dialog::backdrop { background: #06102499; }
+#robot-confirm-form label { display: flex; gap: 8px; align-items: start; }
+#robot-confirm-form input { width: auto; margin-top: 5px; }
 .connection-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(72px, 1fr) minmax(0, 1fr); gap: 10px; }
 .robot-terminal { white-space: pre-wrap; overflow-wrap: anywhere; }
 .robot-message { overflow-wrap: anywhere; }
@@ -148,7 +153,7 @@ th { color: var(--muted); font-weight: 650; font-size: 12px; white-space: nowrap
 tr:last-child td { border-bottom: 0; }
 .scroll { overflow-x: auto; }
 #dslist > .scroll, #joblist > .scroll { border: 1px solid var(--line); border-radius: 13px; background: var(--panel); box-shadow: var(--shadow); }
-#dslist td:first-child { font-weight: 620; }
+#dslist td:first-child { font-weight: 620; min-width: 190px; overflow-wrap: anywhere; }
 #jobs > .row { margin-bottom: 14px; }
 #joblist button.ghost { white-space: nowrap; padding: 5px 9px; }
 #detail { margin-top: 18px; }
@@ -220,6 +225,31 @@ svg text { fill: var(--muted); font-size: 11px; }
 #live-status { margin: 0; color: var(--muted); background: var(--panel); border: 1px solid var(--line); padding: 6px 10px; border-radius: 99px; font-size: 13px; }
 #export-status, #remote-job-status { overflow-wrap: anywhere; }
 .job-result { margin: 14px 0; }
+.flow { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; counter-reset: flow; }
+.flow li { counter-increment: flow; display: grid; align-content: start; gap: 6px; min-width: 0; padding: 13px 14px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px; border-left: 4px solid var(--line); }
+.flow li[data-state=done] { border-left-color: var(--ok); }
+.flow li[data-state=active] { border-left-color: var(--accent); background: var(--soft); }
+.flow li[data-state=error] { border-left-color: var(--bad); }
+.flow h3 { display: flex; justify-content: space-between; gap: 8px; margin: 0; font-size: 14px; }
+.flow h3::before { content: counter(flow) "."; color: var(--muted); font-weight: 600; }
+.flow h3 span:first-of-type { margin-right: auto; }
+.flow p { margin: 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.flow button { justify-self: start; padding: 4px 10px; font-size: 12.5px; }
+.flow .st { font-size: 11px; padding: 2px 7px; }
+.st.done { color: var(--ok); } .st.active { color: var(--accent); } .st.error { color: var(--bad); } .st.todo { color: var(--muted); }
+.flow-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.flow-head p { margin: 0; color: var(--muted); font-size: 13px; }
+.status-line { margin: 6px 0 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.status-line.ok { color: var(--ok); }
+.sync-cell { display: grid; gap: 4px; min-width: 150px; }
+.sync-cell small { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.sync-cell progress { width: 100%; accent-color: var(--accent); }
+.sync-cell button { justify-self: start; padding: 4px 9px; font-size: 12.5px; }
+.eval-table td, .eval-table th { padding: 8px 10px; white-space: nowrap; }
+#train .card + .card, #train .card + form { margin-top: 14px; }
+.training-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(70px, .7fr) minmax(0, 2fr) minmax(70px, .7fr); gap: 10px; }
+@media (max-width: 720px) { .training-fields { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
 @media (max-width: 920px) {
   .app { display: block; }
   .sidebar { z-index: 2; display: block; height: auto; padding: 12px 18px 8px; border-right: 0; border-bottom: 1px solid var(--line); }
@@ -295,10 +325,15 @@ svg text { fill: var(--muted); font-size: 11px; }
         <button class="sensor-link sensor-left" type="button" data-camera-target="wrist_cam_l"><span>左腕相机</span></button>
       </div>
     </div>
+    <div class="flow-head">
+      <h2>流程进度</h2>
+      <p id="flow-status" role="status">正在读取各环节状态…</p>
+    </div>
+    <ol class="flow" id="flow" aria-label="从连接机器人到训练结果的流程"></ol>
     <div class="metrics" aria-label="本机统计">
-      <div class="card"><span>数据集</span><strong id="dataset-count">—</strong></div>
-      <div class="card"><span>任务总数</span><strong id="job-count">—</strong></div>
-      <div class="card"><span>运行中</span><strong id="running-count">—</strong></div>
+      <div class="card"><span>本机数据集</span><strong id="dataset-count">—</strong></div>
+      <div class="card"><span>本机任务</span><strong id="job-count">—</strong></div>
+      <div class="card"><span>本机运行中</span><strong id="running-count">—</strong></div>
     </div>
     <h2>本机环境</h2>
     <div class="overview-info">
@@ -376,7 +411,7 @@ svg text { fill: var(--muted); font-size: 11px; }
       </div>
       <div class="card robot-controls" id="robot-controls">
         <h3>现场控制流程</h3>
-        <p>复制命令到本机终端运行。启动控制器和触发站立时，按脚本提示在现场确认。</p>
+        <p>依次完成启动、站立和进入 VR。每次操作前请完成现场确认。</p>
         <div id="robot-actions">
           <div class="robot-steps">
             <button class="ghost" type="button" data-robot-action="start-controller">1. 启动控制器</button>
@@ -396,6 +431,8 @@ svg text { fill: var(--muted); font-size: 11px; }
           <pre class="robot-terminal" id="robot-command"></pre>
         </details>
         <p id="robot-command-status" class="robot-message" role="status" hidden></p>
+        <p id="robot-execution-status" role="status" hidden></p>
+        <pre id="robot-execution-log" class="robot-terminal" aria-label="现场操作日志" hidden></pre>
       </div>
     </div>
     <div class="row live-camera-tools">
@@ -458,7 +495,8 @@ svg text { fill: var(--muted); font-size: 11px; }
           <label>Bag 文件<select id="bag-file" required></select></label>
           <label>或从电脑选择 .bag<input id="bag-upload" type="file" accept=".bag"></label>
           <p id="bag-empty" hidden>可选择电脑上的 .bag 文件上传。</p>
-          <label>任务描述<input id="bag-task" type="text" maxlength="500" required placeholder="pick up the water bottle"></label>
+          <label>任务描述<input id="bag-task" type="text" maxlength="500" required value="pick up the water bottle"></label>
+          <p class="status-line">训练和推理时要逐字使用同一句任务描述。</p>
           <div><button class="act" id="bag-submit" type="submit">导入</button></div>
         </form>
         <p id="bag-status" role="status"></p>
@@ -549,7 +587,29 @@ svg text { fill: var(--muted); font-size: 11px; }
 
   <section id="train" hidden>
     <h2>新建训练</h2>
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <h3>训练机连接</h3>
+        <button class="ghost" id="training-edit" type="button" aria-expanded="false" aria-controls="training-form">修改连接</button>
+      </div>
+      <p class="status-line" id="training-status" role="status">正在读取训练机设置…</p>
+      <form id="training-form" hidden>
+        <div class="training-fields">
+          <label>SSH 用户与主机<input id="training-ssh" type="text" required maxlength="320" placeholder="用户@主机" spellcheck="false"></label>
+          <label>SSH 端口<input id="training-ssh-port" type="number" min="1" max="65535" value="22" required></label>
+          <label>训练机项目目录<input id="training-dir" type="text" required maxlength="256" placeholder="/home/用户/项目" spellcheck="false"></label>
+          <label>训练台端口<input id="training-remote-port" type="number" min="1" max="65535" value="8876" required></label>
+        </div>
+        <p class="status-line">使用本机 SSH 密钥。训练台通过 SSH 转发访问训练机上只监听本机的服务，登录命令见 machines.md。</p>
+        <div class="row">
+          <button class="act" type="submit">保存并连接</button>
+          <button class="ghost" id="training-cancel" type="button">取消</button>
+        </div>
+      </form>
+    </div>
     <form class="card" id="form">
+      <label>运行位置<select id="train-target"><option value="remote">训练机</option><option value="local">本机</option></select></label>
+      <p class="status-line" id="train-gpu" hidden></p>
       <label>模型<select id="tpl"></select></label>
       <p class="note" id="tplnote" hidden></p>
       <label id="dswrap">数据集<select id="ds"></select></label>
@@ -584,6 +644,11 @@ svg text { fill: var(--muted); font-size: 11px; }
       <dl class="kv job-result" id="job-result"></dl>
       <p class="err" id="job-failure" hidden></p>
       <p id="dcheckpoint" hidden></p>
+      <div id="job-eval" hidden>
+        <h2>离线推理检查</h2>
+        <p class="status-line">用检查点对数据集里的首、中、尾三帧预测 50 步动作，与记录的动作比较。训练用的帧不代表泛化效果。</p>
+        <div class="scroll"><table class="eval-table" id="job-eval-table"></table></div>
+      </div>
       <h2>命令</h2><pre id="dcmd"></pre>
       <h2>日志（末尾部分）</h2><pre id="dlog"></pre>
     </div>
@@ -614,6 +679,7 @@ function showTab(name) {
   });
   document.querySelectorAll("main section").forEach(s => s.hidden = s.id !== name);
   window.scrollTo(0, 0);
+  if (location.hash !== "#" + name) history.replaceState(null, "", "#" + name);
   try { localStorage.setItem("tab", name); } catch (e) {}
   document.dispatchEvent(new CustomEvent("kuavo-tab", {detail: name}));
   refresh();
@@ -648,6 +714,7 @@ async function refresh() {
     $("fatal").textContent = "无法读取服务状态：" + e.message; $("fatal").hidden = false; return;
   }
   renderOverview(); renderDatasets(); renderForm();
+  if (["train", "datasets", "jobs"].some(id => !$(id).hidden)) refreshRemote();
   if (!$("jobs").hidden) await refreshJobs();
 }
 
@@ -702,8 +769,8 @@ function renderOverview() {
   const e = data.env;
   $("env").innerHTML =
     `<dt>Python</dt><dd>${esc(e.python)}（${esc(e.platform)}）</dd>` +
-    `<dt>显卡</dt><dd>${e.gpus.length ? e.gpus.map(esc).join("<br>") : "未检测到 NVIDIA 显卡，这台机器不能训练模型"}</dd>` +
-    `<dt>训练命令</dt><dd>${e.lerobot_train ? esc(e.lerobot_train) : "当前环境找不到 lerobot-train"}</dd>`;
+    `<dt>显卡</dt><dd>${e.gpus.length ? e.gpus.map(esc).join("<br>") : "本机没有 NVIDIA 显卡，模型训练在训练机上进行"}</dd>` +
+    `<dt>训练命令</dt><dd>${e.lerobot_train ? esc(e.lerobot_train) : "本机未安装（SmolVLA 用训练机的 lerobot 环境）"}</dd>`;
   const running = data.jobs.filter(j => j.status === "running").length;
   $("dataset-count").textContent = data.datasets.length;
   $("job-count").textContent = data.jobs.length;
@@ -717,31 +784,176 @@ function renderOverview() {
 function renderDatasets() {
   $("dsroot").textContent = data.datasets_path;
   if (!data.datasets.length) {
-    $("dslist").innerHTML = `<div class="empty">还没有数据集。把转换好的 LeRobot 数据集文件夹放进上面的目录后刷新。</div>`; return;
+    $("dslist").dataset.html = "";
+    $("dslist").innerHTML = `<div class="empty">还没有数据集。在「导出」页把录制导出为 LeRobot v3 后会出现在这里。</div>`; return;
   }
   const layers = [
     ["LeRobot v3", data.datasets.filter(d => d.version === "v3.0")],
     ["GR00T v2.1", data.datasets.filter(d => d.version === "v2.1")],
     ["其他数据集", data.datasets.filter(d => !["v3.0", "v2.1"].includes(d.version))],
   ];
-  $("dslist").innerHTML = layers.filter(([, items]) => items.length).map(([label, items]) =>
-    `<h2>${label}</h2><div class="scroll"><table><tr><th>名称</th><th>机器人</th><th>演示数</th><th>帧数</th><th>帧率</th><th>相机</th><th>状态/动作维度</th></tr>` +
+  const html = `<p class="status-line" id="sync-summary">${esc(syncSummary())}</p>` +
+    layers.filter(([, items]) => items.length).map(([label, items]) =>
+    `<h2>${label}</h2><div class="scroll"><table><tr><th>名称</th><th>机器人</th><th>演示数</th><th>帧数</th><th>帧率</th><th>相机</th><th>状态/动作维度</th><th>训练机</th></tr>` +
     items.map(d => `<tr><td>${esc(d.name)}</td><td>${esc(d.robot_type ?? "未知")}</td><td>${esc(d.episodes ?? "?")}</td>` +
       `<td>${esc(d.frames ?? "?")}</td><td>${esc(d.fps ?? "?")}</td><td>${d.cameras.length}</td>` +
-      `<td>${esc(JSON.stringify(d.state_dim ?? "?"))} / ${esc(JSON.stringify(d.action_dim ?? "?"))}</td></tr>`).join("") + `</table></div>`).join("");
+      `<td>${esc(JSON.stringify(d.state_dim ?? "?"))} / ${esc(JSON.stringify(d.action_dim ?? "?"))}</td>` +
+      `<td>${syncCell(d.name)}</td></tr>`).join("") + `</table></div>`).join("");
+  // 定时刷新时内容不变就不重建表格，避免按钮失去焦点或点击落空。
+  if ($("dslist").dataset.html === html) return;
+  $("dslist").dataset.html = html;
+  $("dslist").innerHTML = html;
+  $("dslist").querySelectorAll("button[data-sync]").forEach(button => button.onclick = () => startSync(button.dataset.sync));
 }
 
-function renderForm() {
-  const tpl = $("tpl"), keep = tpl.value;
-  tpl.innerHTML = Object.entries(data.templates).map(([k, t]) => `<option value="${esc(k)}">${esc(t.label)}</option>`).join("");
-  if (keep && data.templates[keep]) tpl.value = keep;
-  onTemplate(false);
+// 训练机：设置、远端训练台概况和数据集同步状态。
+const remote = {settings: null, overview: null, error: "", at: 0, sync: {}};
+const fmtGpu = line => {
+  const [name, total, used] = String(line).split(",").map(part => part.trim());
+  const gb = text => (parseFloat(text) / 1024).toFixed(1);
+  return total && used ? `${name} · 已用 ${gb(used)} / ${gb(total)} GB` : String(line);
+};
+const fmtBytes = n => n >= 1e9 ? (n / 1e9).toFixed(2) + " GB" : (n / 1e6).toFixed(1) + " MB";
+
+async function refreshRemote(force = false) {
+  if (!force && Date.now() - remote.at < 10000) return;
+  remote.at = Date.now();
+  try {
+    remote.settings = await api("/api/training/settings");
+    if (!remote.settings.configured && !remote.settings.tunnel) {
+      remote.overview = null;
+      remote.error = "还没有填写训练机连接。";
+    } else {
+      remote.overview = await api("/api/training/overview");
+      remote.error = "";
+    }
+  } catch (e) {
+    remote.overview = null;
+    remote.error = e.message;
+  }
+  if (!remote.defaulted && remote.settings) {
+    // 首次读取时按是否配置了训练机选默认的运行位置和任务来源，之后尊重手动选择。
+    remote.defaulted = true;
+    const configured = remote.settings.configured || remote.settings.tunnel;
+    $("train-target").value = configured ? "remote" : "local";
+    if (configured && !selected) $("job-source").value = "remote";
+    if (!$("jobs").hidden) refreshJobs();
+  }
+  renderTrainingSettings();
+  if (data) { renderDatasets(); renderForm(); }
 }
+
+function syncSummary() {
+  if (remote.overview) return "训练机数据集目录 " + remote.overview.datasets_path + "。同步只新增，不覆盖训练机上已有的数据。";
+  return remote.error ? "训练机：" + remote.error : "正在读取训练机…";
+}
+
+function syncCell(name) {
+  const state = remote.sync[name];
+  const there = remote.overview?.datasets.some(item => item.name === name);
+  if (state?.state === "running") {
+    const pct = state.total ? Math.min(100, state.sent / state.total * 100) : 0;
+    return `<div class="sync-cell"><progress max="100" value="${pct.toFixed(1)}"></progress>` +
+      `<small>${esc(state.phase)} · ${esc(fmtBytes(state.sent))} / ${esc(fmtBytes(state.total))}</small></div>`;
+  }
+  if (state?.state === "failed") {
+    return `<div class="sync-cell"><small class="err">${esc(state.error)}</small>` +
+      `<button class="ghost" type="button" data-sync="${esc(name)}">重试同步</button></div>`;
+  }
+  if (there) return `<div class="sync-cell"><span class="st done">已在训练机</span>` +
+    (state?.state === "done" ? `<small>${esc(state.phase)}</small>` : "") + `</div>`;
+  if (!remote.overview) return `<div class="sync-cell"><small>${esc(remote.error || "读取中…")}</small></div>`;
+  return `<div class="sync-cell"><button class="ghost" type="button" data-sync="${esc(name)}">同步到训练机</button></div>`;
+}
+
+async function startSync(name) {
+  try {
+    remote.sync[name] = (await api("/api/training/sync", {name})).sync;
+  } catch (e) {
+    remote.sync[name] = {state: "failed", error: e.message};
+  }
+  renderDatasets();
+  pollSync(name);
+}
+
+async function pollSync(name) {
+  while (remote.sync[name]?.state === "running") {
+    await new Promise(resolve => setTimeout(resolve, 800));
+    try { remote.sync[name] = (await api("/api/training/sync?name=" + encodeURIComponent(name))).sync; }
+    catch (e) { remote.sync[name] = {state: "failed", error: e.message}; }
+    if (!$("datasets").hidden) renderDatasets();
+  }
+  if (remote.sync[name]?.state === "done") await refreshRemote(true);
+}
+
+function renderTrainingSettings() {
+  const s = remote.settings, status = $("training-status");
+  if (!s) return;
+  status.classList.toggle("ok", !!remote.overview);
+  status.classList.toggle("err", !!remote.error && s.configured);
+  status.textContent = !s.configured && !s.tunnel ? "还没有填写训练机连接。填写后可同步数据集并在训练机上启动训练。"
+    : remote.overview ? `已连接 ${s.ssh || "转发端口"}:${s.dir || ""} · 显卡 ${remote.overview.gpus.map(fmtGpu).join("；") || "未检测到"}`
+    : s.ssh + " · " + remote.error;
+  if ($("training-form").hidden) {
+    $("training-ssh").value = s.ssh; $("training-ssh-port").value = s.ssh_port;
+    $("training-dir").value = s.dir; $("training-remote-port").value = s.remote_port;
+  }
+}
+
+function showTrainingForm(open) {
+  $("training-form").hidden = !open;
+  $("training-edit").setAttribute("aria-expanded", String(open));
+  $("training-edit").disabled = open;
+  if (open) $("training-ssh").focus();
+}
+$("training-edit").onclick = () => showTrainingForm(true);
+$("training-cancel").onclick = () => { showTrainingForm(false); renderTrainingSettings(); };
+$("training-form").onsubmit = async event => {
+  event.preventDefault();
+  const controls = [...$("training-form").querySelectorAll("input, button")];
+  controls.forEach(control => { control.disabled = true; });
+  $("training-status").textContent = "正在保存并连接训练机…";
+  try {
+    await api("/api/training/settings", {
+      ssh: $("training-ssh").value.trim(), ssh_port: Number($("training-ssh-port").value),
+      dir: $("training-dir").value.trim(), remote_port: Number($("training-remote-port").value),
+    });
+    showTrainingForm(false);
+    await refreshRemote(true);
+  } catch (e) {
+    $("training-status").classList.add("err");
+    $("training-status").textContent = e.message;
+  } finally {
+    controls.forEach(control => { control.disabled = false; });
+  }
+};
+
+// 新建训练的模板和数据集来自所选运行位置的训练台。
+function trainSource() {
+  return $("train-target").value === "remote" ? remote.overview : data;
+}
+function renderForm() {
+  const source = trainSource(), tpl = $("tpl"), keep = tpl.value;
+  const remoteTarget = $("train-target").value === "remote";
+  $("train-gpu").hidden = !remoteTarget;
+  $("train-gpu").textContent = remote.overview
+    ? "训练机显卡：" + (remote.overview.gpus.map(fmtGpu).join("；") || "未检测到") + "。启动前确认没有其他训练占满显存。"
+    : "训练机：" + (remote.error || "正在读取…");
+  $("form").querySelectorAll("button, select:not(#train-target), input").forEach(control => { control.disabled = !source; });
+  if (!source) { tpl.innerHTML = ""; $("ds").innerHTML = ""; $("tplnote").hidden = true; return; }
+  const options = Object.entries(source.templates).map(([k, t]) => `<option value="${esc(k)}">${esc(t.label)}</option>`).join("");
+  if (tpl.dataset.options !== options) { tpl.innerHTML = options; tpl.dataset.options = options; }
+  if (keep && source.templates[keep]) tpl.value = keep;
+  onTemplate(tpl.dataset.target !== $("train-target").value || tpl.value !== keep);
+  tpl.dataset.target = $("train-target").value;
+}
+$("train-target").onchange = () => { $("cmd").hidden = true; formError(); renderForm(); };
 function onTemplate(resetOpts = true) {
-  const t = data.templates[$("tpl").value]; if (!t) return;
+  const source = trainSource();
+  const t = source?.templates[$("tpl").value]; if (!t) return;
   $("tplnote").textContent = t.note; $("tplnote").hidden = !t.note;
   $("dswrap").hidden = !t.needs_dataset;
-  const compatible = data.datasets.filter(item => !t.dataset_version || item.version === t.dataset_version);
+  const compatible = source.datasets.filter(item => !t.dataset_version || item.version === t.dataset_version);
   const dataset = $("ds"), selectedDataset = dataset.value;
   dataset.innerHTML = compatible.length
     ? compatible.map(item => `<option>${esc(item.name)}</option>`).join("")
@@ -766,20 +978,29 @@ function formBody() {
   return {template: $("tpl").value, dataset: $("ds").value, steps: $("steps").value, batch: $("batch").value, options};
 }
 function formError(msg) { $("formerr").textContent = msg || ""; $("formerr").hidden = !msg; }
+const trainRoute = name => ($("train-target").value === "remote" ? "/api/training/" : "/api/") + name;
 $("preview").onclick = async () => {
   formError();
   try {
-    const r = await api("/api/preview", formBody());
+    const r = await api(trainRoute("preview"), formBody());
     $("cmd").textContent = "cd " + quote(r.cwd) + "\n" + r.argv.map(quote).join(" "); $("cmd").hidden = false;
   } catch (e) { formError(e.message); $("cmd").hidden = true; }
 };
 $("form").onsubmit = async ev => {
   ev.preventDefault(); formError();
+  const target = $("train-target").value;
+  // 需要数据集的模板是真实训练，会占用训练机显卡；管线自检不占显卡。
+  const gpuJob = trainSource()?.templates[$("tpl").value]?.needs_dataset;
+  if (target === "remote" && gpuJob && !confirm("将在训练机上启动训练并占用显卡。\n" + $("train-gpu").textContent + "\n确认启动？")) return;
+  const submit = $("form").querySelector("button[type=submit]");
+  submit.disabled = true;
+  submit.textContent = "正在启动…";
   try {
-    const r = await api("/api/start", formBody());
-    $("job-source").value = "local";
+    const r = await api(trainRoute("start"), formBody());
+    $("job-source").value = target;
     selected = r.job.id; showTab("jobs");
   } catch (e) { formError(e.message); }
+  finally { submit.disabled = false; submit.textContent = "开始训练"; }
 };
 
 async function refreshJobs() {
@@ -789,7 +1010,7 @@ async function refreshJobs() {
       const remote = await api("/api/training/jobs");
       if ($("job-source").value !== source) return;
       remoteJobs = remote.jobs;
-      $("remote-job-status").textContent = remote.gpus.join(" · ");
+      $("remote-job-status").textContent = remote.gpus.map(fmtGpu).join(" · ");
     } catch (e) {
       if ($("job-source").value !== source) return;
       remoteJobs = [];
@@ -798,6 +1019,7 @@ async function refreshJobs() {
   } else {
     $("remote-job-status").textContent = "";
   }
+  if ($("job-source").value !== source) return;
   renderJobs();
   if (selected) loadDetail();
 }
@@ -809,13 +1031,18 @@ $("job-source").onchange = () => {
 function renderJobs() {
   const jobs = $("job-source").value === "remote" ? remoteJobs : data?.jobs || [];
   if (!jobs.length) {
-    $("joblist").innerHTML = `<div class="empty">还没有任务。到“新建训练”里启动一个，可以先用“管线自检”试流程。</div>`;
+    $("joblist").dataset.html = "";
+    $("joblist").innerHTML = `<div class="empty">${$("job-source").value === "remote" && remoteJobs.length === 0 && $("remote-job-status").textContent && !remote.overview
+      ? "无法读取训练机任务。" : "还没有任务。到“新建训练”里启动一个，可以先用“管线自检”试流程。"}</div>`;
     $("detail").hidden = true; return;
   }
-  $("joblist").innerHTML = `<div class="scroll"><table><tr><th>任务</th><th>模型</th><th>数据集</th><th>步数</th><th>开始时间</th><th>状态</th></tr>` +
+  const html = `<div class="scroll"><table><tr><th>任务</th><th>模型</th><th>数据集</th><th>步数</th><th>开始时间</th><th>状态</th></tr>` +
     jobs.map(j => `<tr class="pick ${j.id === selected ? "on" : ""}" data-id="${esc(j.id)}"><td><button type="button" class="ghost"><code>${esc(j.id)}</code></button></td>` +
       `<td>${esc(j.label)}</td><td>${esc(j.params.dataset || "无")}</td><td>${esc(j.params.steps)}</td>` +
       `<td>${esc(fmtTime(j.started))}</td><td><span class="st ${esc(j.status)}">${esc(STATUS[j.status] || j.status)}</span></td></tr>`).join("") + `</table></div>`;
+  if ($("joblist").dataset.html === html) return;
+  $("joblist").dataset.html = html;
+  $("joblist").innerHTML = html;
   $("joblist").querySelectorAll("tr.pick").forEach(tr => tr.onclick = () => { selected = tr.dataset.id; renderJobs(); loadDetail(); });
 }
 
@@ -831,7 +1058,7 @@ async function loadDetail() {
   $("dtitle").textContent = j.label + " · " + j.id;
   $("dstatus").className = "st " + j.status;
   $("dstatus").textContent = (STATUS[j.status] || j.status) + (j.returncode != null ? `（退出码 ${j.returncode}）` : "");
-  $("stop").hidden = source === "remote" || j.status !== "running";
+  $("stop").hidden = j.status !== "running";
   $("dcmd").textContent = "cd " + quote(j.cwd) + "\n" + j.argv.map(quote).join(" ");
   const log = $("dlog"), atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 30;
   log.textContent = d.log || "（暂无输出）";
@@ -847,10 +1074,30 @@ async function loadDetail() {
   $("job-result").innerHTML = stats.map(([key, value]) => "<dt>" + esc(key) + "</dt><dd>" + esc(value) + "</dd>").join("");
   $("job-failure").hidden = !result.error;
   $("job-failure").textContent = result.error || "";
-  $("dcheckpoint").hidden = !d.checkpoint;
-  $("dcheckpoint").textContent = d.checkpoint ? "检查点 " + d.checkpoint : "";
+  const where = source === "remote" ? "训练机 " : "";
+  const missing = !d.checkpoint && d.expects_checkpoint && j.status === "finished";
+  $("dcheckpoint").hidden = !d.checkpoint && !missing;
+  $("dcheckpoint").textContent = d.checkpoint ? "检查点（" + where + "第 " + (d.checkpoint_step ?? "?") + " 步）" + d.checkpoint
+    : "任务已完成，但没有找到检查点。";
+  $("dcheckpoint").classList.toggle("err", missing);
+  const evaluation = d.evaluation;
+  $("job-eval").hidden = !evaluation;
+  if (evaluation) {
+    const groups = [["left_arm", "左臂"], ["left_hand", "左手"], ["right_arm", "右臂"], ["right_hand", "右手"]];
+    const cell = value => value == null ? "—" : value.toFixed(4);
+    $("job-eval-table").innerHTML = "<tr><th>帧</th><th>输出形状</th><th>有限值</th>" +
+      groups.map(([, label]) => "<th>" + label + "</th>").join("") + "</tr>" +
+      evaluation.rows.map(row => "<tr><td>" + row.frame + "</td><td>(" + esc(row.shape) + ")</td><td>" + (row.finite ? "是" : "否") + "</td>" +
+        groups.map(([key]) => "<td>" + cell(row.errors[key]) + "</td>").join("") + "</tr>").join("") +
+      "<tr><th colspan=\"3\">平均绝对误差</th>" + groups.map(([key]) => "<th>" + cell(evaluation.mean[key]) + "</th>").join("") + "</tr>";
+  }
 }
-$("stop").onclick = async () => { try { await api("/api/stop", {id: selected}); } catch (e) {} refresh(); };
+$("stop").onclick = async () => {
+  if (!confirm("停止这个训练任务？")) return;
+  const route = $("job-source").value === "remote" ? "/api/training/stop" : "/api/stop";
+  try { await api(route, {id: selected}); } catch (e) { $("job-failure").textContent = e.message; $("job-failure").hidden = false; }
+  refresh();
+};
 
 function chart(pts) {
   if (!pts.length) return `<div class="empty" style="border:0">这次任务还没有 loss 记录。</div>`;
@@ -874,14 +1121,32 @@ function chart(pts) {
 }
 
 timer = setInterval(() => { if (!document.hidden) refresh(); }, 2500);
+const tabExists = name => !!document.querySelector("nav button[data-tab='" + CSS.escape(name) + "']");
 let first = "overview";
 try { first = localStorage.getItem("tab") || first; } catch (e) {}
-if (["#live", "#recordings", "#exports", "#jobs"].includes(location.hash)) first = location.hash.slice(1);
-showTab(document.querySelector("nav button[data-tab='" + CSS.escape(first) + "']") ? first : "overview");
+if (tabExists(location.hash.slice(1))) first = location.hash.slice(1);
+showTab(tabExists(first) ? first : "overview");
+window.addEventListener("hashchange", () => {
+  const name = location.hash.slice(1);
+  if (tabExists(name) && $(name).hidden) showTab(name);
+});
 </script>
 <script src="/recordings.js" defer></script>
 <script src="/exports.js" defer></script>
 <script src="/live.js" defer></script>
+<script src="/pipeline.js" defer></script>
+<dialog id="robot-confirm-dialog" aria-labelledby="robot-confirm-title">
+  <form method="dialog" id="robot-confirm-form">
+    <h2 id="robot-confirm-title"></h2>
+    <p id="robot-confirm-target"></p>
+    <label><input id="robot-onsite" type="checkbox" required>我在机器人旁，已检查吊挂、双脚落点，急停在手。</label>
+    <p id="robot-confirm-note"></p>
+    <div class="row">
+      <button type="button" class="ghost" id="robot-confirm-cancel">取消</button>
+      <button type="submit" class="act">确认执行</button>
+    </div>
+  </form>
+</dialog>
 <script src="/robot.js" defer></script>
 <script type="module" src="/pose.js"></script>
 </body>

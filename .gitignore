@@ -19,3 +19,6 @@ __pycache__/
 *.pyc
 .venv/
 /web/storage.local.json
+/web/robot.local.json
+/web/training.local.json
+/web/*.local.tmp

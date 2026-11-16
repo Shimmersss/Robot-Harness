@@ -26,12 +26,14 @@ ROOT = WEB.parent
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
-from web import episodes, live, replay_diagnostics, robot_ssh, training_view
+from web import (episodes, live, pipeline_status, replay_diagnostics, robot_control, robot_ssh, training_remote,
+                 training_view)
 from pipeline.convert.export_dataset import ExportError, write_groot, write_lerobot
 from pipeline.gr00t import training as groot_training
 
 PROCS = {}  # job id -> Popen，仅限本次服务启动的任务
 EXPORT_LOCK = Lock()
+ROBOT_REQUEST_LOCK = Lock()
 STORAGE_LOCK = Lock()
 STORAGE_SETTINGS = WEB / "storage.local.json"
 STORAGE_WRITERS = 0
@@ -238,13 +240,17 @@ def build_command(cfg, body, job_id="<任务编号>"):
     values = {
         "python": sys.executable,
         "web": str(WEB),
+        "pipeline": str(ROOT / "pipeline"),
         "dataset": dataset,
         "dataset_path": dataset_path,
         "steps": steps,
         "batch": batch,
         "out": str(cfg["runs_path"] / job_id / "output"),
     }
-    if name == "gr00t":
+    runtime = tpl.get("runtime")
+    if runtime not in (None, "groot"):
+        raise BadRequest(f"模板 {name} 的 runtime 无效")
+    if runtime == "groot":
         try:
             groot_training.validate_dataset(Path(dataset_path))
         except groot_training.TrainingSetupError as e:
@@ -255,7 +261,7 @@ def build_command(cfg, body, job_id="<任务编号>"):
             groot_modality=str(groot_training.MODALITY_CONFIG), save_steps=min(steps, 1000),
         )
     argv = [a.format_map(values) for a in tpl["argv"]]
-    if name == "gr00t":
+    if runtime == "groot":
         optimizer = os.environ.get("KUAVO_GROOT_OPTIM", "adamw_torch")
         if optimizer not in ("adamw_torch", "adamw_bnb_8bit"):
             raise BadRequest("KUAVO_GROOT_OPTIM 须为 adamw_torch 或 adamw_bnb_8bit")
@@ -328,7 +334,7 @@ def start_job(cfg, body):
     job_id = f"{time.strftime('%Y%m%d-%H%M%S')}-{name}"
     tpl, argv, cwd, params = build_command(cfg, body, job_id)
     kwargs = {"start_new_session": True} if os.name == "posix" else {}
-    if name == "gr00t":
+    if tpl.get("runtime") == "groot":
         try:
             groot_training.check_runtime(*groot_training.runtime(ROOT))
         except groot_training.TrainingSetupError as e:
@@ -339,6 +345,10 @@ def start_job(cfg, body):
             "HF_HUB_DISABLE_TELEMETRY": "1",
             "WANDB_MODE": "disabled",
         }
+    for tool in tpl.get("requires_paths") or []:
+        path = Path(os.path.expandvars(tool)).expanduser()
+        if not path.exists():
+            raise BadRequest(f"本机缺少训练环境：{path}。{tpl.get('requires_hint', '')}".strip())
     d = cfg["runs_path"] / job_id
     if d.exists():
         raise BadRequest("同一秒内已启动过同类任务，请稍后再试")
@@ -410,25 +420,32 @@ def job_detail(cfg, job_id):
         else:
             step = len(points) + 1
         points.append([step, float(m.group(1))])
-    checkpoint = None
-    if job["template"] == "gr00t":
-        candidates = [p for p in (d / "output").glob("checkpoint-*")
-                      if re.fullmatch(r"checkpoint-\d+", p.name) and (p / "trainer_state.json").is_file()]
+    checkpoint, checkpoint_step = None, None
+    spec = (cfg["templates"].get(job["template"]) or {}).get("checkpoints")
+    if spec:
+        # 例：GR00T 为 output/checkpoint-20，LeRobot 为 output/checkpoints/000200/pretrained_model。
+        pattern = re.compile(spec["step"])
+        candidates = []
+        for path in d.glob(spec["glob"]):
+            match = pattern.search(path.relative_to(d).as_posix())
+            if match and path.is_dir() and (not spec.get("marker") or (path / spec["marker"]).is_file()):
+                candidates.append((int(match[1]), path))
         if candidates:
-            latest = max(candidates, key=lambda p: int(p.name.split("-")[-1]))
-            try:
-                history = json.loads((latest / "trainer_state.json").read_text(encoding="utf-8"))["log_history"]
-                saved_points = [[entry["step"], entry["loss"]] for entry in history if "step" in entry and "loss" in entry]
-            except (OSError, ValueError, KeyError, TypeError):
-                pass
-            else:
-                checkpoint = str(latest)
+            checkpoint_step, latest = max(candidates)
+            checkpoint = str(latest)
+            if spec.get("history"):
+                try:
+                    history = json.loads((latest / spec["history"]).read_text(encoding="utf-8"))["log_history"]
+                    saved_points = [[e["step"], e["loss"]] for e in history if "step" in e and "loss" in e]
+                except (OSError, ValueError, KeyError, TypeError):
+                    saved_points = []
                 if job["status"] != "running" and saved_points:
                     points = saved_points
     if len(points) > 400:
         stride = len(points) / 400
         points = [points[int(i * stride)] for i in range(400)] + [points[-1]]
-    return {"job": job, "log": text[-20000:], "points": points, "checkpoint": checkpoint}
+    return {"job": job, "log": text[-20000:], "points": points, "checkpoint": checkpoint,
+            "checkpoint_step": checkpoint_step, "expects_checkpoint": bool(spec)}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -460,8 +477,10 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path == "/assets/kuavo-4-pro.png":
                 image = ROOT / "docs/kuavo-basic/official/assets/kuavo_4pro-cf84d43f1c370666c6e810d2807ae3e4.png"
                 self.send_data(image.read_bytes(), "image/png")
-            elif url.path in ("/recordings.js", "/exports.js", "/live.js", "/robot.js", "/pose.js"):
+            elif url.path in ("/recordings.js", "/exports.js", "/live.js", "/robot.js", "/pose.js", "/pipeline.js"):
                 self.send_data((WEB / url.path[1:]).read_bytes(), "text/javascript; charset=utf-8")
+            elif url.path == "/api/health":
+                self.send_json({"service": "kuavo-training", "project": str(ROOT)})
             elif url.path == "/assets/kuavo-s45/meshes.bin":
                 asset = WEB / "assets/kuavo-s45/meshes.bin.gz"
                 self.send_data(asset.read_bytes(), "application/octet-stream", encoding="gzip")
@@ -489,11 +508,22 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path == "/api/job":
                 job_id = (parse_qs(url.query).get("id") or [""])[0]
                 self.send_json(training_view.add_summary(job_detail(cfg, job_id)))
-            elif url.path in ("/api/training/jobs", "/api/training/job"):
+            elif url.path == "/api/training/settings":
+                self.send_json(training_remote.public_settings())
+            elif url.path == "/api/training/sync":
+                name = (parse_qs(url.query).get("name") or [""])[0]
+                self.send_json({"sync": training_remote.sync_status(name)})
+            elif url.path == "/api/pipeline":
+                self.send_json(pipeline_status.collect(cfg, scan_datasets(cfg), list_jobs(cfg)))
+            elif url.path in ("/api/training/jobs", "/api/training/job", "/api/training/overview"):
                 try:
                     if url.path.endswith("/jobs"):
-                        remote = training_view.remote_api("overview")
+                        remote = training_remote.overview()
                         self.send_json({"jobs": remote["jobs"], "gpus": remote["env"]["gpus"]})
+                    elif url.path.endswith("/overview"):
+                        remote = training_remote.overview()
+                        self.send_json({key: remote[key] for key in ("templates", "datasets", "jobs", "datasets_path")}
+                                       | {"gpus": remote["env"]["gpus"]})
                     else:
                         job_id = (parse_qs(url.query).get("id") or [""])[0]
                         if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[A-Za-z0-9_]+", job_id):
@@ -502,15 +532,18 @@ class Handler(BaseHTTPRequestHandler):
                         self.send_json(training_view.add_summary(result))
                 except BadRequest:
                     raise
-                except (OSError, ValueError, KeyError):
-                    self.send_json({"error": "训练机转发未连通或未返回任务"}, 503)
+                except (OSError, ValueError, KeyError, training_remote.RemoteError) as exc:
+                    self.send_json({"error": str(exc) or "训练机转发未连通或未返回任务"}, 503)
             elif url.path == "/api/live":
                 query = parse_qs(url.query)
                 requested = query.get("cameras", [""])[0].split(",")
-                self.send_json(live.feed.status(tuple(key for key in live.CAMERA_KEYS if key in requested)))
+                status = live.feed.status(tuple(key for key in live.CAMERA_KEYS if key in requested))
+                self.send_json({**status, "revision": live.feed.connection()[1]})
             elif url.path == "/api/robot/connection":
                 selected, revision = live.feed.connection()
                 self.send_json({"selected": selected, "revision": revision, "default": robot_ssh.default_profile()})
+            elif url.path == "/api/robot/execution":
+                self.send_json({"job": robot_control.status()})
             elif url.path == "/api/live/image":
                 query = parse_qs(url.query)
                 serial = as_int(query.get("serial", [""])[0], "serial", 1, 2**63 - 1)
@@ -575,19 +608,50 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(body, dict):
                 raise BadRequest("请求格式错误")
             cfg = load_config()
-            if url.path.startswith("/api/robot/") or url.path == "/api/storage":
+            if url.path.startswith(("/api/robot/", "/api/training/")) or url.path == "/api/storage":
                 if self.client_address[0] not in ("127.0.0.1", "::1") or not re.fullmatch(
                     r"(?:127[.]0[.]0[.]1|localhost|\[::1\])(?::[0-9]+)?", self.headers.get("Host", ""),
                 ):
                     return self.send_json({"error": "此设置仅在本机页面可用"}, 403)
             if url.path == "/api/storage":
                 return self.send_json(save_storage(body))
+            if url.path.startswith("/api/training/"):
+                try:
+                    if url.path == "/api/training/settings":
+                        return self.send_json(training_remote.save_settings(body))
+                    if url.path == "/api/training/sync":
+                        name = body.get("name")
+                        source = next((item for item in scan_datasets(cfg) if item["name"] == name), None)
+                        if source is None:
+                            raise BadRequest("请选择本机已有的数据集")
+                        return self.send_json({"sync": training_remote.start_sync(Path(source["path"]), name)})
+                    route = {"/api/training/preview": "preview", "/api/training/start": "start",
+                             "/api/training/stop": "stop"}.get(url.path)
+                    if route is None:
+                        return self.send_json({"error": "未找到"}, 404)
+                    result = training_remote.api(route, body=body, timeout=30)
+                    training_remote.CACHE.pop("overview", None)
+                    return self.send_json(result)
+                except (ValueError, training_remote.RemoteError) as exc:
+                    return self.send_json({"error": str(exc)}, 422)
             if url.path.startswith("/api/robot/"):
                 try:
                     if url.path == "/api/robot/connection":
-                        selected = {} if body.get("default") is True else robot_ssh.profile(body)
-                        revision = live.feed.select(selected)
+                        with ROBOT_REQUEST_LOCK:
+                            job = robot_control.status()
+                            if job and job["state"] == "running":
+                                raise ValueError("现场操作执行中，请等待结束后再切换连接")
+                            selected = {} if body.get("default") is True else robot_ssh.profile(body)
+                            revision = live.feed.select(selected)
+                            save_robot_connection(selected)
                         return self.send_json({"selected": selected, "revision": revision})
+                    if url.path == "/api/robot/execute":
+                        with ROBOT_REQUEST_LOCK:
+                            selected, revision = live.feed.connection()
+                            if body.get("revision") != revision:
+                                return self.send_json({"error": "下位机连接已切换，请刷新页面后重试"}, 409)
+                            job = robot_control.start(selected, body)
+                        return self.send_json({"job": job})
                     selected, revision = live.feed.connection()
                     if body.get("revision") != revision:
                         return self.send_json({"error": "下位机连接已切换，请刷新页面后重试"}, 409)
@@ -647,11 +711,36 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": f"{type(e).__name__}: {e}"}, 500)
 
 
+ROBOT_SETTINGS = WEB / "robot.local.json"
+
+
+def save_robot_connection(selected):
+    """记住网页上选择的下位机连接，重启训练台后沿用。恢复默认时删除记录。"""
+    if not selected:
+        ROBOT_SETTINGS.unlink(missing_ok=True)
+        return
+    pending = ROBOT_SETTINGS.with_suffix(".tmp")
+    pending.write_text(json.dumps(selected, ensure_ascii=False, indent=2), encoding="utf-8")
+    pending.replace(ROBOT_SETTINGS)
+
+
+def restore_robot_connection():
+    try:
+        selected = robot_ssh.profile(json.loads(ROBOT_SETTINGS.read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError, AttributeError) as exc:
+        print(f"忽略无效的下位机连接记录 {ROBOT_SETTINGS.name}：{exc}", flush=True)
+        return
+    live.feed.select(selected)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Kuavo 训练网站")
     parser.add_argument("--host", default="127.0.0.1", help="监听地址，默认只允许本机访问")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
+    restore_robot_connection()
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"训练网站已启动: http://{args.host}:{args.port}", flush=True)
     try:

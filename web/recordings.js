@@ -424,6 +424,7 @@
       if (upload) file = await uploadBag(upload, status);
       status.textContent = "正在导入并检查录制…";
       const imported = await api("/api/episodes/import", {file, task});
+      try { localStorage.setItem("bag-task", task); } catch (e) {}
       $("bag-upload").value = "";
       status.textContent = "导入完成。";
       await openEpisode(imported);
@@ -462,5 +463,9 @@
     if (event.detail === "recordings") refreshRecordings();
     else stopPlayback();
   });
+  try {
+    const lastTask = localStorage.getItem("bag-task");
+    if (lastTask) $("bag-task").value = lastTask;
+  } catch (e) {}
   if (!$("recordings").hidden) refreshRecordings();
 })();

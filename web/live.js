@@ -95,6 +95,9 @@
       const requested = $("live").hidden ? [] : [...enabled];
       const result = await api("/api/live?" + new URLSearchParams({cameras: requested.join(",")}));
       if (request === generation) update(result);
+      if (result.revision !== undefined) {
+        document.dispatchEvent(new CustomEvent("kuavo-connection-revision", {detail: result.revision}));
+      }
     } catch (e) {
       if (request === generation) update({state: "offline", error: e.message, cameras: {}, data: {}});
     }

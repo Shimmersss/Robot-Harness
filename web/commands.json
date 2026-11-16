@@ -6,22 +6,38 @@
       "label": "管线自检（不训练，输出模拟日志）",
       "needs_dataset": false,
       "cwd": "",
-      "argv": ["{python}", "{web}/selftest.py", "--steps", "{steps}"]
+      "default_steps": 50,
+      "default_batch": 1,
+      "argv": [
+        "{python}",
+        "{web}/selftest.py",
+        "--steps",
+        "{steps}"
+      ]
     },
     "smolvla": {
       "label": "SmolVLA 微调",
-      "note": "命令模板按记忆填写，未在本机核实。需要先安装 lerobot。",
+      "note": "在训练机运行。使用 LeRobot v3 数据集，复用训练机已有的 lerobot 环境和 smolvla_base 权重。默认 200 步，批量 4。训练结束后在 CPU 上对首、中、尾三帧做离线推理，结果显示在任务页。",
       "needs_dataset": true,
-      "cwd": "",
+      "dataset_version": "v3.0",
+      "default_steps": 200,
+      "default_batch": 4,
+      "requires_paths": [
+        "/home/chase/miniconda3/envs/lerobot/bin/lerobot-train"
+      ],
+      "requires_hint": "SmolVLA 需要在训练机上训练，请在「新建训练」把运行位置切到训练机。",
+      "checkpoints": {
+        "glob": "output/checkpoints/*/pretrained_model",
+        "step": "^output/checkpoints/(\\d+)/pretrained_model$",
+        "marker": "model.safetensors"
+      },
       "argv": [
-        "lerobot-train",
-        "--policy.path=lerobot/smolvla_base",
-        "--dataset.repo_id=local/{dataset}",
-        "--dataset.root={dataset_path}",
-        "--batch_size={batch}",
-        "--steps={steps}",
-        "--output_dir={out}",
-        "--policy.device=cuda"
+        "bash",
+        "{pipeline}/smolvla/train_short.sh",
+        "{dataset_path}",
+        "{out}",
+        "{steps}",
+        "{batch}"
       ]
     },
     "gr00t": {
@@ -31,22 +47,47 @@
       "dataset_version": "v2.1",
       "default_steps": 20,
       "default_batch": 1,
+      "runtime": "groot",
+      "checkpoints": {
+        "glob": "output/checkpoint-*",
+        "step": "^output/checkpoint-(\\d+)$",
+        "marker": "trainer_state.json",
+        "history": "trainer_state.json"
+      },
       "argv": [
-        "{groot_python}", "-u", "-m", "gr00t.experiment.launch_finetune",
-        "--base-model-path", "{groot_model}",
-        "--dataset-path", "{dataset_path}",
-        "--embodiment-tag", "NEW_EMBODIMENT",
-        "--modality-config-path", "{groot_modality}",
-        "--num-gpus", "1",
-        "--output-dir", "{out}",
-        "--max-steps", "{steps}",
-        "--global-batch-size", "{batch}",
-        "--save-steps", "{save_steps}",
-        "--save-total-limit", "1",
+        "{groot_python}",
+        "-u",
+        "-m",
+        "gr00t.experiment.launch_finetune",
+        "--base-model-path",
+        "{groot_model}",
+        "--dataset-path",
+        "{dataset_path}",
+        "--embodiment-tag",
+        "NEW_EMBODIMENT",
+        "--modality-config-path",
+        "{groot_modality}",
+        "--num-gpus",
+        "1",
+        "--output-dir",
+        "{out}",
+        "--max-steps",
+        "{steps}",
+        "--global-batch-size",
+        "{batch}",
+        "--save-steps",
+        "{save_steps}",
+        "--save-total-limit",
+        "1",
         "--save-only-model",
-        "--dataloader-num-workers", "1",
-        "--episode-sampling-rate", "1.0",
-        "--no-tune-llm", "--no-tune-visual", "--tune-projector", "--tune-diffusion-model",
+        "--dataloader-num-workers",
+        "1",
+        "--episode-sampling-rate",
+        "1.0",
+        "--no-tune-llm",
+        "--no-tune-visual",
+        "--tune-projector",
+        "--tune-diffusion-model",
         "--no-use-wandb"
       ]
     }

@@ -12,6 +12,74 @@
   const copy = $("robot-copy");
   let defaultProfile, activeProfile, revision, busy = false;
   let commandRequest = 0;
+  let executing = false;
+  let pendingAction;
+  let pollingExecution = false;
+  const actionNames = {
+    "start-controller": "启动控制器", stand: "站立", "start-vr": "进入 VR", "stop-vr": "关闭 VR",
+  };
+  const dialog = $("robot-confirm-dialog");
+
+  function executionButtons() {
+    $("robot-actions").querySelectorAll("button").forEach(button => {
+      button.disabled = executing || !activeProfile;
+    });
+    form.querySelectorAll("input, button").forEach(control => { control.disabled = executing; });
+  }
+
+  function showExecution(job) {
+    executing = job?.state === "running";
+    executionButtons();
+    if (!job) return;
+    const suffix = {
+      running: "执行中…", succeeded: "已完成", failed: "执行失败，请查看日志并检查现场状态",
+      unknown: "执行结果待确认，请检查现场状态和下位机日志",
+    }[job.state];
+    message("robot-execution-status", actionNames[job.action] + " · " + suffix
+      + (job.target ? " · " + job.target : ""), ["failed", "unknown"].includes(job.state));
+    const log = $("robot-execution-log");
+    log.hidden = !job.output;
+    if (log.textContent !== job.output) {
+      log.textContent = job.output;
+      log.scrollTop = log.scrollHeight;
+    }
+  }
+
+  async function followExecution() {
+    if (pollingExecution) return;
+    pollingExecution = true;
+    try {
+      const result = await api("/api/robot/execution");
+      showExecution(result.job);
+    } catch (error) {
+      message("robot-execution-status", "读取执行状态失败：" + error.message, true);
+    } finally {
+      pollingExecution = false;
+      if (executing) setTimeout(followExecution, 600);
+    }
+  }
+
+  $("robot-confirm-cancel").onclick = () => dialog.close();
+  $("robot-confirm-form").onsubmit = async event => {
+    event.preventDefault();
+    if (!pendingAction || executing) return;
+    const body = {...pendingAction, confirmed: true, request_id: crypto.randomUUID()};
+    dialog.close();
+    executing = true;
+    executionButtons();
+    message("robot-execution-status", "正在提交现场操作…");
+    $("robot-execution-log").hidden = true;
+    try {
+      const {job} = await api("/api/robot/execute", body);
+      showExecution(job);
+      followExecution();
+    } catch (error) {
+      executing = false;
+      executionButtons();
+      message("robot-execution-status", "提交结果待确认：" + error.message + "。请检查执行状态和现场反馈。", true);
+      followExecution();
+    }
+  };
 
   function resetCommand() {
     commandDetails.open = false;
@@ -45,7 +113,7 @@
       : "请填写下位机连接。使用本机 SSH 密钥及已登记的主机密钥。");
     list.replaceChildren();
     refreshBagButtons();
-    $("robot-actions").querySelectorAll("button").forEach(button => { button.disabled = !activeProfile; });
+    executionButtons();
     resetCommand();
     if (reset) {
       message("robot-bag-status", "");
@@ -96,6 +164,14 @@
       if (version !== revision || request !== commandRequest) return;
       command.textContent = result.command;
       commandDetails.hidden = copy.hidden = false;
+      pendingAction = {action, revision: version, quest_ip: $("robot-quest").value.trim()};
+      $("robot-confirm-title").textContent = "确认" + actionNames[action];
+      $("robot-confirm-target").textContent = "下位机 " + activeProfile.target + ":" + activeProfile.port;
+      $("robot-confirm-note").textContent = action === "stop-vr"
+        ? "请先锁定手臂并结束录制。" : action === "start-vr"
+          ? "确认机器人已站稳，周围有足够的手臂活动空间。" : "操作会让机器人进入运动控制状态。";
+      $("robot-onsite").checked = false;
+      dialog.showModal();
     } catch (error) {
       if (version === revision && request === commandRequest) message("robot-command-status", error.message, true);
     }
@@ -125,9 +201,14 @@
     try {
       const {bags} = await api("/api/robot/bags", {revision: version});
       if (version !== revision) return;
+      let local = new Set();
+      try { local = new Set((await api("/api/bags")).bags.map(item => item.file.split("/").pop())); } catch (e) {}
       list.replaceChildren(...bags.map(bag => new Option(
-        bag.file + " · " + (bag.bytes / 1024 ** 2).toFixed(1) + " MB", bag.file,
+        bag.file.split("/").pop() + " · " + (bag.bytes / 1024 ** 2).toFixed(1) + " MB"
+          + (local.has(bag.file.split("/").pop()) ? " · 已在本机" : ""), bag.file,
       )));
+      const fresh = [...list.options].find(option => !option.text.endsWith("已在本机"));
+      if (fresh) list.value = fresh.value;
       message("robot-bag-status", bags.length ? "已找到 " + bags.length + " 段已保存录制。" : "未找到已保存的 .bag。");
     } catch (error) {
       if (version === revision) message("robot-bag-status", error.message, true);
@@ -141,14 +222,22 @@
     const version = revision;
     busy = true;
     refreshBagButtons();
-    message("robot-bag-status", file ? "正在下载 " + file + "…" : "正在下载最新已保存的 Bag…");
+    const label = file ? file.split("/").pop() + "（" + (list.selectedOptions[0]?.text.split(" · ")[1] || "") + "）" : "最新已保存的 Bag";
+    const started = Date.now();
+    const tick = () => message("robot-bag-status", "正在从下位机下载 " + label + " · 已用时 "
+      + Math.round((Date.now() - started) / 1000) + " 秒。下载完成后自动核对大小和格式。");
+    tick();
+    const ticker = setInterval(tick, 1000);
     try {
       const result = await api("/api/robot/download", {file, revision: version});
-      message("robot-bag-status", "已保存到 " + result.path);
+      clearInterval(ticker);
+      message("robot-bag-status", "已保存到 " + result.path + "，用时 " + Math.round((Date.now() - started) / 1000)
+        + " 秒。已在右侧「导入录制」选中，填好任务描述后点「导入」。");
       document.dispatchEvent(new CustomEvent("kuavo-bag-downloaded", {detail: result.file}));
     } catch (error) {
-      message("robot-bag-status", error.message, true);
+      message("robot-bag-status", "下载失败：" + error.message, true);
     } finally {
+      clearInterval(ticker);
       busy = false;
       refreshBagButtons();
     }
@@ -156,8 +245,17 @@
   downloadButton.onclick = () => download(list.value);
   latestButton.onclick = () => download(null);
 
+  // 连接在其他页面切换过或训练台重启后恢复了上次的连接时，同步显示，避免操作时才提示刷新。
+  document.addEventListener("kuavo-connection-revision", event => {
+    if (revision === undefined || event.detail === revision || busy) return;
+    api("/api/robot/connection").then(result => {
+      if (result.revision !== revision) showConnection(result.selected, result.revision, true);
+    }).catch(() => {});
+  });
+
   api("/api/robot/connection").then(result => {
     defaultProfile = result.default;
     if (revision === undefined) showConnection(result.selected, result.revision);
   }).catch(error => message("robot-connection-status", error.message, true));
+  followExecution();
 })();

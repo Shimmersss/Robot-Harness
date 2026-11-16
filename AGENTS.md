@@ -14,3 +14,5 @@
 - 文档和工作记录用中文写。
 - 这个仓库是私有的，只分享给指定的人。密码任何时候都不提交：`.env` 不进 git，不要用 `git add -f` 加进去，也不要把密码写进别的文件。`datasets/` 和 `runs/` 也不进 git。登录命令集中放在 `machines.md`，不要散落到别的文档和代码里。
 - 项目总览和目录说明见 [README.md](README.md)，代码模块说明见 [pipeline/README.md](pipeline/README.md)。
+- Mac 本地训练台入口为根目录的 `启动训练台.command`，双击会复用或启动服务并打开网页，详见 [web/README.md](web/README.md)。
+- 根目录的 `关闭训练台.command` 用于结束当前项目的本地网页服务。

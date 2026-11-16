@@ -60,6 +60,11 @@ launch_in_tmux() {
 
 confirm() {
     local answer
+    if [[ ${KUAVO_SITE_CONFIRMED-} == "$command" &&
+          ( $command == start-controller || $command == stand ) ]]; then
+        echo '已收到网页现场确认。'
+        return
+    fi
     [[ -t 0 ]] || fail '请在现场可交互的下位机终端操作。'
     read -r -p "$1 输入 YES 继续：" answer && [[ $answer == YES ]] ||
         fail '已取消。'
