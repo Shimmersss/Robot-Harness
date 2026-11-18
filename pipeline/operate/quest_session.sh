@@ -258,7 +258,8 @@ case $command in
             quest)
                 shift
                 setup_drake
-                exec roslaunch noitom_hi5_hand_udp_python launch_quest3_ik.launch use_cpp_incremental_ik:=false "$@"
+                export ROS_PACKAGE_PATH="$script_dir:${ROS_PACKAGE_PATH:-}"
+                exec roslaunch "$script_dir/kuavo_quest_head/launch_quest3_ik.launch" "$@"
                 ;;
             *) fail '未知的启动类型。' ;;
         esac
