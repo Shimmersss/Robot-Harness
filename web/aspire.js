@@ -84,6 +84,7 @@
       samples.value = sample ? frame.value : "";
       $("aspire-review-position").textContent = "第 " + frame.value + " 帧" +
         (sample ? " · " + sample.time_s.toFixed(2) + " 秒" : "");
+      $("aspire-review-image").dataset.camera = camera.value;
       $("aspire-review-image").src = "/api/aspire/review-image?" +
         new URLSearchParams({frame: frame.value, camera: camera.value});
     }

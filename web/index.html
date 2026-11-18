@@ -225,6 +225,8 @@ svg text { fill: var(--muted); font-size: 11px; }
 .live-card { margin-top: 14px; }
 .live-camera { position: relative; display: grid; place-items: center; }
 .live-camera img { position: absolute; inset: 0; }
+figure[data-camera="head_cam_h"] .camera-image img,
+#aspire-review-image[data-camera="head_cam_h"] { transform: rotate(180deg); }
 .camera-timing { font-size: 11px; color: var(--muted); }
 .live-camera span { color: #c3cde0; font-size: 13px; }
 .live-camera-tools { justify-content: space-between; margin-bottom: 9px; }

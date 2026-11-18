@@ -203,6 +203,7 @@
         const figure = document.createElement("figure");
         const imageBox = document.createElement("div");
         const caption = document.createElement("figcaption");
+        figure.dataset.camera = camera;
         imageBox.className = "camera-image";
         caption.textContent = cameraNames[camera] || camera;
         figure.append(imageBox, caption);
