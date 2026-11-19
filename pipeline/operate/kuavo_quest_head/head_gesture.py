@@ -1,38 +1,48 @@
 #!/usr/bin/python3
-"""右 B 独立长触切换头部跟随；--observe 只读取按键。"""
+"""站立采集右 B 独立长按切换头部跟随；--observe 只读取按键。"""
 import json
 import math
 import sys
 import time
 
 
-class Touch:
+class Button:
     def __init__(self):
-        self.ready = False
-        self.start = None
         self.last = None
+        self.released = False
+        self.start = None
+        self.modifiers = ()
 
     def update(self, msg, now):
+        """返回 (发给现有节点的 B 按下状态, 切换头部)。一轮按压只选一次用途。"""
         if self.last is None or now - self.last > 0.25:
-            self.ready = False
+            self.released = False
             self.start = None
+            self.modifiers = ()
         self.last = now
-        neutral = all(abs(getattr(msg, side + "_" + key)) < 0.1
-                      for side in ("left", "right") for key in ("x", "y", "grip", "trigger"))
-        neutral &= not any(getattr(msg, side + "_" + button + "_button_" + state)
-                           for side in ("left", "right") for button in ("first", "second")
-                           for state in ("pressed", "touched")
-                           if (side, button, state) != ("right", "second", "touched"))
-        if not neutral or not msg.right_second_button_touched:
-            self.ready = neutral
+        if not msg.right_second_button_pressed:
+            self.released = True
             self.start = None
-        elif self.ready:
-            if self.start is None:
-                self.start = now
-            elif now - self.start >= 1.5:
-                self.ready = False
-                return True
-        return False
+            self.modifiers = ()
+            return False, False
+
+        modifiers = tuple(k for k in ("left_first_button_pressed", "left_second_button_pressed")
+                          if getattr(msg, k))
+        neutral = not modifiers and not msg.right_first_button_pressed and all(
+            abs(getattr(msg, side + "_" + key)) < 0.1
+            for side in ("left", "right") for key in ("x", "y", "grip", "trigger"))
+        if self.released:
+            self.released = False
+            self.modifiers = modifiers
+            self.start = now if neutral else None
+        if self.modifiers and self.modifiers != modifiers:
+            self.modifiers = ()
+        if not neutral:
+            self.start = None
+        if self.start is not None and now - self.start >= 1.5:
+            self.start = None
+            return False, True
+        return bool(self.modifiers), False
 
 
 def main():
@@ -43,12 +53,13 @@ def main():
 
     observe = "--observe" in sys.argv
     rospy.init_node("quest_head_probe" if observe else "quest_head_gesture")
-    touch = Touch()
+    button = Button()
     if observe:
         def probe(msg):
-            if touch.update(msg, time.monotonic()):
-                rospy.loginfo("识别到一次独立 B 长触")
-            rospy.loginfo_throttle(0.5, "B 触摸=%s 按下=%s", msg.right_second_button_touched,
+            forward, toggle = button.update(msg, time.monotonic())
+            if toggle:
+                rospy.loginfo("识别到一次独立 B 长按")
+            rospy.loginfo_throttle(0.5, "B 预计透传=%s 按下=%s", forward,
                                    msg.right_second_button_pressed)
         rospy.Subscriber("/quest_joystick_data", JoySticks, probe, queue_size=1)
         rospy.spin()
@@ -59,6 +70,7 @@ def main():
     limits = [ranges[key] for key in ("yaw", "pitch")]
     listener = tf.TransformListener()
     output = rospy.Publisher("/robot_head_motion_data", robotHeadMotionData, queue_size=1)
+    relay = rospy.Publisher("/quest_joystick_data", JoySticks, queue_size=10)
     feedback = None
     following = False
     target = None
@@ -74,8 +86,10 @@ def main():
     def joystick(msg):
         nonlocal following, target
         now = time.monotonic()
-        previous = touch.last
-        toggle = touch.update(msg, now)
+        previous = button.last
+        forward, toggle = button.update(msg, now)
+        msg.right_second_button_pressed = forward
+        relay.publish(msg)
         sample = feedback
         if (previous is None or now - previous > 0.25 or sample is None or now - sample[0] > 0.25
                 or not all(lo <= v <= hi for v, (lo, hi) in zip(sample[1], limits))):
@@ -97,7 +111,7 @@ def main():
                     raise ValueError("头显姿态无效")
             except (tf.Exception, ValueError):
                 following, target = False, sample[1]
-                rospy.logwarn("头显姿态不可用，已锁定；请重新长触开启")
+                rospy.logwarn("头显姿态不可用，已锁定；请重新长按开启")
             else:
                 step = 30 * max(0, min(now - previous, 0.05))
                 target = tuple(cur + max(-step, min(step, max(lo, min(hi, v)) - cur))
@@ -106,7 +120,7 @@ def main():
             output.publish(robotHeadMotionData(joint_data=list(target)))
 
     rospy.Subscriber("/sensors_data_raw", sensorsData, sensors, queue_size=1)
-    rospy.Subscriber("/quest_joystick_data", JoySticks, joystick, queue_size=1)
+    rospy.Subscriber("/kuavo_capture/raw_joystick", JoySticks, joystick, queue_size=1)
     rospy.spin()
 
 

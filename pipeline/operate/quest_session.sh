@@ -55,7 +55,7 @@ launch_in_tmux() {
         target=(new-session -d -s "$session")
     fi
     sudo -n tmux "${target[@]}" -n "$window-$(date +%H%M%S)" -c "$workspace" \
-        /bin/bash --noprofile --norc "$script_dir/quest_session.sh" _launch "$kind" "$@"
+        /bin/bash --noprofile --norc "$script_dir/quest_session.sh" _launch "$kind" "$@" 9>&-
 }
 
 confirm() {
@@ -201,6 +201,17 @@ start_vr() {
     echo '机器人已站稳。打开 KUAVO_HAND_TRACK_MR，等待骨骼数据。'
     wait_for 30 quest_ready ||
         fail '未确认 Quest 骨骼帧或 IK 节点，请查看 vr_remote_control 控制台。'
+    python3 - <<'PYROUTE' || fail '未确认站立采集手柄路由，请保持 B 松开并检查 VR 会话版本。'
+import rosgraph
+publishers, subscribers, _ = rosgraph.Master("/quest_route_check").getSystemState()
+raw = "/kuavo_capture/raw_joystick"
+control = "/quest_joystick_data"
+if not (set(dict(publishers).get(raw, [])) == {"/monitor_quest3"}
+        and set(dict(subscribers).get(raw, [])) == {"/quest_head_gesture"}
+        and set(dict(publishers).get(control, [])) == {"/quest_head_gesture"}
+        and {"/ik_ros_uni", "/humanoid_quest_control_with_arm"} <= set(dict(subscribers).get(control, []))):
+    raise SystemExit(1)
+PYROUTE
     echo 'Quest 已连通。准备好演示后运行 record。'
 }
 
@@ -222,14 +233,14 @@ stop_vr() {
     grep -Fxq "/dev/$process_tty" <<<"$pane_ttys" ||
         fail 'Quest 进程在其他终端，请在原 VR 窗口按 Ctrl+C。'
     sudo -n kill -INT "$pids"
-    for ((attempt=0; attempt<20; attempt++)); do
+    for ((attempt=0; attempt<45; attempt++)); do
         if ! kill_process_exists "$pids"; then
             echo 'Quest 遥操已停止。'
             return
         fi
         sleep 1
     done
-    fail 'Quest 退出超时，请查看 VR 控制台。'
+    fail '等待 Quest 退出已超过 45 秒，请检查 VR 进程与手柄话题后再判断状态。'
 }
 
 kill_process_exists() {
@@ -259,15 +270,28 @@ case $command in
                 shift
                 setup_drake
                 export ROS_PACKAGE_PATH="$script_dir:${ROS_PACKAGE_PATH:-}"
-                exec roslaunch "$script_dir/kuavo_quest_head/launch_quest3_ik.launch" "$@"
+                source_launch="$(rospack find noitom_hi5_hand_udp_python)/launch/launch_quest3_ik.launch"
+                routed_launch=$(mktemp --suffix=.launch)
+                trap 'rm -f -- "$routed_launch"' EXIT
+                python3 "$script_dir/kuavo_quest_head/route_monitor.py" "$source_launch" "$routed_launch"
+                roslaunch "$script_dir/kuavo_quest_head/launch_quest3_ik.launch" routed_launch:="$routed_launch" "$@"
                 ;;
             *) fail '未知的启动类型。' ;;
         esac
         ;;
     start|start-controller|stand|start-vr|stop-vr)
         [[ $EUID -ne 0 ]] || fail '请以 lab 用户运行此命令。'
-        exec 9>"$HOME/kuavo_vla/.quest_session.lock"
-        flock -n 9 || fail '另一条 Quest 启停命令正在运行。'
+        session_lock="$HOME/kuavo_vla/.quest_session.lock"
+        exec 9>>"$session_lock"
+        if ! flock -n 9; then
+            exec 9>&-
+            echo '现场操作锁被占用，本次操作未执行。打开锁文件的进程（PID、运行时间、名称）：' >&2
+            local_pids=$(fuser "$session_lock" 2>/dev/null | xargs || true)
+            if [[ -n $local_pids ]]; then
+                ps -o pid=,etime=,comm= -p "${local_pids// /,}" >&2 || true
+            fi
+            fail '请等待正在执行的启停或维护任务结束，再检查状态。'
+        fi
         if [[ $command == start || $command == start-vr ]] && [[ -n ${1-} ]]; then
             python3 -c 'import ipaddress, sys; ipaddress.IPv4Address(sys.argv[1])' "$1" 2>/dev/null ||
                 fail '请填写头显 Wi-Fi 设置中的 IPv4 地址。'

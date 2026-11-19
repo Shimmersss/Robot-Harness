@@ -1,0 +1,21 @@
+"""生成本次会话的 launch，接入手柄路由和项目 IK 适配器。"""
+from pathlib import Path
+import sys
+import xml.etree.ElementTree as ET
+
+
+def render(source, destination):
+    tree = ET.parse(source)
+    nodes = tree.findall("./node[@type='monitor_quest3.py']")
+    if len(nodes) != 1 or nodes[0].find("remap") is not None or "$(dirname)" in Path(source).read_text():
+        raise ValueError("下位机 launch 结构变化，需要重新核对手柄路由")
+    ET.SubElement(nodes[0], "remap", {"from": "/quest_joystick_data", "to": "/kuavo_capture/raw_joystick"})
+    ik = tree.findall("./node[@type='ik_ros_uni.py']")
+    if len(ik) != 1 or "launch-prefix" in ik[0].attrib:
+        raise ValueError("无法定位现场 Python IK 入口")
+    ik[0].set("launch-prefix", str(Path(__file__).resolve().with_name("capture_ik.py")))
+    tree.write(destination, encoding="utf-8", xml_declaration=True)
+
+
+if __name__ == "__main__":
+    render(*sys.argv[1:])
