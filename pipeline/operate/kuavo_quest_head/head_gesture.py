@@ -45,26 +45,13 @@ class Button:
         return bool(self.modifiers), False
 
 
-def main():
+def make_joystick_filter():
     import rospy
+    import tf
     from kuavo_msgs.msg import JoySticks, sensorsData
     from kuavo_ros_interfaces.msg import robotHeadMotionData
-    import tf
 
-    observe = "--observe" in sys.argv
-    rospy.init_node("quest_head_probe" if observe else "quest_head_gesture")
     button = Button()
-    if observe:
-        def probe(msg):
-            forward, toggle = button.update(msg, time.monotonic())
-            if toggle:
-                rospy.loginfo("识别到一次独立 B 长按")
-            rospy.loginfo_throttle(0.5, "B 预计透传=%s 按下=%s", forward,
-                                   msg.right_second_button_pressed)
-        rospy.Subscriber("/quest_joystick_data", JoySticks, probe, queue_size=1)
-        rospy.spin()
-        return
-
     with open(rospy.get_param("~limits")) as stream:
         ranges = json.load(stream)["head_motion_range"]
     limits = [ranges[key] for key in ("yaw", "pitch")]
@@ -120,8 +107,42 @@ def main():
             output.publish(robotHeadMotionData(joint_data=list(target)))
 
     rospy.Subscriber("/sensors_data_raw", sensorsData, sensors, queue_size=1)
-    rospy.Subscriber("/kuavo_capture/raw_joystick", JoySticks, joystick, queue_size=1)
-    rospy.spin()
+    return joystick
+
+
+def main():
+    import rospy
+    from kuavo_msgs.msg import JoySticks
+    if "--observe" in sys.argv:
+        rospy.init_node("quest_head_probe")
+        button = Button()
+        def probe(msg):
+            forward, toggle = button.update(msg, time.monotonic())
+            if toggle:
+                rospy.loginfo("识别到一次独立 B 长按")
+            rospy.loginfo_throttle(0.5, "B 预计透传=%s 按下=%s", forward,
+                                   msg.right_second_button_pressed)
+        rospy.Subscriber("/quest_joystick_data", JoySticks, probe, queue_size=1)
+        rospy.spin()
+        return
+
+    import rospkg
+    import hashlib
+    from pathlib import Path
+    src = Path(rospkg.RosPack().get_path("noitom_hi5_hand_udp_python")) / "scripts/monitor_quest3.py"
+    if len(sys.argv) < 2 or Path(sys.argv[1]).name != src.name:
+        raise RuntimeError("仅支持作为 Quest 接收器的启动前缀")
+    source = src.read_bytes()
+    if hashlib.sha256(source).hexdigest() != "1bb4955aa82bd928002eeb076723fc0ed38279e92e384146930c69a1ac11ad68":
+        raise RuntimeError("Quest 接收器版本变化，请重新核对手柄发布路径")
+    code = source.decode().replace(
+        "self.joysticks_pub = rospy.Publisher('quest_joystick_data', JoySticks, queue_size=2)",
+        "self.filter_joystick = make_joystick_filter()",
+    ).replace("self.joysticks_pub.publish(joysticks_msg)", "self.filter_joystick(joysticks_msg)")
+    sys.argv = [str(src), *sys.argv[2:]]
+    sys.path.insert(0, str(src.parent))
+    exec(compile(code, str(src), "exec"), {"__name__": "__main__", "__file__": str(src),
+                                          "make_joystick_filter": make_joystick_filter})
 
 
 if __name__ == "__main__":

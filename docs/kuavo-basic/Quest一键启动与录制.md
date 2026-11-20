@@ -1,9 +1,11 @@
 # Quest 3 一键启动与录制
 
-网页进入 VR 时，填写的 Quest Wi-Fi IPv4 优先。留空时启动器读取下位机 `~/kuavo_vla/operate/quest_ipv4` 中的一行地址；没有设置地址时使用广播发现。切换地址前先结束录制、锁住双臂并关闭旧 VR 会话，再进入 VR。显示“接收器和 IK 在线，但未收到骨骼帧”时，核对头显当前 IPv4、MR 应用及 Wi-Fi 设备间连通性。
+控制台「进入 VR」默认使用 USB。将 Quest 3 插到下位机、保持佩戴，首次使用时在头显确认 USB 调试与 Gnirehtet 连接。Quest 地址留空时，控制台先验证乐聚 MR App 收到整体靠下的头部主画面和左右腕画中画的三路视频，然后用 USB 骨骼帧接入原厂接收器，检查 IK 和手柄路由。现场操作顺序仍为启动控制器、站立、进入 VR。关闭 VR 会先退出遥操，再释放项目的 USB 视频与骨骼中继。终端可用 `quest_session.sh start-vr --usb`。显式填写头显 IPv4 则走原 Wi-Fi 流程；终端省略参数仍使用 `quest_ipv4` 或广播发现。
 
 
-适用于本项目的 Kuavo 4 Pro 和 Quest 3。启动、站立和 VR 启停可在网页现场确认后执行，也可在下位机终端操作。录制使用下位机终端，手臂跟随和抓取使用 Quest 手柄。
+USB 部署文件位于下位机的 `~/kuavo_vla/operate/quest_usb_video/`；同机 `~/kuavo_vla/quest_video/` 保存 ADB 工具、带 aiortc 的 Python 环境、Gnirehtet 和头显端骨骼读取程序。该程序可用 `GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o pose_stream pipeline/operate/quest_usb_video/pose_stream.go` 从项目根目录重新生成。
+
+适用于本项目的 Kuavo 4 Pro 和 Quest 3。启动、站立和 VR 启停可在网页现场确认后执行，也可在下位机终端操作。录制可在控制台或下位机终端启停，手臂跟随和抓取使用 Quest 手柄。
 
 ## 1. 上电和启动
 
@@ -54,13 +56,17 @@ quest=~/kuavo_vla/operate/quest_session.sh
 - 完全松开 B，再单独长按 1.5 秒，锁住此刻反馈的头部角度。保持按住只切换一次。单独短按 B 不切换头部，也不会向原控制节点发送 B 按下信号。
 - 组合键按原用法先按住 X 或 Y，再按 B；系统只在该修饰键持续按住时透传 B。先按 B 再补 X 或 Y 不会补发 B。X+A 及其它非 B 按键继续传递。项目的一键 VR 入口采用此站立采集映射；单独 B 切换行走的旧用法在这个入口停用。
 
-**复测方法。** 先在与实机运动控制订阅者隔离的 ROS 环境接收真实手柄帧，用 `head_gesture.py --observe` 只读观察短按、两次长按和先 X/Y 后 B 的序列。不得在旧版控制器仍接收按键时按 B 做测试。通过后同时部署项目脚本和同级 `kuavo_quest_head/` 完整目录。启动新会话后，核对原始话题 `/kuavo_capture/raw_joystick` 的唯一发布者为 Quest 接收端、唯一订阅者为项目过滤节点；控制器与 IK 应订阅 `/quest_joystick_data`，该话题的唯一发布者应为 `/quest_head_gesture`。在现场确认条件下核验实际头部切换及步态保持。
+**复测方法。** 先在与实机运动控制订阅者隔离的 ROS 环境接收真实手柄帧，用 `head_gesture.py --observe` 只读观察短按、两次长按和先 X/Y 后 B 的序列。不得在旧版控制器仍接收按键时按 B 做测试。通过后同时部署项目脚本和同级 `kuavo_quest_head/` 完整目录。启动新会话后，原始手柄话题应没有发布者。接收节点 /quest_filtered_monitor 在进程内处理 B 键，再向 /quest_joystick_data 发布；控制器与 IK 都应订阅该话题。在现场确认条件下核验实际头部切换及步态保持。
 
 ## 2. 连接 Quest 和录制
 
 在 Quest 3 上打开 `KUAVO_HAND_TRACK_MR`，若出现「继续」就点击。MR 使用透视画面。终端显示「Quest 已连通」表示下位机已收到骨骼帧且 IK 在线。 [乐聚 MR 遥操教程](https://www.lejugym.com/manual/docs/训练场管理/机器人遥操教程/)
 
-### 手动开始录制
+### 在控制台录制
+
+在「实时机器人」进入 VR 后，填写任务名，点击「开始录制动作」。看到“录制中”和文件路径后开始演示。点击「结束录制并保存」，等待“已保存”，即可到「录制与回放」读取或下载这份 bag。网页录制持续到手动结束，关闭浏览器不会中止；重新打开页面后可用「检查状态」查询。「结束录制」只操作控制台自己启动的录制。
+
+### 在终端手动开始录制
 
 VR 启动后会等待你手动开录。另开一个下位机终端，以 `lab` 用户运行以下命令，确认输出「站立反馈正常」和「Quest 骨骼帧和 IK 正常」。
 
@@ -75,7 +81,7 @@ quest=~/kuavo_vla/operate/quest_session.sh
 "$quest" record pick_up_the_water_bottle_trial 45
 ```
 
-看到 `Recording to` 后，双臂自然下垂，按 Quest **左 `X` + 右 `A`**启用手臂跟随。缓慢移动手柄，左右前扳机分别控制对应灵巧手开合。抓取时保持摇杆居中，双脚原地站立。
+看到 `Recording to` 后，双臂自然下垂，按 Quest **左 `X` + 右 `A`**启用手臂跟随。缓慢移动手柄，左右前扳机分别控制对应灵巧手的弯曲目标，扳机行程 0%、25%、50%、75%、100% 分别对应约 0、34、63、84、100 的弯曲指令。控制台「Quest 前扳机行程」显示左右输入百分比；「灵巧手指令」与「灵巧手反馈」可用来核对输出与实物反馈。左 Y 切换手指冻结；冻结或组合手势生效时，指令可不同于扳机行程。抓取时保持摇杆居中，双脚原地站立。
 
 ### 设置录制时长
 

@@ -433,7 +433,12 @@ figure[data-camera="head_cam_h"] .camera-image img,
             <button class="ghost" type="button" data-robot-action="stand">2. 站立</button>
             <button class="ghost" type="button" data-robot-action="start-vr">3. 进入 VR</button>
           </div>
-          <label>Quest Wi-Fi IPv4（可选）<input id="robot-quest" type="text" maxlength="15" placeholder="留空使用脚本默认设置"></label>
+          <label>Quest 连接（默认 USB）<input id="robot-quest" type="text" maxlength="15" placeholder="留空启用 USB 三路相机；Wi-Fi 填 IPv4"></label>
+          <label>录制任务名<input id="robot-record-task" value="demo" maxlength="64" autocomplete="off"></label>
+          <div class="row">
+            <button class="ghost" type="button" data-robot-action="record-start">开始录制动作</button>
+            <button class="ghost" type="button" data-robot-action="record-stop">结束录制并保存</button>
+          </div>
           <div class="row">
             <button class="ghost" type="button" data-robot-action="status">检查状态</button>
             <button class="ghost" type="button" data-robot-action="stop-vr">关闭 VR</button>
@@ -466,6 +471,7 @@ figure[data-camera="head_cam_h"] .camera-image img,
       <h3>机器人状态</h3>
       <dl class="kv">
         <dt>控制器就绪</dt><dd id="live-ready">—</dd>
+        <dt>Quest 前扳机行程</dt><dd id="live-triggers">等待手柄数据</dd>
         <dt>手臂模式</dt><dd id="live-mode">—</dd>
         <dt>电机故障</dt><dd id="live-faults">—</dd>
         <dt>Quest 骨骼数据</dt><dd id="live-quest">—</dd>

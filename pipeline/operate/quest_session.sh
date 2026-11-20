@@ -16,8 +16,10 @@ usage() {
   quest_session.sh start [Quest IPv4]
   quest_session.sh start-controller
   quest_session.sh stand
-  quest_session.sh start-vr [Quest IPv4]
+  quest_session.sh start-vr [--usb | Quest IPv4]
   quest_session.sh status
+  quest_session.sh record-start <任务名>
+  quest_session.sh record-stop
   quest_session.sh record <任务名> [最长秒数 | --unlimited]
   quest_session.sh check <bag 路径>
   quest_session.sh stop-vr
@@ -189,8 +191,14 @@ start_vr() {
         quest_args=("ip_address:=$1")
     fi
     quest_pids=$(find_quest "$@") || return 1
+    if [[ -n $quest_pids ]] && timeout 3 rosnode ping -c 1 /monitor_quest3 >/dev/null 2>&1; then
+        fail '当前仍是旧版 VR 会话。请先锁定手臂并结束录制，然后关闭 VR，再进入 VR。'
+    fi
     if ! standing || ! motors_clear; then
         fail '未确认站立或电机反馈。'
+    fi
+    if [[ ${usb_vr:-0} == 1 ]]; then
+        "$script_dir/quest_usb_video/session.sh" start || return 1
     fi
     if [[ -z $quest_pids ]]; then
         setup_drake
@@ -200,23 +208,71 @@ start_vr() {
     fi
     echo '机器人已站稳。打开 KUAVO_HAND_TRACK_MR，等待骨骼数据。'
     if ! wait_for 30 quest_ready; then
-        timeout 3 rosnode ping -c 1 /monitor_quest3 >/dev/null 2>&1 ||
+        timeout 3 rosnode ping -c 1 /quest_filtered_monitor >/dev/null 2>&1 ||
             fail 'Quest 接收节点已退出或无法响应。请检查 vr_remote_control 日志。'
         timeout 3 rosnode ping -c 1 /ik_ros_uni >/dev/null 2>&1 ||
             fail 'IK 节点已退出或无法响应。请检查 vr_remote_control 日志。'
+        if [[ ${usb_vr:-0} == 1 ]]; then
+            fail "接收器和 IK 在线，但未收到 USB 骨骼帧。请检查线缆、USB 调试授权，并保持佩戴乐聚 MR App。"
+        fi
         fail "接收器和 IK 在线，但未收到骨骼帧。连接方式：${1:-广播发现}。请核对头显 Wi-Fi 地址、MR 应用和两台设备间的网络。"
     fi
-    python3 - <<'PYROUTE' || fail '未确认站立采集手柄路由，请保持 B 松开并检查 VR 会话版本。'
+    if ! python3 - <<'PYROUTE'
+import time
 import rosgraph
-publishers, subscribers, _ = rosgraph.Master("/quest_route_check").getSystemState()
-raw = "/kuavo_capture/raw_joystick"
-control = "/quest_joystick_data"
-if not (set(dict(publishers).get(raw, [])) == {"/monitor_quest3"}
-        and set(dict(subscribers).get(raw, [])) == {"/quest_head_gesture"}
-        and set(dict(publishers).get(control, [])) == {"/quest_head_gesture"}
-        and {"/ik_ros_uni", "/humanoid_quest_control_with_arm"} <= set(dict(subscribers).get(control, []))):
-    raise SystemExit(1)
+
+master = rosgraph.Master("/quest_route_check")
+deadline = time.monotonic() + 20
+while True:
+    publishers, subscribers, _ = master.getSystemState()
+    pubs, subs = dict(publishers), dict(subscribers)
+    raw = pubs.get("/kuavo_capture/raw_joystick", [])
+    control = "/quest_joystick_data"
+    if not raw and set(pubs.get(control, [])) == {"/quest_filtered_monitor"} and {
+            "/ik_ros_uni", "/humanoid_quest_control_with_arm"} <= set(subs.get(control, [])):
+        break
+    if time.monotonic() >= deadline:
+        print("原始手柄发布节点：", raw, "过滤后发布节点：", pubs.get(control, []),
+              "过滤后订阅节点：", subs.get(control, []), flush=True)
+        raise SystemExit(1)
+    time.sleep(0.25)
 PYROUTE
+    then
+        if [[ -z $quest_pids ]]; then stop_vr; fi
+        fail '手柄路由未就绪。请保持 B 松开并查看节点信息。'
+    fi
+    echo '手柄路由已建立，正在等待头显持续发送新输入（最多 20 秒）。'
+    if ! timeout 25 python3 - <<'PYINPUT'
+import threading
+import time
+import rospy
+from kuavo_msgs.msg import JoySticks
+
+rospy.init_node("quest_input_check", anonymous=True, disable_signals=True)
+ready = threading.Event()
+start = last = None
+def receive(msg):
+    global start, last
+    if msg._connection_header.get("callerid") != "/quest_filtered_monitor":
+        return
+    now = time.monotonic()
+    if last is None or now - last > 0.5:
+        start = now
+    last = now
+    if now - start >= 1:
+        ready.set()
+
+sub = rospy.Subscriber("/quest_joystick_data", JoySticks, receive, queue_size=1)
+ok = ready.wait(20)
+sub.unregister()
+if not ok:
+    print("20 秒内未收到手柄帧。" if last is None else "收到过手柄帧，但追踪数据断续。", flush=True)
+raise SystemExit(0 if ok else 1)
+PYINPUT
+    then
+        if [[ -z $quest_pids ]]; then stop_vr; fi
+        fail '请保持佩戴，使乐聚 MR App 位于前台、手柄可见，再进入 VR。'
+    fi
     echo 'Quest 已连通。准备好演示后运行 record。'
 }
 
@@ -257,6 +313,8 @@ case $command in
     -h|--help|'') usage; exit 0 ;;
     start|start-vr) [[ $# -le 2 ]] || fail "$command 最多接受一个 Quest IPv4 参数。" ;;
     status|start-controller|stand|stop-vr) [[ $# -eq 1 ]] || fail "$command 不接受参数。" ;;
+    record-start) [[ $# -eq 2 ]] || fail "请填写录制任务名。" ;;
+    record-stop) [[ $# -eq 1 ]] || fail "结束录制不接受参数。" ;;
     record) [[ $# -ge 2 && $# -le 3 ]] || fail '用法：record <任务名> [最长秒数 | --unlimited]' ;;
     check) [[ $# -eq 2 ]] || fail 'check 需要一个 bag 路径。' ;;
     _launch) [[ $# -ge 2 && $EUID -eq 0 ]] || fail '这是 root 控制台的启动入口。' ;;
@@ -297,6 +355,10 @@ case $command in
             fi
             fail '请等待正在执行的启停或维护任务结束，再检查状态。'
         fi
+        if [[ ( $command == start || $command == start-vr ) && ${1-} == --usb ]]; then
+            usb_vr=1
+            set -- 127.0.0.1
+        fi
         if [[ $command == start || $command == start-vr ]] && [[ -z ${1-} && -f $script_dir/quest_ipv4 ]]; then
             set -- "$(cat -- "$script_dir/quest_ipv4")"
         fi
@@ -309,10 +371,20 @@ case $command in
             start-controller) start_controller ;;
             stand) stand_robot ;;
             start-vr) start_vr "$@" ;;
-            stop-vr) stop_vr ;;
+            stop-vr)
+                stop_vr
+                if [[ -d $HOME/kuavo_vla/quest_video && -x $script_dir/quest_usb_video/session.sh ]]; then
+                    "$script_dir/quest_usb_video/session.sh" stop
+                fi ;;
         esac
         ;;
+    record-start) exec "$record_dir/console_record.sh" start "$1" ;;
+    record-stop) exec "$record_dir/console_record.sh" stop ;;
     status)
+        "$record_dir/console_record.sh" status
+        if [[ -d $HOME/kuavo_vla/quest_video && -x $script_dir/quest_usb_video/session.sh ]]; then
+            "$script_dir/quest_usb_video/session.sh" status
+        fi
         if controller_running; then echo '实机控制器运行中。'; else echo '未发现唯一的实机控制器进程。'; fi
         if standing; then echo '站立反馈正常。'; else echo '未确认站立反馈。'; fi
         if quest_ready; then echo 'Quest 骨骼帧和 IK 正常。'; else echo '未确认 Quest 骨骼帧和 IK。'; fi

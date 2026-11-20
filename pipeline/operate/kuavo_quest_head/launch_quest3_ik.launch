@@ -3,11 +3,9 @@
   <arg name="routed_launch"/>
   <include file="$(arg routed_launch)">
     <arg name="ip_address" value="$(arg ip_address)"/>
+    <arg name="control_finger_type" value="0"/>
     <arg name="hand_reference_mode" value="palm"/>
     <arg name="enable_head_control" value="false"/>
     <arg name="use_cpp_incremental_ik" value="false"/>
   </include>
-  <node pkg="kuavo_quest_head" required="true" type="head_gesture.py" name="quest_head_gesture" output="screen">
-    <param name="limits" value="$(find noitom_hi5_hand_udp_python)/scripts/config.json"/>
-  </node>
 </launch>
