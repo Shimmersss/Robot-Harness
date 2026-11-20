@@ -10,15 +10,23 @@ def adapt(source):
         raise RuntimeError("IK 版本变化，请重新核对手势与左右手适配")
     code = source.decode()
     for original, replacement in (
-        ("class IkRos", "from arm_capture import ArmCapture\n\nclass IkRos"),
-        ("        self.quest3_arm_info_transformer = ", "        self.capture = ArmCapture()\n        self.quest3_arm_info_transformer = "),
+        ("        if self.__send_srv:", "        if self.__send_srv and self.capture.mode == 'controller':"),
+        ("        self.arm_control_mode_sub = rospy.Subscriber(",
+         "        from ocs2_msgs.msg import mpc_target_trajectories\n"
+         "        self.capture_echo_sub = rospy.Subscriber('/humanoid_mpc_target_arm', mpc_target_trajectories, self.capture.observe_echo, queue_size=1)\n"
+         "        self.arm_control_mode_sub = rospy.Subscriber("),
+        ("        if len(msg.data) >= 2:", "        self.capture.observe_mode(msg.data)\n        if len(msg.data) >= 2:"),
+        ("class IkRos", "from arm_capture import ArmCapture, arm_limits\n\nclass IkRos"),
+        ("        self.quest3_arm_info_transformer = ", "        self.capture = ArmCapture(arm_limits(model_file))\n        self.quest3_arm_info_transformer = "),
         ("        self.sensor_data_raw = msg", "        self.capture.joints(msg.joint_data.joint_q)\n        self.sensor_data_raw = msg"),
         ("        self.hand_finger_data = [left_finger_joints, right_finger_joints]",
          "        self.hand_finger_data = [left_finger_joints, right_finger_joints]\n"
          "        self.capture.pose(quest_bone_poses_msg.is_hand_tracking, quest_bone_poses_msg.is_high_confidence, left_finger_joints, right_finger_joints)"),
+        ("    def arm_mode_callback(self, msg):",
+         "    def arm_mode_callback(self, msg):\n        self.capture.controller_request(msg.data)"),
         ("            is_runing_last = is_runing", "            if self.capture.tick(self):\n                rate.sleep()\n                continue\n            is_runing_last = is_runing"),
         ("        if self.hold_arm_timer is None:\n            self.pub.publish(msg)",
-         "        if self.hold_arm_timer is None:\n            self.capture.publish(self, msg)"),
+         "        if self.hold_arm_timer is None:\n            self.capture.publish(self, msg, arm_agl_limited)"),
         ("robot_hand_position.left_hand_position = left_hand_position\n            robot_hand_position.right_hand_position = right_hand_position",
          "robot_hand_position.left_hand_position = right_hand_position\n            robot_hand_position.right_hand_position = left_hand_position"),
     ):

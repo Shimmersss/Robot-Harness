@@ -176,7 +176,7 @@ find_quest() {
     quest_pids=$(pgrep -f "$quest_pattern" || true)
     [[ -z $quest_pids || $quest_pids =~ ^[0-9]+$ ]] || fail '发现多套 Quest 进程。'
     if [[ -n $quest_pids && -n ${1-} ]]; then
-        ps -p "$quest_pids" -o args= | grep -Fq "ip_address:=$1" ||
+        tr '\0' '\n' <"/proc/$quest_pids/cmdline" | grep -Fx "ip_address:=$1" >/dev/null ||
             fail '现有 Quest 进程使用其他连接配置。需要切换时请先执行 stop-vr。'
     fi
     printf '%s' "$quest_pids"
@@ -199,8 +199,13 @@ start_vr() {
         launch_in_tmux "$quest_session" quest quest "${quest_args[@]}"
     fi
     echo '机器人已站稳。打开 KUAVO_HAND_TRACK_MR，等待骨骼数据。'
-    wait_for 30 quest_ready ||
-        fail '未确认 Quest 骨骼帧或 IK 节点，请查看 vr_remote_control 控制台。'
+    if ! wait_for 30 quest_ready; then
+        timeout 3 rosnode ping -c 1 /monitor_quest3 >/dev/null 2>&1 ||
+            fail 'Quest 接收节点已退出或无法响应。请检查 vr_remote_control 日志。'
+        timeout 3 rosnode ping -c 1 /ik_ros_uni >/dev/null 2>&1 ||
+            fail 'IK 节点已退出或无法响应。请检查 vr_remote_control 日志。'
+        fail "接收器和 IK 在线，但未收到骨骼帧。连接方式：${1:-广播发现}。请核对头显 Wi-Fi 地址、MR 应用和两台设备间的网络。"
+    fi
     python3 - <<'PYROUTE' || fail '未确认站立采集手柄路由，请保持 B 松开并检查 VR 会话版本。'
 import rosgraph
 publishers, subscribers, _ = rosgraph.Master("/quest_route_check").getSystemState()
@@ -291,6 +296,9 @@ case $command in
                 ps -o pid=,etime=,comm= -p "${local_pids// /,}" >&2 || true
             fi
             fail '请等待正在执行的启停或维护任务结束，再检查状态。'
+        fi
+        if [[ $command == start || $command == start-vr ]] && [[ -z ${1-} && -f $script_dir/quest_ipv4 ]]; then
+            set -- "$(cat -- "$script_dir/quest_ipv4")"
         fi
         if [[ $command == start || $command == start-vr ]] && [[ -n ${1-} ]]; then
             python3 -c 'import ipaddress, sys; ipaddress.IPv4Address(sys.argv[1])' "$1" 2>/dev/null ||
