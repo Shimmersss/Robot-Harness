@@ -7,6 +7,10 @@ import xml.etree.ElementTree as ET
 from sensor_msgs.msg import JointState
 import rospy
 
+# 与 head_gesture.py 的手柄过滤共用：发布项目层状态，接收 X+A 接管请求。
+STATE_TOPIC = "/kuavo_vla/arm_capture_mode"
+TAKEOVER_TOPIC = "/kuavo_vla/controller_takeover"
+
 
 def arm_limits(model_file):
     joints = {joint.get("name"): joint for joint in ET.parse(model_file).findall("joint")}
@@ -41,6 +45,33 @@ class ArmCapture:
         self.feedback = self.held = self.blend = None
         self.gesture = None
         self.since = self.sent_at = 0.0
+        self.state_pub = None
+        self.state_sent_at = float("-inf")
+
+    def link_ros(self):
+        from std_msgs.msg import Empty, String
+        self.state_pub = rospy.Publisher(STATE_TOPIC, String, queue_size=1)
+        rospy.Subscriber(TAKEOVER_TOPIC, Empty, lambda _msg: self.controller_takeover(), queue_size=1)
+
+    def share_state(self):
+        """约 10 Hz 告诉手柄过滤当前模式；IK 主循环未运行时消息过期，过滤保持原厂行为。"""
+        from std_msgs.msg import String
+        if self.state_pub is None:
+            self.link_ros()
+        wall = time.monotonic()
+        if wall - self.state_sent_at >= .1:
+            self.state_sent_at = wall
+            with self.lock:
+                mode = self.mode
+            self.state_pub.publish(String(mode))
+
+    def controller_takeover(self):
+        """底层已在模式 2 时，X+A 不经原厂翻转，直接按原接管条件交给手柄。"""
+        self.controller_request(2)
+        with self.lock:
+            taken = self.mode == "controller"
+        if not taken:
+            rospy.logwarn("X+A 接管未执行：需要手柄姿态和双臂反馈都在更新，请拿稳手柄后重按")
 
     def joints(self, q):
         with self.lock:
@@ -170,6 +201,12 @@ class ArmCapture:
 
     def tick(self, node):
         """每个 IK 周期检查锁定，即使没有可解的新腕部目标也保持。"""
+        try:
+            return self._tick(node)
+        finally:
+            self.share_state()
+
+    def _tick(self, node):
         with self.lock:
             now = self.clock()
             if ((self.mode in ("align", "switch", "follow") or self.mode == "controller" and self.controller_pose)
