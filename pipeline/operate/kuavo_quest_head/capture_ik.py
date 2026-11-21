@@ -29,6 +29,12 @@ def adapt(source):
          "left_hand_position[i] = trigger_bend(joyStick_data.left_trigger)"),
         ("right_hand_position[i] = int(100.0 * joyStick_data.right_trigger)",
          "right_hand_position[i] = trigger_bend(joyStick_data.right_trigger)"),
+        # 原厂启动确认为双扳机过半或双手 OK；X+A 请求模式 2 时同样放行，等待期间即共享项目层状态。
+        ("            while not self.quest3_arm_info_transformer.is_runing:\n",
+         "            while not (self.quest3_arm_info_transformer.is_runing or self.capture.start_requested):\n"),
+        ("                self.hand_finger_data_process(0)\n                if self.stop_event.is_set():\n",
+         "                self.hand_finger_data_process(0)\n                self.capture.share_state(starting=True)\n"
+         "                if self.stop_event.is_set():\n"),
         ("shoulder_vel_limit = 20.0  # deg/s",
          f"shoulder_vel_limit = {RAISED_SHOULDER_VEL_LIMIT!r}  # deg/s，项目适配"),
         ("class IkRos", "from capture_ik import trigger_bend\nfrom arm_capture import ArmCapture, arm_limits\n\nclass IkRos"),

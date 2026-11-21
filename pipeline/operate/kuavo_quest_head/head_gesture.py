@@ -28,9 +28,10 @@ class Button:
 
         modifiers = tuple(k for k in ("left_first_button_pressed", "left_second_button_pressed")
                           if getattr(msg, k))
+        # 手柄跟随时扳机控制手指、握把握持手柄，二者不参与判断；原厂 B 组合只涉及 X、Y。
         neutral = not modifiers and not msg.right_first_button_pressed and all(
             abs(getattr(msg, side + "_" + key)) < 0.1
-            for side in ("left", "right") for key in ("x", "y", "grip", "trigger"))
+            for side in ("left", "right") for key in ("x", "y"))
         if self.released:
             self.released = False
             self.modifiers = modifiers
@@ -46,7 +47,7 @@ class Button:
 
 
 class TakeoverGate:
-    """X+A：底层已在模式 2 且项目层等待或锁定时，原厂会翻到模式 1 使手臂复位。
+    """X+A：底层已在模式 2 且项目层在启动等待、等待或锁定时，原厂会翻到模式 1 使手臂复位。
     此时这次 A 不转给原厂，改为请求手柄直接接管；整次按压只决定一次。"""
 
     def __init__(self):
@@ -85,7 +86,7 @@ def make_joystick_filter():
 
     def takeover_ready(now):
         # 与原厂状态机相同，按反馈第二项判断当前手臂模式。
-        return (capture_state[0] in ("waiting", "hold") and now - capture_state[1] <= .5
+        return (capture_state[0] in ("starting", "waiting", "hold") and now - capture_state[1] <= .5
                 and arm_mode[0] is not None and int(arm_mode[0][1]) == 2 and now - arm_mode[1] <= .5)
 
     rospy.Subscriber("/kuavo_vla/arm_capture_mode", String, on_capture, queue_size=1)

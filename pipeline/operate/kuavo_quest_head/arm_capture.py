@@ -47,14 +47,16 @@ class ArmCapture:
         self.since = self.sent_at = 0.0
         self.state_pub = None
         self.state_sent_at = float("-inf")
+        self.start_requested = False
 
     def link_ros(self):
         from std_msgs.msg import Empty, String
         self.state_pub = rospy.Publisher(STATE_TOPIC, String, queue_size=1)
         rospy.Subscriber(TAKEOVER_TOPIC, Empty, lambda _msg: self.controller_takeover(), queue_size=1)
 
-    def share_state(self):
-        """约 10 Hz 告诉手柄过滤当前模式；IK 主循环未运行时消息过期，过滤保持原厂行为。"""
+    def share_state(self, starting=False):
+        """约 10 Hz 告诉手柄过滤当前模式；IK 停止调用时消息过期，过滤保持原厂行为。
+        starting 表示原厂 IK 仍在等待启动确认。"""
         from std_msgs.msg import String
         if self.state_pub is None:
             self.link_ros()
@@ -62,7 +64,7 @@ class ArmCapture:
         if wall - self.state_sent_at >= .1:
             self.state_sent_at = wall
             with self.lock:
-                mode = self.mode
+                mode = "starting" if starting else self.mode
             self.state_pub.publish(String(mode))
 
     def controller_takeover(self):
@@ -192,6 +194,10 @@ class ArmCapture:
         """只在原控制链明确进入外部控制且已收到手柄姿态时交还 IK。"""
         with self.lock:
             now = self.clock()
+            if mode == 2 and not self.start_requested:
+                # X+A 请求手臂控制，等同原厂的启动确认。
+                self.start_requested = True
+                rospy.loginfo("X+A 已作为启动确认，原厂 IK 开始运行")
             if (mode == 2 and self.mode in ("waiting", "hold") and self.controller_pose
                     and now - self.pose_at <= .25 and self.snapshot(now) is not None):
                 self.mode = "controller"
