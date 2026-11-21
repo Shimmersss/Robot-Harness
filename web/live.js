@@ -75,6 +75,10 @@
     const format = data => Array.isArray(data) ? data.map(v => v == null ? "—" : Number(v.toFixed(3))).join(" · ") : "等待数据";
     const ready = value("hardware_ready");
     $("live-ready").textContent = ready == null ? "等待数据" : Number(ready) === 1 ? "就绪" : "未就绪";
+    const triggers = value("triggers");
+    const percent = v => Number.isFinite(v) ? Math.round(v * 100) + "%" : "—";
+    $("live-triggers").textContent = triggers?.length === 2
+      ? "左 " + percent(triggers[0]) + " · 右 " + percent(triggers[1]) : "等待手柄数据";
     $("live-mode").textContent = format(value("arm_mode"));
     const motor = value("motor_errors");
     const faults = Array.isArray(motor) ? motor.flatMap((code, index) => code ? [(index + 1) + "号 " + code] : []) : null;

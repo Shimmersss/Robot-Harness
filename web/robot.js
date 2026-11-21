@@ -16,6 +16,7 @@
   let pendingAction;
   let pollingExecution = false;
   const actionNames = {
+    "record-start": "开始录制动作", "record-stop": "结束录制并保存",
     "start-controller": "启动控制器", stand: "站立", "start-vr": "进入 VR", "stop-vr": "关闭 VR",
   };
   const dialog = $("robot-confirm-dialog");
@@ -62,9 +63,13 @@
   $("robot-confirm-cancel").onclick = () => dialog.close();
   $("robot-confirm-form").onsubmit = async event => {
     event.preventDefault();
+    await submitAction();
+  };
+
+  async function submitAction() {
     if (!pendingAction || executing) return;
     const body = {...pendingAction, confirmed: true, request_id: crypto.randomUUID()};
-    dialog.close();
+    if (dialog.open) dialog.close();
     executing = true;
     executionButtons();
     message("robot-execution-status", "正在提交现场操作…");
@@ -79,7 +84,7 @@
       message("robot-execution-status", "提交结果待确认：" + error.message + "。请检查执行状态和现场反馈。", true);
       followExecution();
     }
-  };
+  }
 
   function resetCommand() {
     commandDetails.open = false;
@@ -160,16 +165,21 @@
         statusOutput.hidden = false;
         return;
       }
-      const result = await api("/api/robot/command", {action, revision: version, quest_ip: $("robot-quest").value.trim()});
+      const payload = {action, revision: version, quest_ip: $("robot-quest").value.trim(), task: $("robot-record-task").value.trim()};
+      const result = await api("/api/robot/command", payload);
       if (version !== revision || request !== commandRequest) return;
       command.textContent = result.command;
       commandDetails.hidden = copy.hidden = false;
-      pendingAction = {action, revision: version, quest_ip: $("robot-quest").value.trim()};
+      pendingAction = payload;
+      if (action === "record-start" || action === "record-stop") {
+        await submitAction();
+        return;
+      }
       $("robot-confirm-title").textContent = "确认" + actionNames[action];
       $("robot-confirm-target").textContent = "下位机 " + activeProfile.target + ":" + activeProfile.port;
       $("robot-confirm-note").textContent = action === "stop-vr"
         ? "请先锁定手臂并结束录制。" : action === "start-vr"
-          ? "确认机器人已站稳，周围有足够的手臂活动空间。" : "操作会让机器人进入运动控制状态。";
+          ? ($("robot-quest").value.trim() ? "确认机器人已站稳，周围有足够的手臂活动空间。" : "确认机器人已站稳、手臂周围净空。请将 Quest 通过 USB 接到下位机，戴好头显并确认授权。") : "操作会让机器人进入运动控制状态。";
       $("robot-onsite").checked = false;
       dialog.showModal();
     } catch (error) {

@@ -84,19 +84,25 @@ def ssh_args(selected, terminal=False):
     return [*args, "--", target]
 
 
-def remote_command(action, quest_ip):
-    if action not in ("start", "start-controller", "stand", "start-vr", "stop-vr"):
+def remote_command(action, quest_ip, task=None):
+    if action not in ("start", "start-controller", "stand", "start-vr", "stop-vr", "record-start", "record-stop"):
         raise ValueError("未知的现场操作")
     remote = '"$HOME/kuavo_vla/operate/quest_session.sh" ' + action
     if action in ("start", "start-vr") and quest_ip:
         if not isinstance(quest_ip, str):
             raise ValueError("请填写 Quest 的 IPv4 地址")
         remote += " " + str(ipaddress.IPv4Address(quest_ip))
+    elif action in ("start", "start-vr"):
+        remote += " --usb"
+    elif action == "record-start":
+        if not isinstance(task, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", task):
+            raise ValueError("任务名限 1–64 个字母、数字、下划线或连字符，以字母或数字开头")
+        remote += " " + task
     return remote
 
 
-def command(selected, action, quest_ip):
-    return shlex.join([*ssh_args(selected, terminal=True), remote_command(action, quest_ip)])
+def command(selected, action, quest_ip, task=None):
+    return shlex.join([*ssh_args(selected, terminal=True), remote_command(action, quest_ip, task)])
 
 
 def read_status(selected):

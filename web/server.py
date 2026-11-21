@@ -686,7 +686,7 @@ class Handler(BaseHTTPRequestHandler):
                     if body.get("revision") != revision:
                         return self.send_json({"error": "下位机连接已切换，请刷新页面后重试"}, 409)
                     if url.path == "/api/robot/command":
-                        self.send_json({"command": robot_ssh.command(selected, body.get("action"), body.get("quest_ip"))})
+                        self.send_json({"command": robot_ssh.command(selected, body.get("action"), body.get("quest_ip"), body.get("task"))})
                     elif url.path == "/api/robot/status":
                         self.send_json({"status": robot_ssh.read_status(selected)})
                     elif url.path == "/api/robot/bags":

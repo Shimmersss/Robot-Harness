@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# Called under the Quest session lock, as the same lab user that authorized USB.
+set -eo pipefail
+src=$(cd "$(dirname "$0")" && pwd)
+runtime="$HOME/kuavo_vla/quest_video"
+cd "$runtime"
+export PATH="$runtime/platform-tools/usr/bin:$PATH"
+export LD_LIBRARY_PATH="$runtime/platform-tools/usr/lib/x86_64-linux-gnu/android:${LD_LIBRARY_PATH:-}"
+export ADB="$(command -v adb || true)"
+export PYTHONPATH="$HOME/kuavo-ros-opensource/src/manipulation_nodes/noitom_hi5_hand_udp_python/scripts:${PYTHONPATH:-}"
+app=com.unity.lejukuavohandQuest3
+fail() { echo "$*" >&2; exit 1; }
+
+# Store the start time as well as the PID so stale state cannot stop another process.
+running() {
+    local pid born
+    [[ -r $1.pid ]] && read -r pid born < "$1.pid" && [[ $pid =~ ^[0-9]+$ && -O /proc/$pid ]] &&
+        [[ $(awk '{print $22}' "/proc/$pid/stat" 2>/dev/null) == "$born" ]]
+}
+background() {
+    local name=$1
+    shift
+    running "$name" && return 0
+    nohup "$@" </dev/null >"$name.log" 2>&1 9>&- &
+    local pid=$!
+    echo "$pid $(awk '{print $22}' "/proc/$pid/stat")" > "$name.pid"
+    sleep .25
+    running "$name" || fail "$name 启动失败，请查看 $runtime/$name.log"
+}
+stop_process() {
+    if running "$1"; then
+        local pid
+        read -r pid _ < "$1.pid"
+        kill "$pid" 2>/dev/null || true
+    fi
+    rm -f -- "$1.pid"
+}
+video_log() {
+    local pid
+    read -r pid _ < sender.pid
+    readlink "/proc/$pid/fd/1"
+}
+video_ready() {
+    running sender || return 1
+    local log
+    log=$(video_log) || return 1
+    [[ -f $log && $(($(date +%s)-$(stat -c %Y "$log"))) -le 9 ]] || return 1
+    # Each sender sample is five seconds apart. Demand fresh progress in this session.
+    tail -2 "$log" | awk '
+        /^media connected sent / && /head/ && /left_wrist/ && /right_wrist/ {
+            received = $7
+            gsub(/[^0-9]/, "", received)
+            if (NR == 1) previous = received
+            if (NR == 2 && previous != "" && received + 0 > previous + 0) moving = 1
+        }
+        END { exit !moving }'
+}
+
+case "$1" in
+    status)
+        if video_ready; then echo '头显 USB 视频：三路相机在线，头显已回报收包。'; else echo '未确认头显 USB 三路视频。'; fi
+        ;;
+    stop)
+        stop_process announce
+        stop_process bridge
+        stop_process sender
+        if running relay && [[ -n $ADB && $("$ADB" -d get-state 2>/dev/null) == device ]]; then
+            (cd gnirehtet-java && ./gnirehtet stop) || true
+            "$ADB" -d reverse --remove tcp:17988 || true
+            "$ADB" -d reverse --remove localabstract:gnirehtet || true
+        fi
+        stop_process relay
+        ;;
+    start)
+        [[ -n $ADB && $("$ADB" -d get-state 2>/dev/null) == device ]] || fail '请将 Quest 接到下位机 USB 口，戴上头显并允许 USB 调试。'
+        [[ $("$ADB" -d shell getprop ro.product.device | tr -d '\r') == eureka ]] || fail 'USB 设备不是本项目的 Quest 3。'
+        [[ -x env/bin/python && -r gnirehtet-java/gnirehtet.jar && -s pose_stream ]] || fail "缺少 USB 视频运行环境：$runtime"
+        "$ADB" -d shell input keyevent KEYCODE_WAKEUP
+        remote_hash=$("$ADB" -d shell sha256sum /data/local/tmp/kuavo_pose_stream 2>/dev/null | cut -d' ' -f1 || true)
+        if [[ $remote_hash != "$(sha256sum pose_stream | cut -d' ' -f1)" ]]; then
+            "$ADB" -d push pose_stream /data/local/tmp/kuavo_pose_stream.new >/dev/null
+            "$ADB" -d shell 'chmod 755 /data/local/tmp/kuavo_pose_stream.new && mv /data/local/tmp/kuavo_pose_stream.new /data/local/tmp/kuavo_pose_stream'
+        fi
+        background bridge /usr/bin/python3 "$src/pose_bridge.py"
+        background relay java -jar "$runtime/gnirehtet-java/gnirehtet.jar" relay
+        if "$ADB" -d shell ip -4 -br addr show tun0 2>/dev/null | grep -q 10.0.0.2; then
+            (cd gnirehtet-java && ./gnirehtet tunnel)
+        else
+            (cd gnirehtet-java && ./gnirehtet start -r 192.168.26.1/32 -d 192.168.26.1)
+        fi
+        for attempt in {1..12}; do
+            "$ADB" -d shell ip -4 -br addr show tun0 2>/dev/null | grep -q 10.0.0.2 && break
+            sleep 1
+        done
+        "$ADB" -d shell ip -4 -br addr show tun0 | grep -q 10.0.0.2 || fail '请在头显确认 Gnirehtet USB 隧道授权后重试。'
+        "$ADB" -d reverse tcp:17988 tcp:17988
+        background sender "$runtime/env/bin/python" -u "$src/sender.py"
+        if ! video_ready; then
+            if ! pgrep -f '[/]roslaunch .*launch_quest3_ik[.]launch( |$)' >/dev/null; then
+                "$ADB" -d shell am force-stop "$app"
+            fi
+            "$ADB" -d shell am start -n "$app/com.unity3d.player.UnityPlayerActivity"
+            background announce /usr/bin/python3 "$src/announce.py"
+            for attempt in {1..30}; do
+                video_ready && break
+                sleep 1
+            done
+        elif ! pgrep -f '[/]roslaunch .*launch_quest3_ik[.]launch( |$)' >/dev/null; then
+            # 视频可在系统界面后继续接收；姿态采集需要 MR Activity 在前台。
+            "$ADB" -d shell am start -n "$app/com.unity3d.player.UnityPlayerActivity"
+        fi
+        video_ready || fail '未确认头显收包与三路实时图像。请保持佩戴并打开乐聚 MR App 后重试。'
+        echo 'USB 三路视频就绪：头部主画面靠下，左右腕画中画。'
+        ;;
+    *) exit 2 ;;
+esac

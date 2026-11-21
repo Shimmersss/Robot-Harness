@@ -5,6 +5,12 @@ from pathlib import Path
 import sys
 
 
+def trigger_bend(travel):
+    """左右前扳机共用的平滑曲线，前段分配更多弯曲量，后段逐渐降低增益。"""
+    x = min(1.0, max(0.0, travel))
+    return int(100 * x * (1.5 - 0.5 * x) + 0.5)
+
+
 def adapt(source):
     if hashlib.sha256(source).hexdigest() != "c5b18002c991471f9d3baa4a82299900052b6e133b393d378b51d10cd52624cb":
         raise RuntimeError("IK 版本变化，请重新核对手势与左右手适配")
@@ -16,7 +22,11 @@ def adapt(source):
          "        self.capture_echo_sub = rospy.Subscriber('/humanoid_mpc_target_arm', mpc_target_trajectories, self.capture.observe_echo, queue_size=1)\n"
          "        self.arm_control_mode_sub = rospy.Subscriber("),
         ("        if len(msg.data) >= 2:", "        self.capture.observe_mode(msg.data)\n        if len(msg.data) >= 2:"),
-        ("class IkRos", "from arm_capture import ArmCapture, arm_limits\n\nclass IkRos"),
+        ("left_hand_position[i] = int(100.0 * joyStick_data.left_trigger)",
+         "left_hand_position[i] = trigger_bend(joyStick_data.left_trigger)"),
+        ("right_hand_position[i] = int(100.0 * joyStick_data.right_trigger)",
+         "right_hand_position[i] = trigger_bend(joyStick_data.right_trigger)"),
+        ("class IkRos", "from capture_ik import trigger_bend\nfrom arm_capture import ArmCapture, arm_limits\n\nclass IkRos"),
         ("        self.quest3_arm_info_transformer = ", "        self.capture = ArmCapture(arm_limits(model_file))\n        self.quest3_arm_info_transformer = "),
         ("        self.sensor_data_raw = msg", "        self.capture.joints(msg.joint_data.joint_q)\n        self.sensor_data_raw = msg"),
         ("        self.hand_finger_data = [left_finger_joints, right_finger_joints]",

@@ -26,6 +26,7 @@ TOPICS = {
     ),
     "/sensor_data_motor/motor_error_code": ("motor_errors", lambda m: m.data, 0.5),
     "/humanoid/mpc/arm_control_mode": ("arm_mode", lambda m: m.data, 0.5),
+    "/quest_joystick_data": ("triggers", lambda m: (m.left_trigger, m.right_trigger), 0.1),
     "/leju_quest_bone_poses": ("quest_frames", lambda m: [1], 0.5),
 }
 

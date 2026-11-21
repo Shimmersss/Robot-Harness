@@ -26,7 +26,7 @@ export ROS_MASTER_URI=http://kuavo_master:11311 ROS_IP=192.168.26.1
 unset ROS_HOSTNAME
 exec /usr/bin/python3 -u -c 'import sys; exec(compile(sys.stdin.buffer.read(int(sys.argv[1])), "live_ros.py", "exec"))' "$1"
 """
-DATA_KEYS = ("joints", "hands", "arm_command", "hand_command", "motor_errors", "arm_mode", "hardware_ready", "quest_frames")
+DATA_KEYS = ("joints", "hands", "arm_command", "hand_command", "motor_errors", "arm_mode", "hardware_ready", "quest_frames", "triggers")
 
 
 class LiveFeed:
