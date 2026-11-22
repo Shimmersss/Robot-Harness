@@ -7,7 +7,6 @@ import time
 
 import av
 import cv2
-import numpy as np
 import rospy
 import websockets
 from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
@@ -15,31 +14,55 @@ from aiortc.sdp import candidate_from_sdp
 from sensor_msgs.msg import CompressedImage
 
 
-CAMERAS = ("head", "left_wrist", "right_wrist")
-# Bottom-align the complete 4:3 view on the fixed 960 x 720 Quest surface.
-CAMERA_LAYOUT = ((32, 48, 896, 672), (40, 477, 312, 234), (608, 477, 312, 234))
+from pathlib import Path
+from composite import CAMERAS, compose, store_image
+from preview_frame import PreviewFrame
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'h12'))
+
+capture_enabled = (Path(__file__).resolve().parents[1] / 'h12_capture.json').is_file()
+preview = PreviewFrame() if capture_enabled else None
+status_line = ''
+status_updated = 0.0
+
+
+def overlay():
+    global status_line, status_updated
+    from common import RUN, read_json, recent
+    now = time.monotonic()
+    if now-status_updated >= .5:
+        status_updated = now
+        data = read_json(RUN/'state.json')
+        if not recent(data,3):
+            status_line = 'H12 STATUS UNKNOWN'
+        else:
+            labels = {'录制中':'REC', '录制中断':'INTERRUPTED','已保存':'SAVED',
+                      '启动或保存中':'PENDING','已落盘待检查':'CHECKING','数据检查失败':'BAG CHECK FAILED','空闲':'IDLE'}
+            result = data.get('result',{})
+            status_line = 'VR %s  |  %s  |  %s GiB' % (
+                'READY' if data.get('vr_ready') else 'WAIT',
+                labels.get(data.get('record'),'UNKNOWN'),data.get('free_gib','?'))
+            if result and time.time()-result.get('time',0)<15:
+                status_line += '  |  %s %s' % (result.get('action',''), 'OK' if result.get('ok') else 'FAILED')
+    return status_line
+
 latest = {}
 
 
 def image_received(message, camera):
-    latest[camera] = (time.monotonic(), message.data)
+    if capture_enabled:
+        store_image(latest,message,camera)
+    else:
+        latest[camera] = (time.monotonic(), message.data, None)
 
 
 class CameraTrack(VideoStreamTrack):
     async def recv(self):
         pts, base = await self.next_timestamp()
-        canvas = np.zeros((720, 960, 3), dtype=np.uint8)
-        for camera, (x, y, w, h) in zip(CAMERAS, CAMERA_LAYOUT):
-            if camera != "head":
-                cv2.rectangle(canvas, (x-2, y-2), (x+w+1, y+h+1), (28, 28, 28), -1)
-            stamp, data = latest.get(camera, (0, None))
-            fresh = time.monotonic() - stamp < 1
-            if fresh:
-                image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-                if image is not None:
-                    canvas[y:y+h, x:x+w] = cv2.resize(image, (w, h))
-            cv2.putText(canvas, camera if fresh else camera+" OFFLINE", (x+8,y+24),
-                        cv2.FONT_HERSHEY_SIMPLEX, .65, (255,255,255), 2)
+        canvas, fresh = compose(latest)
+        if preview is not None:
+            cv2.putText(canvas, overlay(), (36, 35), cv2.FONT_HERSHEY_SIMPLEX, .7, (255,255,255), 2)
+            preview.offer(canvas, fresh)
         frame = av.VideoFrame.from_ndarray(canvas, format="bgr24")
         frame.pts, frame.time_base = pts, base
         return frame
@@ -51,8 +74,9 @@ async def report_stats(pc):
         report = await pc.getStats()
         sent = sum(item.packetsSent for item in report.values() if item.type == "outbound-rtp")
         received = [item.packetsReceived for item in report.values() if item.type == "remote-inbound-rtp"]
-        fresh = [camera for camera, (stamp, _) in latest.items() if time.monotonic() - stamp < 1]
-        print("media", pc.connectionState, "sent", sent, "remote received", received, "cameras", fresh, flush=True)
+        fresh = [camera for camera, (stamp, _, _) in latest.copy().items() if time.monotonic() - stamp < 1]
+        rtt = [getattr(item,"roundTripTime",None) for item in report.values() if item.type == "remote-inbound-rtp"]
+        print("media", pc.connectionState, "sent", sent, "remote received", received, "cameras", fresh, "rtt_s", rtt, flush=True)
 
 
 async def session(ws, path):
@@ -100,7 +124,7 @@ async def session(ws, path):
 
 async def main():
     rospy.init_node("quest_usb_video_sender",anonymous=True,disable_signals=True)
-    subs = [rospy.Subscriber("/"+name+"_camera/color/image_raw/compressed", CompressedImage,
+    _subs = [rospy.Subscriber("/"+name+"_camera/color/image_raw/compressed", CompressedImage,
                              image_received, name, queue_size=1,buff_size=2000000) for name in CAMERAS]
     async with websockets.serve(session,"127.0.0.1",17988):
         print("Waiting for Quest",flush=True)

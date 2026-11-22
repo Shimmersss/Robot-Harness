@@ -38,7 +38,7 @@ def format_stamp(stamp_ns):
     )
 
 
-def check_bag(bag, require_continuous=False):
+def check_bag(bag, require_continuous=False, require_actions=False):
     stats = {topic: TopicStats() for topic in CAMERAS + STATES + COMMANDS}
     for topic, _, stamp in bag.read_messages(raw=True):
         if topic not in stats:
@@ -50,10 +50,12 @@ def check_bag(bag, require_continuous=False):
         rate = f"{(entry.count - 1) * 1e9 / span_ns:.2f} Hz" if span_ns > 0 else "—"
         start = format_stamp(entry.first_ns) if entry.count else "—"
         end = format_stamp(entry.last_ns) if entry.count else "—"
-        print(f"{topic}  {entry.count} 条  {rate}  {start} ~ {end}")
+        print(f"{topic}  {entry.count} 条  {rate}  最大间隔 {entry.max_gap_ns / 1e9:.3f} 秒  {start} ~ {end}")
 
     errors = []
     missing = [topic for topic in CAMERAS + STATES if not stats[topic].count]
+    if require_actions:
+        missing.extend(topic for topic in COMMANDS if not stats[topic].count)
     if missing:
         errors.append("缺少必需话题：" + "、".join(missing))
     if any(entry.count for entry in stats.values()):
@@ -95,6 +97,7 @@ def main():
     parser.add_argument(
         "--require-continuous", action="store_true", help="检查图像和状态的连续性"
     )
+    parser.add_argument("--require-actions", action="store_true", help="动作采集验收时要求双臂和手指指令话题均有样本")
     args = parser.parse_args()
     if args.bag.suffix != ".bag" or not args.bag.is_file():
         parser.error("请提供已关闭的 .bag 文件")
@@ -105,7 +108,7 @@ def main():
         parser.exit(1, f"请先加载 ROS Noetic 环境：{exc}\n")
     try:
         with rosbag.Bag(str(args.bag), "r") as bag:
-            return check_bag(bag, args.require_continuous)
+            return check_bag(bag, args.require_continuous, args.require_actions)
     except (OSError, rosbag.ROSBagException) as exc:
         parser.exit(1, f"读取 bag 失败：{exc}\n")
 

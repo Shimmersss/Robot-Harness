@@ -30,7 +30,11 @@ fi
 
 output="$output_dir/${task}_$(date +%Y%m%d-%H%M%S-%N).bag"
 printf '录制文件：%s\n' "$output"
-exec rosbag record "${duration[@]}" -O "$output" \
+runner=()
+if [[ -f $HOME/kuavo_vla/operate/h12_capture.json ]]; then
+    runner=(python3 "$HOME/kuavo_vla/operate/h12/storage.py" record)
+fi
+exec "${runner[@]}" rosbag record "${duration[@]}" -O "$output" \
     /head_camera/color/image_raw/compressed \
     /left_wrist_camera/color/image_raw/compressed \
     /right_wrist_camera/color/image_raw/compressed \

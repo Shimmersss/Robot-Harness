@@ -13,6 +13,7 @@
   let defaultProfile, activeProfile, revision, busy = false;
   let commandRequest = 0;
   let executing = false;
+  let stoppable = false;
   let pendingAction;
   let pollingExecution = false;
   const actionNames = {
@@ -23,13 +24,14 @@
 
   function executionButtons() {
     $("robot-actions").querySelectorAll("button").forEach(button => {
-      button.disabled = executing || !activeProfile;
+      button.disabled = !activeProfile || (executing && !(stoppable && button.dataset.robotAction === "stop-vr"));
     });
     form.querySelectorAll("input, button").forEach(control => { control.disabled = executing; });
   }
 
   function showExecution(job) {
     executing = job?.state === "running";
+    stoppable = ["start-vr", "record-start", "record-stop"].includes(job?.action);
     executionButtons();
     if (!job) return;
     const suffix = {
@@ -67,7 +69,7 @@
   };
 
   async function submitAction() {
-    if (!pendingAction || executing) return;
+    if (!pendingAction || (executing && !(stoppable && pendingAction.action === "stop-vr"))) return;
     const body = {...pendingAction, confirmed: true, request_id: crypto.randomUUID()};
     if (dialog.open) dialog.close();
     executing = true;
@@ -178,7 +180,7 @@
       $("robot-confirm-title").textContent = "确认" + actionNames[action];
       $("robot-confirm-target").textContent = "下位机 " + activeProfile.target + ":" + activeProfile.port;
       $("robot-confirm-note").textContent = action === "stop-vr"
-        ? "请先锁定手臂并结束录制。" : action === "start-vr"
+        ? "确认退出项目遥操。已启用 H12 采集调度时，退出后会自动结束并保存当前录制。" : action === "start-vr"
           ? ($("robot-quest").value.trim() ? "确认机器人已站稳，周围有足够的手臂活动空间。" : "确认机器人已站稳、手臂周围净空。请将 Quest 通过 USB 接到下位机，戴好头显并确认授权。") : "操作会让机器人进入运动控制状态。";
       $("robot-onsite").checked = false;
       dialog.showModal();

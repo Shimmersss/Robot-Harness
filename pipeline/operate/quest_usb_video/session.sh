@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Called under the Quest session lock, as the same lab user that authorized USB.
 set -eo pipefail
+# 锁由调用方持有。此处关闭继承的锁句柄，避免 adb 服务等常驻进程在命令结束后继续占锁。
+exec 9>&-
 src=$(cd "$(dirname "$0")" && pwd)
 runtime="$HOME/kuavo_vla/quest_video"
 cd "$runtime"

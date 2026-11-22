@@ -1,0 +1,14 @@
+{
+  "enable_actions": false,
+  "task": "demonstration",
+  "approved_joy_subscribers": [],
+  "approved_channel_subscribers": [],
+  "record_minutes": 30,
+  "record_mib_per_second": 5,
+  "reserve_mib": 1024,
+  "preview_address": "192.168.31.237",
+  "preview_port": 8765,
+  "preview_encoder_host": "",
+  "preview_video": true,
+  "audio_device": "plughw:CARD=Device,DEV=0"
+}
