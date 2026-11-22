@@ -28,9 +28,10 @@ class Button:
 
         modifiers = tuple(k for k in ("left_first_button_pressed", "left_second_button_pressed")
                           if getattr(msg, k))
+        # 手柄跟随时扳机控制手指、握把握持手柄，二者不参与判断；原厂 B 组合只涉及 X、Y。
         neutral = not modifiers and not msg.right_first_button_pressed and all(
             abs(getattr(msg, side + "_" + key)) < 0.1
-            for side in ("left", "right") for key in ("x", "y", "grip", "trigger"))
+            for side in ("left", "right") for key in ("x", "y"))
         if self.released:
             self.released = False
             self.modifiers = modifiers
@@ -45,12 +46,57 @@ class Button:
         return bool(self.modifiers), False
 
 
+class TakeoverGate:
+    """X+A：底层已在模式 2 且项目层在启动等待、等待或锁定时，原厂会翻到模式 1 使手臂复位。
+    此时这次 A 不转给原厂，改为请求手柄直接接管；整次按压只决定一次。"""
+
+    def __init__(self):
+        self.last_a = False
+        self.suppress = False
+
+    def update(self, x, a, takeover_ready):
+        """返回 (转发的 A 按下状态, 是否请求接管)。"""
+        rising = a and not self.last_a
+        self.last_a = a
+        if not a:
+            self.suppress = False
+            return False, False
+        if rising and x and takeover_ready:
+            self.suppress = True
+            return False, True
+        return not self.suppress, False
+
+
 def make_joystick_filter():
     import rospy
     import tf
     from kuavo_msgs.msg import JoySticks, sensorsData
     from kuavo_ros_interfaces.msg import robotHeadMotionData
+    from std_msgs.msg import Empty, Float64MultiArray, String
 
+    gate = TakeoverGate()
+    capture_state = [None, float("-inf")]
+    arm_mode = [None, float("-inf")]
+
+    def on_capture(msg):
+        capture_state[:] = msg.data, time.monotonic()
+
+    def on_arm_mode(msg):
+        arm_mode[:] = (tuple(msg.data) if len(msg.data) == 2 else None), time.monotonic()
+
+    def takeover_ready(now):
+        # 与原厂状态机相同，按反馈第二项判断当前手臂模式。
+        return (capture_state[0] in ("starting", "waiting", "hold") and now - capture_state[1] <= .5
+                and arm_mode[0] is not None and int(arm_mode[0][1]) == 2 and now - arm_mode[1] <= .5)
+
+    rospy.Subscriber("/kuavo_vla/arm_capture_mode", String, on_capture, queue_size=1)
+    rospy.Subscriber("/humanoid/mpc/arm_control_mode", Float64MultiArray, on_arm_mode, queue_size=1)
+    takeover = rospy.Publisher("/kuavo_vla/controller_takeover", Empty, queue_size=1)
+
+    from capture_link import CaptureLink
+    link = CaptureLink()
+    resume = rospy.Publisher('/kuavo_vla/operator_resume', Empty, queue_size=1)
+    xa_ready = False
     button = Button()
     with open(rospy.get_param("~limits")) as stream:
         ranges = json.load(stream)["head_motion_range"]
@@ -71,11 +117,31 @@ def make_joystick_filter():
             feedback = None
 
     def joystick(msg):
-        nonlocal following, target
+        nonlocal following, target, xa_ready
         now = time.monotonic()
         previous = button.last
+        if link.unavailable():
+            following, target, xa_ready = False, None, False
+            button.last = None
+            return
+        if previous is None or now - previous > .25:
+            xa_ready = False
+        if not msg.left_first_button_pressed and not msg.right_first_button_pressed:
+            xa_ready = True
+        if link.enabled and msg.left_first_button_pressed and msg.right_first_button_pressed:
+            if xa_ready:
+                resume.publish(Empty())
+                xa_ready = False
+            elif previous is None or now - previous > .25:
+                return
         forward, toggle = button.update(msg, now)
         msg.right_second_button_pressed = forward
+        a_forward, request = gate.update(msg.left_first_button_pressed, msg.right_first_button_pressed,
+                                         takeover_ready(now))
+        msg.right_first_button_pressed = a_forward
+        if request:
+            takeover.publish(Empty())
+            rospy.loginfo("X+A：底层已在模式 2，请求手柄直接接管双臂")
         relay.publish(msg)
         sample = feedback
         if (previous is None or now - previous > 0.25 or sample is None or now - sample[0] > 0.25

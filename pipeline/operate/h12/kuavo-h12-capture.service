@@ -1,0 +1,13 @@
+[Unit]
+Description=Kuavo H12 capture listener and local feedback
+After=ocs2_h12pro_monitor.service
+[Service]
+Type=simple
+User=lab
+Environment=ROS_MASTER_URI=http://kuavo_master:11311
+Environment=ROS_IP=kuavo_master
+ExecStart=/bin/bash -c 'source /home/lab/kuavo-ros-opensource/devel/setup.bash && exec /usr/bin/python3 -u /home/lab/kuavo_vla/operate/h12/listener.py'
+Restart=on-failure
+RestartSec=4
+[Install]
+WantedBy=multi-user.target

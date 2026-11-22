@@ -81,6 +81,36 @@ controller_running() {
     pids=$(pgrep -f "$controller_pattern") && [[ $pids =~ ^[0-9]+$ ]]
 }
 
+# The vendor manual controller launch includes h12pro_autostart.launch itself.
+# A systemd-managed copy may also own rosmaster, even with both H12 nodes down.
+h12_monitor_owns_startup() {
+    local state enabled
+    state=$(systemctl show ocs2_h12pro_monitor.service -p ActiveState --value) ||
+        fail '无法读取原厂 H12 服务状态。'
+    case "$state" in
+        inactive|failed) ;;
+        active|activating|deactivating|reloading) return 0 ;;
+        *) fail "原厂 H12 服务状态未知：$state" ;;
+    esac
+    enabled=$(systemctl is-enabled ocs2_h12pro_monitor.service 2>/dev/null) || true
+    case "$enabled" in
+        disabled|masked|masked-runtime|not-found) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+check_manual_h12_start() {
+    local nodes
+    if h12_monitor_owns_startup; then
+        fail '原厂服务负责 H12。请先核实通道和原厂状态，在维护完成后按原厂流程准备控制器；控制台可复用已启动的控制器。'
+    fi
+    nodes=$(timeout 3 rosnode list) || fail '无法核对 ROS 节点，取消启动。'
+    if grep -Eq '^/(joy_node|h12pro_channel_publisher|websocket_sdk_start_node|humanoid_plan_arm_trajectory_node)$' <<<"$nodes" ||
+            pgrep -f '[/]roslaunch .*h12pro_autostart[.]launch( |$)' >/dev/null; then
+        fail '检测到已有 H12 启动器或 ROS 注册，请在维护窗口核实所有者。'
+    fi
+}
+
 standing() {
     controller_running &&
         [[ $(timeout 3 rosparam get /hardware/is_ready 2>/dev/null) == 1 ]] &&
@@ -129,6 +159,7 @@ start_controller() {
         if pgrep -f "$hardware_pattern" >/dev/null; then
             fail '仍有硬件节点在运行，请查看现有控制台。'
         fi
+        check_manual_h12_start
         confirm '确认机器人已吊挂、现场急停在手，允许启动一套实机控制器。'
         if pgrep -f "$controller_pattern|$hardware_pattern" >/dev/null; then
             fail '确认期间发现已有控制器或硬件进程。'
@@ -159,6 +190,9 @@ stand_robot() {
     [[ $(timeout 3 rosparam get /hardware/is_ready 2>/dev/null || true) != 1 ]] ||
         fail '控制器已就绪，但尚未确认站立步态，请检查现场状态。'
     waiting_to_stand || fail '控制器未处于待站立状态。请先启动控制器。'
+    if h12_monitor_owns_startup; then
+        fail '原厂 H12 负责站立转换。请先核实原厂状态，按原厂流程完成站立后再进入 VR。'
+    fi
     confirm '确认双脚落点平整、吊挂与急停就绪，允许触发一次站立。'
     if ! waiting_to_stand || ! motors_clear || pgrep -f "$quest_pattern" >/dev/null; then
         fail '请检查待站立状态、电机错误码和 Quest 进程。'
@@ -304,6 +338,14 @@ stop_vr() {
     fail '等待 Quest 退出已超过 45 秒，请检查 VR 进程与手柄话题后再判断状态。'
 }
 
+verify_vr_stopped() {
+    local nodes
+    nodes=$(timeout 3 rosnode list) || fail '无法确认 ROS 中的 VR 命令源已经退出。'
+    if grep -Eq '^/(quest_filtered_monitor|ik_ros_uni|humanoid_quest_control_with_arm)$' <<<"$nodes"; then
+        fail 'VR 命令源仍有节点注册，请检查实际进程与现场状态。'
+    fi
+}
+
 kill_process_exists() {
     ps -p "$1" -o pid= >/dev/null
 }
@@ -317,19 +359,45 @@ case $command in
     record-stop) [[ $# -eq 1 ]] || fail "结束录制不接受参数。" ;;
     record) [[ $# -ge 2 && $# -le 3 ]] || fail '用法：record <任务名> [最长秒数 | --unlimited]' ;;
     check) [[ $# -eq 2 ]] || fail 'check 需要一个 bag 路径。' ;;
+    _interrupt-vr|_record-status) [[ ${KUAVO_CAPTURE_WORKER:-} == 1 && $# == 1 ]] || exit 2 ;;
     _launch) [[ $# -ge 2 && $EUID -eq 0 ]] || fail '这是 root 控制台的启动入口。' ;;
     *) usage >&2; exit 2 ;;
 esac
 shift
+if [[ -f "$script_dir/h12_capture.json" && ${KUAVO_CAPTURE_WORKER:-} != 1 ]]; then
+    case $command in
+        start|start-vr|stop-vr|record-start|record-stop)
+            exec python3 "$script_dir/h12/dispatch.py" "$command" "$@" ;;
+    esac
+fi
 setup_ros
 
 case $command in
+    _interrupt-vr)
+        hold_ok=1
+        if pgrep -f "$quest_pattern" >/dev/null; then
+            # The dispatcher has already inhibited new targets. Bound the feedback
+            # check so a failed query cannot keep the VR command source running.
+            report=$(timeout 2 rosservice call /ik_ros_uni/capture_hold_status 2>/dev/null || true)
+            printf '%s\n' "$report"
+            grep -Eiq '^success: true$' <<<"$report" || hold_ok=0
+        fi
+        stop_vr
+        verify_vr_stopped
+        if [[ $hold_ok != 1 ]]; then
+            fail '已停止项目 VR 进程，但未确认实测锁臂反馈。请现场检查双臂，必要时使用实体急停。'
+        fi
+        ;;
+    _record-status) exec "$record_dir/console_record.sh" status ;;
     _launch)
         case $1 in
             controller)
+                check_manual_h12_start
                 exec roslaunch humanoid_controllers load_kuavo_real.launch joystick_type:=h12 start_way:=manual
                 ;;
             quest)
+                [[ ! -f $script_dir/../.h12-capture/inhibit || ! -f $script_dir/h12_capture.json ]] ||
+                    fail '退出优先，已取消延迟的 VR 启动。'
                 shift
                 setup_drake
                 export ROS_PACKAGE_PATH="$script_dir:${ROS_PACKAGE_PATH:-}"
@@ -373,6 +441,7 @@ case $command in
             start-vr) start_vr "$@" ;;
             stop-vr)
                 stop_vr
+                if [[ -f $script_dir/h12_capture.json ]]; then verify_vr_stopped; fi
                 if [[ -d $HOME/kuavo_vla/quest_video && -x $script_dir/quest_usb_video/session.sh ]]; then
                     "$script_dir/quest_usb_video/session.sh" stop
                 fi ;;
@@ -381,6 +450,14 @@ case $command in
     record-start) exec "$record_dir/console_record.sh" start "$1" ;;
     record-stop) exec "$record_dir/console_record.sh" stop ;;
     status)
+        if h12_monitor_owns_startup; then echo 'H12 启动归属：原厂服务。'; fi
+        if timeout 3 rosnode ping -c 1 /joy_node >/dev/null 2>&1 &&
+                timeout 3 rosnode ping -c 1 /h12pro_channel_publisher >/dev/null 2>&1 &&
+                timeout 4 rostopic echo -n 1 /h12pro_channel/sbus_state 2>/dev/null | grep -qx '1'; then
+            echo 'H12 两节点可达，通道有有效帧；需另行核实原厂状态机。'
+        else
+            echo '未确认 H12 节点与有效帧，请勿试按。'
+        fi
         "$record_dir/console_record.sh" status
         if [[ -d $HOME/kuavo_vla/quest_video && -x $script_dir/quest_usb_video/session.sh ]]; then
             "$script_dir/quest_usb_video/session.sh" status

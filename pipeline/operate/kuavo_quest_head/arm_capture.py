@@ -6,6 +6,11 @@ import xml.etree.ElementTree as ET
 
 from sensor_msgs.msg import JointState
 import rospy
+from capture_link import CaptureLink
+
+# 与 head_gesture.py 的手柄过滤共用：发布项目层状态，接收 X+A 接管请求。
+STATE_TOPIC = "/kuavo_vla/arm_capture_mode"
+TAKEOVER_TOPIC = "/kuavo_vla/controller_takeover"
 
 
 def arm_limits(model_file):
@@ -41,6 +46,66 @@ class ArmCapture:
         self.feedback = self.held = self.blend = None
         self.gesture = None
         self.since = self.sent_at = 0.0
+        self.state_pub = None
+        self.state_sent_at = float("-inf")
+        self.start_requested = False
+        self.capture_link = CaptureLink()
+        self.link_interrupted = False
+        self.fault_pub = None
+
+    def link_ros(self):
+        from std_msgs.msg import Empty, String
+        self.state_pub = rospy.Publisher(STATE_TOPIC, String, queue_size=1)
+        from std_srvs.srv import Trigger, TriggerResponse
+        def hold_status(_request):
+            ok, detail = self.hold_feedback()
+            return TriggerResponse(ok, detail)
+        if self.capture_link.enabled:
+            self.hold_service = rospy.Service('~capture_hold_status', Trigger, hold_status)
+        self.fault_pub = rospy.Publisher('/kuavo_vla/capture_fault', String, queue_size=1, latch=True)
+        rospy.Subscriber('/kuavo_vla/operator_resume', Empty, self.operator_resume, queue_size=1)
+        rospy.Subscriber(TAKEOVER_TOPIC, Empty, lambda _msg: self.controller_takeover(), queue_size=1)
+
+    def share_state(self, starting=False):
+        """约 10 Hz 告诉手柄过滤当前模式；IK 停止调用时消息过期，过滤保持原厂行为。
+        starting 表示原厂 IK 仍在等待启动确认。"""
+        from std_msgs.msg import String
+        if self.state_pub is None:
+            self.link_ros()
+        wall = time.monotonic()
+        if wall - self.state_sent_at >= .1:
+            self.state_sent_at = wall
+            with self.lock:
+                mode = "starting" if starting else self.mode
+            self.state_pub.publish(String(mode))
+
+    def hold_feedback(self):
+        with self.lock:
+            now = self.clock()
+            actual = self.snapshot(now)
+            if actual is None or now - self.mode_at > .25:
+                return False, '双臂反馈或底层模式过期'
+            if self.mpc_modes == (1, 1):
+                return True, '已确认双臂均不在外部跟随模式'
+            if (self.mode != 'hold' or self.held is None or self.echo is None
+                    or self.mpc_modes != (2, 2) or now - self.echo_at > .25):
+                return False, '未确认锁定模式或桥接目标'
+            error = max(max(abs(a-h), abs(e-h)) for a,e,h in zip(actual,self.echo,self.held))
+            return error <= 2, '实测关节和桥接目标相对锁定角的最大误差 %.2f°' % error
+
+    def operator_resume(self, _msg=None):
+        with self.lock:
+            if not self.capture_link.unavailable() and self.snapshot(self.clock()) is not None:
+                self.link_interrupted = False
+
+    def controller_takeover(self):
+        """底层已在模式 2 时，X+A 不经原厂翻转，直接按原接管条件交给手柄。"""
+        self.operator_resume()
+        self.controller_request(2)
+        with self.lock:
+            taken = self.mode == "controller"
+        if not taken:
+            rospy.logwarn("X+A 接管未执行：需要手柄姿态和双臂反馈都在更新，请拿稳手柄后重按")
 
     def joints(self, q):
         with self.lock:
@@ -105,8 +170,12 @@ class ArmCapture:
                     action = "follow"
                 elif all(h[2] < .5 and h[3] > 1 and h[4] > 1 for h in (left, right)):
                     action = "hold"
+            if self.capture_link.unavailable():
+                self.require_release = True
+                return
             if valid and action != "follow":
                 self.require_release = False
+                self.link_interrupted = False
             if gap or self.gesture != action:
                 self.gesture, self.since = action, now
             if not action or action == self.mode or now - self.since < 1:
@@ -161,6 +230,12 @@ class ArmCapture:
         """只在原控制链明确进入外部控制且已收到手柄姿态时交还 IK。"""
         with self.lock:
             now = self.clock()
+            if self.link_interrupted or self.capture_link.unavailable():
+                return
+            if mode == 2 and not self.start_requested:
+                # X+A 请求手臂控制，等同原厂的启动确认。
+                self.start_requested = True
+                rospy.loginfo("X+A 已作为启动确认，原厂 IK 开始运行")
             if (mode == 2 and self.mode in ("waiting", "hold") and self.controller_pose
                     and now - self.pose_at <= .25 and self.snapshot(now) is not None):
                 self.mode = "controller"
@@ -170,11 +245,21 @@ class ArmCapture:
 
     def tick(self, node):
         """每个 IK 周期检查锁定，即使没有可解的新腕部目标也保持。"""
+        try:
+            return self._tick(node)
+        finally:
+            self.share_state()
+
+    def _tick(self, node):
         with self.lock:
             now = self.clock()
+            if self.capture_link.unavailable() and self.mode != "hold":
+                self.hold(now)
+                self.link_interrupted = self.capture_link.enabled
             if ((self.mode in ("align", "switch", "follow") or self.mode == "controller" and self.controller_pose)
                     and (now - self.pose_at > .25 or self.snapshot(now) is None)):
                 self.hold(now)
+                self.link_interrupted = self.capture_link.enabled
             if self.mode in ("align", "switch", "follow") and (
                     node.collision_check_control or node.hold_arm_timer is not None
                     or (self.mode == "switch" and now - self.switch_at > 3)
@@ -188,6 +273,12 @@ class ArmCapture:
                 self.held = self.feedback
             if self.mode != "hold" and not aligning:
                 return False
+            if self.capture_link.enabled and self.mode == "hold" and self.snapshot(now) is None:
+                if self.fault_pub is not None and not getattr(self, 'fault_sent', False):
+                    from std_msgs.msg import String
+                    self.fault_pub.publish(String('feedback_stale'))
+                    self.fault_sent = True
+                return True
             if self.held is None:
                 self.held = self.snapshot(now)
             if self.held is not None and node.hold_arm_timer is None and not node.collision_check_control:
@@ -200,7 +291,7 @@ class ArmCapture:
 
     def publish(self, node, msg, solved=None):
         with self.lock:
-            if self.mode in ("waiting", "hold"):
+            if self.mode in ("waiting", "hold") or self.capture_link.unavailable():
                 return
             now = self.clock()
             if self.mode in ("align", "switch", "follow") and (

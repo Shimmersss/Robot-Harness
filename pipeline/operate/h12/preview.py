@@ -1,0 +1,183 @@
+"""Read-only status and latest JPEG over Wi-Fi, with on-demand camera fallback."""
+
+from http.client import HTTPConnection
+import json
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
+
+import cv2
+import rospy
+from sensor_msgs.msg import CompressedImage
+
+from common import CONFIG, OPERATE, RUN, read_json, recent
+
+sys.path.insert(0, str(OPERATE / "quest_usb_video"))
+from composite import CAMERAS, compose, store_image
+from preview_frame import CACHE
+
+
+class Frames:
+    def __init__(self):
+        self.latest = {}
+        self.frame = (0, [], b"")
+        self.requested = 0
+        self.subs = []
+        CACHE.mkdir(mode=0o700, exist_ok=True)
+
+    def sample(self, msg, name):
+        store_image(self.latest, msg, name)
+
+    def unsubscribe(self):
+        for sub in self.subs:
+            sub.unregister()
+        self.subs.clear()
+        self.latest.clear()
+
+    def upstream(self, now):
+        # The source is site configuration. Client requests cannot choose hosts or paths.
+        conn = HTTPConnection(
+            config["preview_encoder_host"], int(config["preview_port"]), timeout=0.8
+        )
+        try:
+            conn.request("GET", "/frame.jpg")
+            response = conn.getresponse()
+            names = [
+                n
+                for n in response.getheader("X-Fresh-Cameras", "").split(",")
+                if n in CAMERAS
+            ]
+            age = float(response.getheader("X-Frame-Age", "1"))
+            if response.status == 200 and names and 0 <= age < 1:
+                jpeg = response.read(524289)
+                if len(jpeg) <= 524288 and jpeg.startswith(b"\xff\xd8"):
+                    self.frame = now - age, names, jpeg
+                    return
+            self.frame = now, [], b""
+        finally:
+            conn.close()
+
+    def local(self, now):
+        (CACHE / "requested").touch()
+        try:
+            header, jpeg = (CACHE / "quest.jpg").read_bytes().split(b"\n", 1)
+            stamp, names = header.decode().split(" ", 1)
+            shared = 0 <= now - float(stamp) < 0.9
+        except (OSError, ValueError):
+            shared = False
+        if shared:
+            self.unsubscribe()
+            self.frame = (
+                float(stamp),
+                names.split(",") if names else [],
+                jpeg,
+            )
+        else:
+            if not self.subs:
+                self.subs = [
+                    rospy.Subscriber(
+                        "/" + n + "_camera/color/image_raw/compressed",
+                        CompressedImage,
+                        self.sample,
+                        n,
+                        queue_size=1,
+                        buff_size=2000000,
+                    )
+                    for n in CAMERAS
+                ]
+            canvas, names = compose(self.latest, 0.5)
+            if names:
+                ok, jpg = cv2.imencode(".jpg", canvas, [cv2.IMWRITE_JPEG_QUALITY, 60])
+                if ok:
+                    self.frame = now, names, jpg.tobytes()
+            else:
+                self.frame = now, [], b""
+
+    def run(self):
+        while not rospy.is_shutdown():
+            try:
+                now = time.monotonic()
+                if now - self.requested < 2:
+                    if config.get("preview_encoder_host"):
+                        self.upstream(now)
+                    else:
+                        self.local(now)
+                elif self.subs:
+                    self.unsubscribe()
+            except Exception as exc:
+                rospy.logwarn_throttle(5, "只读预览失败：%s", exc)
+                self.frame = 0, [], b""
+            time.sleep(0.33)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        path = urlsplit(self.path).path
+        code = 200
+        if path == "/":
+            mime, body = (
+                "text/html; charset=utf-8",
+                (OPERATE / "h12/preview.html").read_bytes(),
+            )
+        elif path == "/status":
+            data = read_json(RUN / "state.json")
+            if not recent(data, 3):
+                data = {"time": data.get("time"), "unknown": True}
+            stamp, names, _ = frames.frame
+            data["cameras"] = names if time.monotonic() - stamp < 1 else []
+            data["video_enabled"] = config.get("preview_video", True)
+            mime, body = (
+                "application/json",
+                json.dumps(data, ensure_ascii=False).encode(),
+            )
+        elif path == "/frame.jpg" and config.get("preview_video", True):
+            frames.requested = time.monotonic()
+            stamp, names, body = frames.frame
+            mime = "image/jpeg"
+            if not names or time.monotonic() - stamp >= 1:
+                code, body = 204, b""
+        else:
+            self.send_error(404)
+            return
+        self.send_response(code)
+        self.send_header("Content-Type", mime)
+        if mime == "image/jpeg" and code == 200:
+            self.send_header("X-Fresh-Cameras", ",".join(names))
+            self.send_header("X-Frame-Age", "%.4f" % (time.monotonic() - stamp))
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+class Server(ThreadingHTTPServer):
+    workers = threading.BoundedSemaphore(12)
+
+    def process_request(self, conn, address):
+        if not self.workers.acquire(False):
+            self.shutdown_request(conn)
+            return
+        conn.settimeout(2)
+        super().process_request(conn, address)
+
+    def process_request_thread(self, conn, address):
+        try:
+            super().process_request_thread(conn, address)
+        finally:
+            self.workers.release()
+
+
+if __name__ == "__main__":
+    config = read_json(CONFIG)
+    rospy.init_node("kuavo_h12_preview", disable_signals=True, anonymous=True)
+    frames = Frames()
+    threading.Thread(target=frames.run, daemon=True).start()
+    Server(
+        (config["preview_address"], int(config["preview_port"])), Handler
+    ).serve_forever()

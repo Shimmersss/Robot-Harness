@@ -38,7 +38,8 @@ def start(selected, body):
     with LOCK:
         if request in jobs:
             return dict(jobs[request])
-        if active and jobs[active]["state"] == "running":
+        if (active and jobs[active]["state"] == "running"
+                and (action != "stop-vr" or jobs[active]["action"] not in ("start-vr", "record-start", "record-stop"))):
             raise ValueError("已有现场操作正在执行，请等待结果")
         while len(jobs) >= 30:
             del jobs[next(iter(jobs))]
@@ -62,7 +63,7 @@ def run(request, args):
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
             try:
-                deadline = monotonic() + 150
+                deadline = monotonic() + (300 if jobs[request]["action"] == "stop-vr" else 150)
                 with selectors.DefaultSelector() as reader:
                     reader.register(proc.stdout, selectors.EVENT_READ)
                     while True:

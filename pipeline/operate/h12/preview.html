@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kuavo 采集状态</title>
+  <style>
+    body { background: #101719; color: #f3f6f5; font: 18px system-ui; margin: 1rem auto; max-width: 56rem; padding: 0 1rem; }
+    h1 { font-size: 1.3rem; }
+    img { width: 100%; max-height: 65vh; object-fit: contain; }
+    p { line-height: 1.5; overflow-wrap: anywhere; }
+    small { color: #b5c9c5; }
+  </style>
+</head>
+<body>
+  <h1>Kuavo 采集状态</h1>
+  <p id="status">正在连接</p>
+  <img id="video" hidden alt="头部主画面和左右腕相机">
+  <p id="result"></p>
+  <small id="stamp"></small>
+  <script>
+    const statusNode = document.getElementById("status");
+    const image = document.getElementById("video");
+    const result = document.getElementById("result");
+    let lastStatus = 0, lastFrame = 0, imageUrl = "", videoEnabled = true;
+
+    async function read(path) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 1500);
+      try {
+        const response = await fetch(path, { signal: controller.signal, cache: "no-store" });
+        if (!response.ok) throw new Error(String(response.status));
+        if (path === "/status") return await response.json();
+        return response.status === 204 ? null : await response.blob();
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+
+    async function pollStatus() {
+      try {
+        const state = await read("/status");
+        videoEnabled = state.video_enabled;
+        if (state.time) {
+          const updated = new Date(state.time * 1000).toLocaleTimeString();
+          document.getElementById("stamp").textContent = "最后更新 " + updated;
+        }
+        if (state.unknown) throw new Error("状态过期");
+        const vr = state.vr_ready ? "输入正常" : state.vr_present ? "等待输入" : "未运行";
+        statusNode.textContent = [
+          state.enabled ? "按键已启用" : "按键只记录",
+          "H12 " + (state.h12 ? "在线" : "断流"), state.factory,
+          "USB " + state.usb, "IK " + (state.ik ? "在线" : "离线"), "VR " + vr,
+          "双臂 " + state.arm_mode, state.record, "剩余 " + state.free_gib + " GiB"
+        ].join(" · ");
+        const interrupted = (state.interrupted || []).map(path => "录制中断 " + path);
+        result.textContent = [state.task, state.bag, state.result && state.result.message]
+          .concat(interrupted).filter(Boolean).join(" · ");
+        lastStatus = Date.now();
+      } catch {
+        lastStatus = 0;
+      } finally {
+        setTimeout(pollStatus, 700);
+      }
+    }
+
+    async function pollFrame() {
+      try {
+        const blob = videoEnabled ? await read("/frame.jpg") : null;
+        if (blob) {
+          const previous = imageUrl;
+          imageUrl = URL.createObjectURL(blob);
+          image.src = imageUrl;
+          if (previous) URL.revokeObjectURL(previous);
+          lastFrame = Date.now();
+        } else {
+          lastFrame = 0;
+        }
+      } catch {
+        lastFrame = 0;
+      } finally {
+        setTimeout(pollFrame, 330);
+      }
+    }
+
+    function refreshVisibility() {
+      if (Date.now() - lastStatus > 2200) {
+        statusNode.textContent = "状态未知";
+        result.textContent = "";
+      }
+      image.hidden = Date.now() - lastFrame > 1500;
+    }
+    setInterval(refreshVisibility, 200);
+    document.addEventListener("visibilitychange", refreshVisibility);
+    pollStatus();
+    pollFrame();
+  </script>
+</body>
+</html>
