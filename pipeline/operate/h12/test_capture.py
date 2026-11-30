@@ -107,9 +107,18 @@ class CaptureTest(unittest.TestCase):
     def test_readonly_http(self):
         import preview
 
+        demo_dir = self.root / "bags" / "demonstration"
+        demo_dir.mkdir(parents=True)
+        good_bag = demo_dir / "ep1.bag"
+        good_bag.write_bytes(b"bagdata")
+        active_bag = demo_dir / "ep2.bag.active"
+        active_bag.write_bytes(b"writing")
+
         with patch.object(preview, "RUN", self.run), patch.object(
-            preview, "config", {}, create=True
-        ), patch.object(preview, "frames", create=True) as frames:
+            preview, "ROOT", self.root
+        ), patch.object(preview, "config", {}, create=True), patch.object(
+            preview, "frames", create=True
+        ) as frames:
             frames.frame = (0, [], b"")
             server = preview.Server(("127.0.0.1", 0), preview.Handler)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -122,6 +131,36 @@ class CaptureTest(unittest.TestCase):
                 self.assertEqual(
                     urllib.request.urlopen(base + "/frame.jpg").status, 204
                 )
+                bags_resp = json.load(urllib.request.urlopen(base + "/bags"))
+                self.assertEqual([b["path"] for b in bags_resp["bags"]], ["demonstration/ep1.bag"])
+                # Reject path traversal and .bag.active deletion
+                for bad in ("../config", "demonstration/ep2.bag.active", ".trash/ep1.bag"):
+                    req = urllib.request.Request(
+                        base + "/bags/delete",
+                        data=json.dumps({"path": bad}).encode(),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with self.assertRaises(urllib.error.HTTPError):
+                        urllib.request.urlopen(req)
+                # Soft-delete completed bag to .trash, then empty trash
+                del_req = urllib.request.Request(
+                    base + "/bags/delete",
+                    data=json.dumps({"path": "demonstration/ep1.bag"}).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                self.assertTrue(json.load(urllib.request.urlopen(del_req))["ok"])
+                self.assertFalse(good_bag.exists())
+                self.assertTrue((self.root / "bags/.trash/demonstration/ep1.bag").exists())
+                empty_req = urllib.request.Request(
+                    base + "/bags/empty-trash",
+                    data=b"{}",
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                self.assertEqual(json.load(urllib.request.urlopen(empty_req))["removed"], 1)
+                self.assertTrue(active_bag.exists())
                 for method, path in [
                     ("GET", "/start-vr"),
                     ("POST", "/status"),
@@ -157,6 +196,47 @@ class CaptureTest(unittest.TestCase):
             (self.run / "inhibit").touch()
             link.next_check = 0
             self.assertTrue(link.unavailable())
+            (self.run / "inhibit").unlink()
+            (self.run / "estop").touch()
+            link.next_check = 0
+            self.assertTrue(link.unavailable())
+            (self.run / "estop").unlink()
+            link.next_check = 0
+            self.assertFalse(link.unavailable())
+
+    def test_d_long_press_estop_toggle(self):
+        import listener
+
+        det = listener.DLongPressToggle(threshold_ns=700_000_000)
+        # Must see all-released first; startup held D does not trigger.
+        self.assertFalse(det.feed(0, (282, 282, 282, 1722), 1))
+        self.assertFalse(det.feed(1_000_000_000, (282, 282, 282, 1722), 1))
+        # Release -> standalone D hold >= 0.7s fires exactly once until released.
+        self.assertFalse(det.feed(1_100_000_000, (282, 282, 282, 282), 1))
+        self.assertFalse(det.feed(1_200_000_000, (282, 282, 282, 1722), 1))
+        self.assertFalse(det.feed(1_850_000_000, (282, 282, 282, 1722), 1))
+        self.assertTrue(det.feed(1_900_000_000, (282, 282, 282, 1722), 1))
+        self.assertFalse(det.feed(3_000_000_000, (282, 282, 282, 1722), 1))
+        # Release and hold D again -> fires second time (clear estop).
+        self.assertFalse(det.feed(3_100_000_000, (282, 282, 282, 282), 1))
+        self.assertFalse(det.feed(3_200_000_000, (282, 282, 282, 1722), 1))
+        self.assertTrue(det.feed(3_900_000_000, (282, 282, 282, 1722), 1))
+        # Pressing C together with D (factory C+D stop) cancels standalone D hold.
+        self.assertFalse(det.feed(4_000_000_000, (282, 282, 282, 282), 1))
+        self.assertFalse(det.feed(4_100_000_000, (282, 282, 282, 1722), 1))
+        self.assertFalse(det.feed(4_400_000_000, (282, 282, 1722, 1722), 1))
+        self.assertFalse(det.feed(5_500_000_000, (282, 282, 282, 1722), 1))
+        # Estop blocks start-vr / record-start in dispatch.allowed, but allows record-stop.
+        common.write_json(
+            self.run / "state.json",
+            dict(time=time.time(), eligible=True, vr_present=False, vr_ready=True, record="录制中"),
+        )
+        (self.run / "estop").touch()
+        with self.assertRaises(ValueError):
+            dispatch.allowed("start-vr")
+        with self.assertRaises(ValueError):
+            dispatch.allowed("record-start")
+        dispatch.allowed("record-stop")
 
     def test_hold_requires_recent_actual_feedback(self):
         sys.path.insert(0, str(common.OPERATE / "kuavo_quest_head"))

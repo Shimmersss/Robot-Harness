@@ -5,95 +5,388 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Kuavo 采集状态</title>
   <style>
-    body { background: #101719; color: #f3f6f5; font: 18px system-ui; margin: 1rem auto; max-width: 56rem; padding: 0 1rem; }
-    h1 { font-size: 1.3rem; }
-    img { width: 100%; max-height: 65vh; object-fit: contain; }
-    p { line-height: 1.5; overflow-wrap: anywhere; }
+    body { background: #101719; color: #f3f6f5; font: 17px system-ui, sans-serif; margin: 0.8rem auto; max-width: 56rem; padding: 0 0.9rem 2rem; }
+    h1 { font-size: 1.25rem; margin: 0.3rem 0 0.6rem; }
+    h2 { font-size: 1.05rem; margin: 0; }
+    img { width: 100%; max-height: 60vh; object-fit: contain; background: #090d0e; border-radius: 6px; }
+    p { line-height: 1.5; overflow-wrap: anywhere; margin: 0.5rem 0; }
     small { color: #b5c9c5; }
+    .card { background: #172326; border: 1px solid #26393e; border-radius: 8px; padding: 0.75rem 0.9rem; margin-top: 0.9rem; }
+    .card-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; }
+    .btn { background: #264147; color: #f3f6f5; border: 1px solid #3c626a; border-radius: 6px; padding: 0.38rem 0.75rem; font-size: 0.92rem; cursor: pointer; }
+    .btn-danger { background: #5c2323; border-color: #8f3a3a; color: #ffdede; }
+    .btn:disabled { opacity: 0.45; }
+    .guide-list { margin: 0.6rem 0 0; padding-left: 1.25rem; line-height: 1.65; }
+    .guide-list li { margin-bottom: 0.35rem; }
+    .kbd { display: inline-block; background: #223438; border: 1px solid #3c5d64; border-radius: 4px; padding: 0.05rem 0.38rem; font-weight: bold; color: #b9f3e4; }
+    .warn-box { background: #2e2416; border: 1px solid #6e5226; border-radius: 6px; padding: 0.5rem 0.7rem; margin-top: 0.6rem; color: #ffe3b3; font-size: 0.92rem; line-height: 1.55; }
+    .estop-banner { background: #7a1818; border: 2px solid #ff6b6b; border-radius: 8px; padding: 0.65rem 0.85rem; margin: 0.5rem 0; color: #fff0f0; font-weight: bold; }
+    .bag-item { display: flex; justify-content: space-between; align-items: center; gap: 0.6rem; padding: 0.55rem 0; border-top: 1px solid #24363b; flex-wrap: wrap; }
+    .bag-meta { font-size: 0.88rem; color: #b5c9c5; }
+    .bag-name { font-weight: bold; word-break: break-all; }
+    .bag-msg { font-size: 0.9rem; color: #9be0cf; margin: 0.45rem 0 0; }
   </style>
 </head>
 <body>
   <h1>Kuavo 采集状态</h1>
+  <div id="estopBanner" class="estop-banner" style="display:none">【全机快速急停锁定中】双臂已锁死、双腿零速刹停回 stance · 再次单独长按 D 键约 0.7 秒解除</div>
   <p id="status">正在连接</p>
-  <img id="video" hidden alt="头部主画面和左右腕相机">
+  <img id="video" hidden style="display:none" alt="头部主画面和左右腕相机">
   <p id="result"></p>
   <small id="stamp"></small>
+
+  <div class="card">
+    <div class="card-head">
+      <h2>傻瓜式录制教程</h2>
+      <button type="button" class="btn" id="toggleGuide">展开教程</button>
+    </div>
+    <div id="guideBody" style="display:none">
+      <ol class="guide-list">
+        <li><b>准备与站立</b>：确认吊架拉紧、实体急停释放并拿在手里、Quest 3 已插好下位机 USB 线。松开 A–D 键，拨杆 <span class="kbd">E左 F右</span> 短按 <span class="kbd">C</span>（等 15–20 秒屈腿稳定），再短按 <span class="kbd">C</span> 站稳（上方状态变为 <code>stance</code>）。</li>
+        <li><b>进入 VR</b>：先<b>戴上 Quest 3 保持亮屏</b>并拿好双手柄。松开 A–D 键，拨杆切到 <span class="kbd">E中 F左</span>，短按 <span class="kbd">B</span>。等 15–25 秒看到头显三路画面、听见机身单音（状态变为 <code>VR 输入正常</code>）。</li>
+        <li><b>开始录制</b>：松开 A–D 键，拨杆切到 <span class="kbd">E左 F中</span>，短按 <span class="kbd">B</span>（听见双高音、页显 <code>录制中</code>）。在 Quest 内按 <span class="kbd">左X + 右A</span> 接管双臂开始演示（双手前扳机控制灵巧手抓取）。</li>
+        <li><b>结束保存</b>：演示完，保持 <span class="kbd">E左 F中</span>，短按 <span class="kbd">D</span>（听见下降两音、页显 <code>已保存</code>）。继续录下一条直接再按 <span class="kbd">B</span> 即可。</li>
+        <li><b>退出 VR</b>：结束采集前，先把手柄垂回身侧再按 <span class="kbd">左X + 右A</span> 放下双臂；松开 A–D 键，切回 <span class="kbd">E中 F左</span>，短按 <span class="kbd">D</span>（若还在录会自动先锁臂再保存）。</li>
+        <li><b>全机快速急停 / 解除</b>：任意拨杆位置，<b>单独长按 <span class="kbd">D</span> 键约 0.7 秒</b>（无需等松手，立即生效）→ ① 双臂 50ms 内原地锁死并中断预设手臂轨迹；② 双腿立即下发零速并由 MPC 平稳刹停回 <code>stance</code> 站定（走路时自动收脚不会失衡摔倒），期间禁止新接管（三声低音 + 顶部红条 + Quest 红字提示）。排险后<b>再次单独长按 <span class="kbd">D</span> 键 0.7 秒</b>解除（双臂仍保持锁定，需人工重按 <span class="kbd">左X + 右A</span> 接管；若之前是在行走中急刹，解除后可在 <span class="kbd">E中 F中</span> 短按一次 <span class="kbd">D</span> 同步原厂状态回 <code>stance</code>）。</li>
+        <li><b>停控收工</b>：确认吊架承重安全，<b>先按住 <span class="kbd">D</span> 不松再补按 <span class="kbd">C</span></b> 一起长按 1.5 秒退出控制器（状态回到 <code>initial</code>），再关电。</li>
+      </ol>
+      <div class="warn-box">
+        <b>三级安全防护与三条铁律：</b><br>
+        • <b>一级（全机安全急刹，不摔倒）</b>：任意拨杆<b>单独长按 <span class="kbd">D</span> 0.7 秒</b> → 锁臂 + 双腿平稳刹停回站立，给你争取时间去拍实体急停；触发时请松开摇杆。<br>
+        • <b>二级（软件停控，全身卸力）</b>：<b>先按 <span class="kbd">D</span> 再补按 <span class="kbd">C</span> 长按 1.5 秒</b> → 杀控制器卸力（必须吊架拉紧）。<br>
+        • <b>终极（硬线实体急停，不可替代）</b>：机身/线控红蘑菇头 → 直接断驱动供电；控制器死机或剧烈异常时第一时间拍实体急停！<br>
+        • <b>日常铁律</b>：① 拨动 E/F 拨杆前必须松开全部 A–D 面键；② 误拔过 Quest USB 线导致头显画面定格时，按 <span class="kbd">E中 F左 + D</span> 退 VR 再按 <span class="kbd">B</span> 重进即可恢复。
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <h2>Bag 录制管理</h2>
+      <div>
+        <button type="button" class="btn" id="refreshBags">刷新列表</button>
+        <button type="button" class="btn btn-danger" id="emptyTrash" style="display:none">清空回收站</button>
+      </div>
+    </div>
+    <p class="bag-msg" id="bagMsg">正在加载已录制的 bag...</p>
+    <div id="bagList"></div>
+  </div>
+
   <script>
-    const statusNode = document.getElementById("status");
-    const image = document.getElementById("video");
-    const result = document.getElementById("result");
-    let lastStatus = 0, lastFrame = 0, imageUrl = "", videoEnabled = true;
+    (function () {
+      var statusNode = document.getElementById("status");
+      var estopBanner = document.getElementById("estopBanner");
+      var image = document.getElementById("video");
+      var result = document.getElementById("result");
+      var stampNode = document.getElementById("stamp");
+      var guideBtn = document.getElementById("toggleGuide");
+      var guideBody = document.getElementById("guideBody");
+      var refreshBagsBtn = document.getElementById("refreshBags");
+      var emptyTrashBtn = document.getElementById("emptyTrash");
+      var bagMsg = document.getElementById("bagMsg");
+      var bagList = document.getElementById("bagList");
+      var lastStatus = 0;
+      var lastFrame = 0;
+      var videoEnabled = true;
+      var lastKnownBag = "";
 
-    async function read(path) {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 1500);
-      try {
-        const response = await fetch(path, { signal: controller.signal, cache: "no-store" });
-        if (!response.ok) throw new Error(String(response.status));
-        if (path === "/status") return await response.json();
-        return response.status === 204 ? null : await response.blob();
-      } finally {
-        clearTimeout(timeout);
+      function nowMs() {
+        return new Date().getTime();
       }
-    }
 
-    async function pollStatus() {
-      try {
-        const state = await read("/status");
-        videoEnabled = state.video_enabled;
-        if (state.time) {
-          const updated = new Date(state.time * 1000).toLocaleTimeString();
-          document.getElementById("stamp").textContent = "最后更新 " + updated;
+      function setHidden(el, hide) {
+        el.hidden = hide;
+        el.style.display = hide ? "none" : "block";
+      }
+
+      function formatTime(sec) {
+        var d = new Date(sec * 1000);
+        if (d.toLocaleTimeString) {
+          return d.toLocaleTimeString();
         }
-        if (state.unknown) throw new Error("状态过期");
-        const vr = state.vr_ready ? "输入正常" : state.vr_present ? "等待输入" : "未运行";
-        statusNode.textContent = [
-          state.enabled ? "按键已启用" : "按键只记录",
-          "H12 " + (state.h12 ? "在线" : "断流"), state.factory,
-          "USB " + state.usb, "IK " + (state.ik ? "在线" : "离线"), "VR " + vr,
-          "双臂 " + state.arm_mode, state.record, "剩余 " + state.free_gib + " GiB"
-        ].join(" · ");
-        const interrupted = (state.interrupted || []).map(path => "录制中断 " + path);
-        result.textContent = [state.task, state.bag, state.result && state.result.message]
-          .concat(interrupted).filter(Boolean).join(" · ");
-        lastStatus = Date.now();
-      } catch {
-        lastStatus = 0;
-      } finally {
-        setTimeout(pollStatus, 700);
+        return d.toTimeString().slice(0, 8);
       }
-    }
 
-    async function pollFrame() {
-      try {
-        const blob = videoEnabled ? await read("/frame.jpg") : null;
-        if (blob) {
-          const previous = imageUrl;
-          imageUrl = URL.createObjectURL(blob);
-          image.src = imageUrl;
-          if (previous) URL.revokeObjectURL(previous);
-          lastFrame = Date.now();
+      function formatDateTime(sec) {
+        var d = new Date(sec * 1000);
+        function pad(n) { return n < 10 ? "0" + n : String(n); }
+        return (
+          pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " +
+          pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds())
+        );
+      }
+
+      function request(path, responseType, onDone) {
+        var done = false;
+        var xhr = new XMLHttpRequest();
+        function finish(err, status, body) {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          onDone(err, status, body);
+        }
+        var timer = setTimeout(function () {
+          try { xhr.abort(); } catch (e) {}
+          finish(new Error("timeout"), 0, null);
+        }, 2000);
+        try {
+          xhr.open("GET", path + "?_=" + nowMs(), true);
+          if (responseType) {
+            xhr.responseType = responseType;
+          }
+          xhr.onreadystatechange = function () {
+            if (xhr.readyState !== 4) return;
+            if (xhr.status >= 200 && xhr.status < 300) {
+              finish(null, xhr.status, responseType ? xhr.response : xhr.responseText);
+            } else {
+              finish(new Error(String(xhr.status)), xhr.status, null);
+            }
+          };
+          xhr.onerror = function () {
+            finish(new Error("network"), 0, null);
+          };
+          xhr.send();
+        } catch (e) {
+          finish(e, 0, null);
+        }
+      }
+
+      function postJson(path, payload, onDone) {
+        var done = false;
+        var xhr = new XMLHttpRequest();
+        function finish(err, status, body) {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          onDone(err, status, body);
+        }
+        var timer = setTimeout(function () {
+          try { xhr.abort(); } catch (e) {}
+          finish(new Error("timeout"), 0, null);
+        }, 5000);
+        try {
+          xhr.open("POST", path, true);
+          xhr.setRequestHeader("Content-Type", "application/json");
+          xhr.onreadystatechange = function () {
+            if (xhr.readyState !== 4) return;
+            finish(null, xhr.status, xhr.responseText);
+          };
+          xhr.onerror = function () {
+            finish(new Error("network"), 0, null);
+          };
+          xhr.send(JSON.stringify(payload || {}));
+        } catch (e) {
+          finish(e, 0, null);
+        }
+      }
+
+      function renderBags(data) {
+        var bags = (data && data.bags) || [];
+        var trashCount = (data && data.trash_count) || 0;
+        if (trashCount > 0) {
+          emptyTrashBtn.style.display = "inline-block";
+          emptyTrashBtn.textContent = "清空回收站 (" + trashCount + ")";
         } else {
-          lastFrame = 0;
+          emptyTrashBtn.style.display = "none";
         }
-      } catch {
-        lastFrame = 0;
-      } finally {
-        setTimeout(pollFrame, 330);
-      }
-    }
+        bagList.innerHTML = "";
+        if (!bags.length) {
+          bagMsg.textContent = "当前没有已保存的 bag。";
+          return;
+        }
+        bagMsg.textContent = "共 " + bags.length + " 条录制（删除会先移入回收站，防误删）：";
+        for (var i = 0; i < bags.length; i++) {
+          (function (item) {
+            var row = document.createElement("div");
+            row.className = "bag-item";
 
-    function refreshVisibility() {
-      if (Date.now() - lastStatus > 2200) {
-        statusNode.textContent = "状态未知";
-        result.textContent = "";
+            var info = document.createElement("div");
+            var title = document.createElement("div");
+            title.className = "bag-name";
+            title.textContent = item.name;
+            var meta = document.createElement("div");
+            meta.className = "bag-meta";
+            meta.textContent =
+              item.task + " · " + item.size_mib + " MiB · " + formatDateTime(item.mtime) +
+              (item.active ? " · 录制中" : "");
+            info.appendChild(title);
+            info.appendChild(meta);
+
+            var delBtn = document.createElement("button");
+            delBtn.type = "button";
+            delBtn.className = "btn btn-danger";
+            delBtn.textContent = item.active ? "录制中" : "删除";
+            if (item.active) {
+              delBtn.disabled = true;
+            } else {
+              delBtn.onclick = function () {
+                if (!window.confirm("确认删除这条录制？\n" + item.path + "\n（将先移入回收站）")) {
+                  return;
+                }
+                delBtn.disabled = true;
+                delBtn.textContent = "删除中...";
+                postJson("/bags/delete", { path: item.path }, function (err, code, text) {
+                  if (err || code !== 200) {
+                    var reason = err ? err.message : text;
+                    try {
+                      var parsed = JSON.parse(text);
+                      if (parsed && parsed.error) reason = parsed.error;
+                    } catch (e) {}
+                    bagMsg.textContent = "删除失败：" + reason;
+                    delBtn.disabled = false;
+                    delBtn.textContent = "删除";
+                    return;
+                  }
+                  loadBags("已删除（移入回收站）：" + item.name);
+                });
+              };
+            }
+            row.appendChild(info);
+            row.appendChild(delBtn);
+            bagList.appendChild(row);
+          })(bags[i]);
+        }
       }
-      image.hidden = Date.now() - lastFrame > 1500;
-    }
-    setInterval(refreshVisibility, 200);
-    document.addEventListener("visibilitychange", refreshVisibility);
-    pollStatus();
-    pollFrame();
+
+      function loadBags(notice) {
+        request("/bags", "", function (err, code, text) {
+          if (err || code !== 200) {
+            bagMsg.textContent = "读取 bag 列表失败，请点击刷新重试。";
+            return;
+          }
+          try {
+            var data = JSON.parse(text);
+            renderBags(data);
+            if (notice) {
+              bagMsg.textContent = notice;
+            }
+          } catch (e) {
+            bagMsg.textContent = "解析 bag 列表失败。";
+          }
+        });
+      }
+
+      guideBtn.onclick = function () {
+        var open = guideBody.style.display !== "none";
+        guideBody.style.display = open ? "none" : "block";
+        guideBtn.textContent = open ? "展开教程" : "收起教程";
+      };
+
+      refreshBagsBtn.onclick = function () {
+        bagMsg.textContent = "正在刷新...";
+        loadBags("");
+      };
+
+      emptyTrashBtn.onclick = function () {
+        if (!window.confirm("确认永久清空回收站里的所有 bag？此操作无法撤销。")) {
+          return;
+        }
+        emptyTrashBtn.disabled = true;
+        postJson("/bags/empty-trash", {}, function (err, code, text) {
+          emptyTrashBtn.disabled = false;
+          if (err || code !== 200) {
+            bagMsg.textContent = "清空回收站失败。";
+            return;
+          }
+          var removed = 0;
+          try { removed = JSON.parse(text).removed || 0; } catch (e) {}
+          loadBags("已永久清空回收站（释放 " + removed + " 个文件）。");
+        });
+      };
+
+      function pollStatus() {
+        request("/status", "", function (err, code, text) {
+          try {
+            if (err || code !== 200) {
+              throw err || new Error(String(code));
+            }
+            var state = JSON.parse(text);
+            videoEnabled = state.video_enabled !== false;
+            if (state.time) {
+              stampNode.textContent = "最后更新 " + formatTime(state.time);
+            }
+            if (state.unknown) {
+              throw new Error("状态过期");
+            }
+            estopBanner.style.display = state.estop ? "block" : "none";
+            var vr = state.vr_ready ? "输入正常" : state.vr_present ? "等待输入" : "未运行";
+            statusNode.textContent = [
+              state.estop ? "快速急停锁定" : (state.enabled ? "按键已启用" : "按键只记录"),
+              "H12 " + (state.h12 ? "在线" : "断流"),
+              state.factory,
+              "USB " + state.usb,
+              "IK " + (state.ik ? "在线" : "离线"),
+              "VR " + vr,
+              "双臂 " + state.arm_mode,
+              state.record,
+              "剩余 " + state.free_gib + " GiB"
+            ].join(" · ");
+            var items = [];
+            if (state.task) items.push(state.task);
+            if (state.bag) items.push(state.bag);
+            if (state.result && state.result.message) items.push(state.result.message);
+            var interrupted = state.interrupted || [];
+            for (var i = 0; i < interrupted.length; i++) {
+              items.push("录制中断 " + interrupted[i]);
+            }
+            result.textContent = items.join(" · ");
+            if (state.bag && state.bag !== lastKnownBag) {
+              lastKnownBag = state.bag;
+              loadBags("");
+            }
+            lastStatus = nowMs();
+          } catch (e) {
+            lastStatus = 0;
+          }
+          setTimeout(pollStatus, 700);
+        });
+      }
+
+      function pollFrame() {
+        if (!videoEnabled) {
+          lastFrame = 0;
+          setTimeout(pollFrame, 330);
+          return;
+        }
+        var done = false;
+        function finish(ok) {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          image.onload = null;
+          image.onerror = null;
+          if (ok && image.naturalWidth > 0) {
+            lastFrame = nowMs();
+          } else {
+            lastFrame = 0;
+          }
+          setTimeout(pollFrame, 330);
+        }
+        var timer = setTimeout(function () {
+          finish(false);
+        }, 1500);
+        image.onload = function () { finish(true); };
+        image.onerror = function () { finish(false); };
+        image.src = "/frame.jpg?_=" + nowMs();
+      }
+
+      function refreshVisibility() {
+        var now = nowMs();
+        if (now - lastStatus > 2200) {
+          statusNode.textContent = "状态未知";
+          result.textContent = "";
+        }
+        setHidden(image, now - lastFrame > 1500);
+      }
+
+      setInterval(refreshVisibility, 200);
+      if (document.addEventListener) {
+        document.addEventListener("visibilitychange", refreshVisibility);
+      }
+      pollStatus();
+      pollFrame();
+      loadBags("");
+    })();
   </script>
 </body>
 </html>

@@ -1,5 +1,102 @@
 # WORKLOG
 
+## 2026-11-30 · 升级长按 D 为全机受控急刹（锁臂 + 中断手臂轨迹 + 双腿零速回 stance）并写入页面教程
+
+- 核实下位机原生接口与 `kuavo_humanoid_sdk` `stance()` 实现：`/cmd_vel`（`geometry_msgs/Twist`）、`/humanoid_switch_gait_by_name`（`kuavo_msgs/switchGaitByName`）、`/humanoid_stop_single_step_control`（`std_srvs/Empty`）、`/interrupt_arm_traj` 及 `/bezier`、`/cubic_spline` 停止轨迹服务（`std_srvs/Trigger`）。
+- 升级 `pipeline/operate/h12/listener.py`：长按 `D`（≥ 0.7s）触发快速急停且 `mpc` 活跃时，除写入 `estop` 文件 50ms 内锁死双臂外，后台异步线程立即连发零速 `/cmd_vel = 0` + 请求步态 `"stance"` + 取消单步与预设手臂轨迹；锁定期间持续压零速（非 `stance` 时补发 `"stance"`），不卸力、不干扰原厂 `C+D` 停控；再次单独长按 `D`（≥ 0.7s）解除并停止发送，双臂保持锁定、双腿保持站立。
+- 同步更新 `pipeline/operate/h12/preview.html`：升级顶部急停红条并在「傻瓜式录制教程」中完整补充全机快速急停与三级安全防护说明（`node --check` 通过）。
+- 同步部署下位机并仅重启 `kuavo-h12-capture.service` 与 `kuavo-h12-preview.service`：三个服务均 `active`，`/status` 返回 `route_approved=true`、`eligible=true`、`estop=false`，下位机 `test_capture.py` **10/10 通过**。
+- 尚未验证：现场实按长按 `D` 触发/解除全机急刹（站立态、VR 跟随态，以及若需验证的行走低速急刹）、以及 `QUEST_CAMERA_LAYOUT` 头显内两手画中画位置与左右顺序。
+
+## 2026-11-30 · 实现 H12 单独长按 D 快速急停锁定与再长按 D 解除
+
+- 按现场需求，在不改动原厂 `~/kuavo-ros-opensource/` 代码的前提下，在项目层实现“任意拨杆单独长按 `D`（≥ 0.7s）快速急停锁定、再次单独长按 `D` 解除”：
+  - `pipeline/operate/h12/listener.py` 新增 `DLongPressToggle`（必须从全松进入、仅 `D` 按下达到 0.7s 瞬间立即触发且防连发；若同时按下 `C` 等其他面键则取消判定，不影响原厂 `C+D` 停控，触发时清空短按缓存避免松手误触保存/退 VR），通过独立锁文件 `~/kuavo_vla/.h12-capture/estop` 切换状态，触发播三低音、解除播上行两音。
+  - `pipeline/operate/kuavo_quest_head/capture_link.py` 检查 `estop` 文件，进入急停后 50ms 内撤销跟随并原地锁臂（机器人保持站立不卸力）；解除后双臂仍保持 `hold` 锁定，须人工重按 `X+A` 或双手 OK 接管。
+  - `pipeline/operate/h12/dispatch.py` 在 `estop` 存在时拦截 `start-vr` / `record-start`，仍允许 `stop-vr` / `record-stop`。
+  - `pipeline/operate/h12/preview.html` 顶部新增红色急停锁定横幅并在「傻瓜式录制教程」补充说明；`pipeline/operate/quest_usb_video/sender.py` 在头显顶部状态条叠加 `ESTOP LOCKED (HOLD D)`。
+- 同步部署下位机并仅重启 `kuavo-h12-capture.service` 与 `kuavo-h12-preview.service`，三个服务均 `active`，`/status` 返回 `"estop": false`，下位机 `test_capture.py` **10/10 全部通过**（含新增 `test_d_long_press_estop_toggle` 与 `CaptureLink` 的 `estop` 回归）。
+- 尚未验证：现场实按 H12 长按 `D` 触发/解除急停（含 VR 跟随中锁臂与解除后不自动跟随）、以及新 `QUEST_CAMERA_LAYOUT` 头显内两手位置与左右顺序。
+
+## 2026-11-30 · Quest 腕部画中画布局调整及 H12 页面新增教程与 Bag 管理
+
+- 完成三项现场易用性改造并同步部署下位机（未改动原厂服务与机器人控制节点）：
+  1. Quest 腕部视角改至左下/右下：在 `pipeline/operate/quest_usb_video/composite.py` 新增 `QUEST_CAMERA_LAYOUT`（将双腕小窗由画布底部 `y=477` 调整至顶部 `y=56` 以抵消 Quest MR App 上下翻转），`sender.py` 使用该布局；H12 预览仍使用原 `CAMERA_LAYOUT` 保持左下/右下。下一次进入 VR 需现场复核头显内左右手位置。
+  2. H12 页面新增「傻瓜式录制教程」折叠卡片（`pipeline/operate/h12/preview.html`，全 ES5 兼容，`node --check` 通过），覆盖准备/站立、进 VR、开录、保存、退 VR、停控及三条安全铁律。
+  3. H12 页面新增「Bag 录制管理」：在 `pipeline/operate/h12/preview.py` 新增 `GET /bags`、`POST /bags/delete`（严格限制 `bags/<task>/*.bag` 两级普通文件，禁止删 `.bag.active` 和当前录制文件，软删移入 `bags/.trash/` 防误删）与 `POST /bags/empty-trash`；仍拒绝一切机器人控制接口。
+- 重启 `kuavo-h12-preview.service` 后实测：`GET /bags` 正常列出 8 个已录制 bag，`GET /frame.jpg` 返回 HTTP 200（23.7 KB），下位机 `test_capture.py` 9/9 通过（含新增路径遍历、`.bag.active` 拦截、软删与清空回收站测试）。
+- 尚未验证：新 `QUEST_CAMERA_LAYOUT` 在 Quest 头显内的实际位置与左右顺序、H12 页面实机点击删除与教程展开效果。
+
+## 2026-11-30 · H12 预览负载采样与 Quest／H12 断流锁臂实机验收通过
+
+- 音频双回退修复部署与验证：在 `pipeline/operate/h12/listener.py` 的 `tone()` 中按 `[device, "plughw:CARD=Device,DEV=0", "default"]` 依次回退，同步下位机并重启 `kuavo-h12-capture.service` 后零 `aplay` 报错，`test_capture.py` 9/9 通过。
+- 预览负载采样（`~/kuavo_vla/h12_benchmarks/20261130-201211/`，同站立姿态各 60 秒只读对比）：
+  - `preview-on`（H12 实机全程拉三路 JPEG，结束时 `requested_age=0.13s`）：MPC `463.27 Hz`（27,826 条，最大间隔 `25.3 ms`），控制器超时日志 `0` 条，CPU 忙碌率 `40.5%`。
+  - `preview-off`（停止预览服务）：MPC `448.35 Hz`（26,928 条，最大间隔 `13.9 ms`），控制器超时日志 `0` 条，CPU 忙碌率 `42.0%`。结论：机上预览编码不构成控制负载瓶颈，无需迁往上位机或降级。
+- 故障断流锁臂实机演练（吊架保护下，同一 VR 会话完成）：
+  - `20:22:02` `E中F左 + B` 进入项目 USB VR（`20:22:36` 连通，USB WebRTC RTT `2–27 ms`），按 `X+A` 接管双臂。
+  - **Quest USB 拔线（2A）**：`20:24:04` 拔线后 `VR就绪=False`，双臂原地锁定无异常运动；`20:24:28` 插回后骨骼与手柄自动恢复（`VR就绪=True`），重连后不自动跟随，按 `X+A` 人工重新接管正常。实测边界：物理拔掉 USB 会销毁 ADB reverse / Gnirehtet 视频隧道，插回后头显端视频定格不自动重建，需退出并重进 VR 重建视频。
+  - **H12 关机断流（2B）**：`20:25:50` 关机触发 `SBUS=0`、`VR就绪=False`，双臂立即撤销跟随原地锁定；`20:26:15` 重新开机恢复 `SBUS=1`，`h12_epoch` 变更，重连后保持锁定不自动跟随。
+  - **退出与防重复**：`20:26:45` `E中F左 + D` 退出 VR，实测锁臂反馈 `success: True`（最大误差 `1.21°` ≤ 2°），干净退出无残留进程，零 `aplay` 报错；`20:27:02` 重复按 `stop-vr` 安全返回“没有可退出的项目会话”。退后 28 轴电机故障码全 `0.0`。
+- 尚未验证：纯离线冷启动（关 H12 与机器人现场 Wi-Fi 全流程采集）、回退脚本实机演练（备份目录 `/home/lab/kuavo_vla/h12-backup-tx5jFZpH`）。
+
+## 2026-11-30 · 带双臂/手指动作录制与录制中直接退出 VR 自动保存验收通过
+
+- 20:00 整机开机后按原厂流程站稳（`factory=stance, eligible=true`），全程无 Mac 使用 H12 实体键完成带动作录制与“录制中直接退出 VR”验收：
+  - `20:03:11` `E中F左 + B` 进入项目 USB VR（`20:03:45` `Quest 已连通`）→ `20:03:55` `E左F中 + B` 开始录制 `demonstration_20261130-200402-538048224.bag`（`390.6 MB`）→ 期间按 `X+A` 接管双臂并执行双臂与灵巧手动作。
+  - `20:05:44` 录制中直接按 `E中F左 + D`（`stop-vr`）：先登记退出并禁止接管 → `20:05:45` 锁臂实测反馈通过（`success: True`，实测关节和桥接目标相对锁定角最大误差 `1.01°`）→ `20:05:46` 停止 VR 与 Gnirehtet → `20:05:54` 自动收尾并保存 bag（`action=stop-vr, ok=true`）。
+  - `check_bag.py --require-continuous --require-actions` **全部通过**：录制时长 `104.693 秒`，三路相机共同覆盖 `104.620 秒`（头 `14.99 Hz` 1569 条、左腕 `15.00 Hz` 1571 条、右腕 `15.00 Hz` 1571 条），`/sensors_data_raw` `985.59 Hz`、`/dexhand/state` `192.42 Hz`、`/kuavo_arm_traj` `91.52 Hz`（7089 条）、`/control_robot_hand_position` `93.58 Hz`（9574 条）、`/sensor_data_motor/motor_error_code` `985.59 Hz`。退后无残留进程，28 轴电机故障码全 `0.0`。
+- 现场确认：Quest VR 与 H12 网页双端主视角均为正方向；本次 104.693 秒录制期间已实测 H12 断网与恢复，录制全程连续不断、最终仍为同一份完整 bag；冷启动无交互登录时 `/run/user/1000/pulse` 不存在导致 `audio_device="default"` 报 `Unknown PCM default`（而在有 PulseAudio 会话时硬件口报 busy），已在 `pipeline/operate/h12/listener.py` 改为 `device`、`plughw:CARD=Device,DEV=0`、`default` 自动回退。
+- 尚未验证：纯离线冷启动、H12/Quest 断流锁臂实机演练、负载采样 `benchmark.py` 及回退。
+
+## 2026-11-30 · 无 Mac H12 4 步采集闭环首次走通与主视角方向拆分修复
+
+- 现场反馈 H12 浏览器中头部主视角上下颠倒 180°；首次在共享 `composite.py` 旋转 `head` 后，现场实测确认 Quest MR App 渲染端自带 180° 翻转导致 VR 内反倒。随后在 `composite.py` 增加 `rotate_head=False` 参数：`sender.py`（Quest 推流）保持不旋转，`preview.py` 与 `preview_frame.py`（H12 浏览器预览）单独启用 `rotate_head=True`，使 Quest VR 与 H12 网页同时正方向，原始 ROS 话题与 bag 方向不变；已同步下位机，重启 `kuavo-h12-preview.service`，`test_capture.py` 9/9 通过。
+- 站立前排障记录：19:26 首次拉起控制器因 RUIWO 电机总线超时（`BM_ERROR_BUSTIMEOUT`）退出；19:36 二次启动时 `EcMasterJobTask` 偶发段错误退出；复位至 `initial` 后再次拉起正常屈腿，28 轴电机故障码全 `0.0`，通过 H12 原厂流程（`E左F右 + C`）成功站稳（`factory=stance`、`eligible=true`、`mpc=true`）。
+- 无 Mac 4 步采集闭环实机验收（全程由 H12 实体键触发，零 `aplay` 报错）：
+  - 19:43:38 `E中F左 + B` 一键进入项目 USB VR 成功（`vr_ready=true, ik=true, bones=true, joystick=true, arm_mode=hold`）；19:47:29 `E中F左 + D` 退出 VR 成功，实测锁臂反馈 `success: True`（实测关节和桥接目标相对锁定角最大误差 `0.87°`）。
+  - 19:47:39 `E中F左 + B` 重进新版 USB VR（19:48:09 `Quest 已连通`）→ 19:48:14 `E左F中 + B` 开录 → 19:48:40 `E左F中 + D` 保存成功（`/home/lab/kuavo_vla/bags/demonstration/demonstration_20261130-194821-198289336.bag`，75.9 MB）。
+  - `check_bag.py --require-continuous` **通过**：时长 `18.408 秒`，三路相机共同覆盖 `18.325 秒`（头 `14.82 Hz`、左腕 `15.00 Hz`、右腕 `15.00 Hz`），`/sensors_data_raw` `967.86 Hz`、`/dexhand/state` `196.78 Hz`、`/control_robot_hand_position` `100.01 Hz`、`/sensor_data_motor/motor_error_code` `967.93 Hz`。因本轮未按 `X+A` 接管双臂，`/kuavo_arm_traj` 为 0 条（`--require-actions` 待带动作录制验收）；19:48:47 `E中F左 + D` 退出时项目 VR 进程干净停止，因未进入跟随无桥接目标，`capture_hold_status` 如实返回 `未确认锁定模式或桥接目标`。退后无残留 VR/录制进程，28 轴电机故障码全 `0.0`。
+- 尚未验证：带双臂/手指动作的录制（`--require-actions`）、录制中直接按 `E中F左 + D` 退出并自动保存、Mac/H12 并发请求、录制中 H12 断网再恢复、离线冷启动、机身提示音听感确认、H12/Quest 断流锁臂、负载采样 `benchmark.py` 及回退。
+
+## 2026-11-28 · 人工关卡站立、H12 预览现场验收与无 Mac 启动 VR 链路排障
+
+- 现场确认 H12 浏览器打开 `http://192.168.31.237:8765` 正常显示三路相机画面与采集状态。按原厂流程屈腿准备后，只读核查 `/joy_node/capture_state=stance`、28 轴电机故障码全 `0.0`、`/humanoid_controller/real_initial_start` 就绪；经用户当场确认安全站立，22:06 调用一次 `/humanoid_controller/real_initial_start` 成功，复查 `/hardware/is_ready=1`、`/state_estimate/estimate/is_stance=1.0`、MPC 约 499 Hz、`/status` 显示 `eligible=true`。
+- 经现场确认站稳与三路画面后，将下位机 `h12_capture.json` 设为 `enable_actions=true` 并仅重启 `kuavo-h12-capture.service`；随后在实机调试中定位并修复 4 项问题（代码已同步仓库与下位机，未改动原厂服务）：
+  1. 冷启后 `adb` 对 Quest 3 (`2833`) 报 `no permissions`：在下位机新增 `/etc/udev/rules.d/51-meta-quest.rules`（`MODE="0666", GROUP="plugdev"`）并重载，实测 `adb devices` 立即识别为 `Quest_3 (device)`。
+  2. H12 浏览器三路画面卡帧：`pipeline/operate/h12/preview.html` 去掉 `XHR blob + createObjectURL`，改为原生 `<img>` 单请求直接刷新（`node --check` 通过）。
+  3. 机身提示音 `aplay` 报 `Device or resource busy`（`lab` 用户 `pulseaudio` 占用 USB 声卡）：为 `kuavo-h12-capture.service` 添加 `Environment=XDG_RUNTIME_DIR=/run/user/1000`，下位机 `h12_capture.json` 的 `audio_device` 设为 `"default"`，重启后零 `aplay` 报错。
+  4. `pipeline/operate/quest_session.sh` 的 `verify_vr_stopped()` 误将原厂常驻节点 `/humanoid_quest_control_with_arm` 判为项目 VR 命令源残留：已修正为仅检查 `^/(quest_filtered_monitor|ik_ros_uni)$`。
+- 22:18:35 实测由 H12 实体键 `E中F左 + B` 触发无 Mac `start-vr --usb`：门控放行、Gnirehtet 与 USB 三路视频就绪、IK 与手柄路由建立并收到手柄帧；因 Quest 3 电量耗尽追踪数据断续，20 秒输入检查主动中止并干净清理所有 VR 进程（无 `verify_vr_stopped` 误报、无残留进程、无 `.bag.active`）。因 Quest 需充电，联调暂告一段落。
+- 尚未验证：Quest 充满电后的完整无 Mac 4 步闭环（进 VR → 开录 → 保存 → 退出 + `check_bag.py`）、录制中直接退出与 Mac 并发、Wi-Fi 断网隐藏/恢复、机身音频现场听感、H12/Quest 断流锁臂、负载采样 `benchmark.py` 及回退。回退备份目录仍为 `/home/lab/kuavo_vla/h12-backup-tx5jFZpH`。
+
+## 2026-11-28 · 修复 H12 预览页面旧浏览器兼容与冷启 `/dev/shm` 目录缺失
+
+- 整机冷重启后核查：原厂服务与两个项目 systemd 单元均正常自启，上位机三路相机话题恢复在线，`/joy_node/capture_state` 返回 `initial`。现场在 H12 浏览器打开 `http://192.168.31.237:8765` 持续停在静态“正在连接”，且实测 `/frame.jpg` 返回 204。
+- 定位三处原因并在仓库修复后同步下位机（保留最初备份 `/home/lab/kuavo_vla/h12-backup-tx5jFZpH`，未改动原厂服务）：
+  1. `pipeline/operate/h12/preview.html` 使用 ES2019 无参数 `catch {}` 及 `AbortController`，H12 旧版安卓浏览器报语法错误导致脚本未运行；已改写为 ES5 + `XMLHttpRequest` 兼容实现，本地 `node --check` 通过。
+  2. `pipeline/operate/h12/preview.py` 与 `pipeline/operate/quest_usb_video/preview_frame.py` 仅在启动时建 `/dev/shm/kuavo-h12-1000`，冷启后目录被清理导致 `local()` 报 `Errno 2`；已改为每次写入前 `mkdir(mode=0o700, parents=True, exist_ok=True)`。
+  3. `kuavo-h12-capture.service` 与 `kuavo-h12-preview.service` 将 `ROS_IP=kuavo_master` 改为 `ROS_HOSTNAME=kuavo_master`，消除 `invalid ROS_IP` 告警。
+- 重启两个项目服务后实测：`/frame.jpg` 返回 HTTP 200（`X-Fresh-Cameras: head,left_wrist,right_wrist`，`480x360` JPEG，24.8 KB，帧龄 0.05s），`/status` 返回完整状态且三路相机在线，服务日志零告警，`test_capture.py` 9/9 通过。
+- 尚未验证：H12 浏览器刷新后的现场画面显示与三路遮挡、重新站立后启用 `enable_actions=true` 的无 Mac 功能联调、断网/断流、负载与回退。
+
+## 2026-11-28 · 下位机安装 H12 采集与预览服务并验证 9/9 隔离测试
+
+- 经现场确认停控（21:50:15 原厂日志 `Trigger: stop From stance to initial`，核对控制器、MPC、VR 与录制均已退出），将仓库 `pipeline/operate` 与 `pipeline/record` 打包校验 SHA-256（`8eb21884e708555049616ba89e5e7488da1d1c4bca67a1b156e40d13ca62a72c`）上传至下位机独立暂存目录 `~/kuavo_vla/h12-stage-20261128`，以 `lab` 执行 `operate/h12/install.sh` 完成安装。回退备份目录：`/home/lab/kuavo_vla/h12-backup-tx5jFZpH`。
+- 写入 `~/kuavo_vla/operate/h12_capture.json`：保持 `enable_actions=false`，填入 1b 核准的 `approved_joy_subscribers`（`["/humanoid_sqp_mpc", "/humanoid_joy_control_auto_gait_with_vel", "/nodelet_manager"]`）与 `approved_channel_subscribers`（`["/nodelet_manager"]`），确认无线地址 `192.168.31.237:8765`、USB 音频设备 `plughw:CARD=Device,DEV=0`、可用磁盘 251 GiB。
+- 在维护窗口重启 `ocs2_h12pro_monitor.service` 后 3 秒就绪，实测 `/joy_node/capture_state` 返回 `success: True, message: "initial"`，`/h12pro_channel` 保持 `sbus_state=1`。启用并启动 `kuavo-h12-capture.service` 与 `kuavo-h12-preview.service`，三个服务均为 `active` 且两个项目服务为 `enabled`。
+- 实测预览服务 `http://192.168.31.237:8765/status` 返回 HTTP 200（`factory=initial`、`h12=true`、`route_approved=true`、`enabled=false`、`free_gib=250.7`）；只读边界检查 `POST /status` 返回 HTTP 501、`GET /api/start-vr` 返回 HTTP 404。在下位机运行 `python3 ~/kuavo_vla/operate/h12/test_capture.py`，9/9 项隔离回归全部通过（含只读 HTTP、锁臂近期反馈、相机过期与最新帧、中断 bag 副本恢复与连续性检查）。
+- 注意事项：重启 `ocs2_h12pro_monitor.service` 重启了 ROS Master，目前上位机三路相机节点尚未重新注册至新 Master（`rostopic list` 无相机话题）；两个项目 systemd 单元中 `ROS_IP=kuavo_master` 会打印 `invalid ROS_IP` 告警但节点 URI 仍为 `http://kuavo_master:<port>/`。
+- 尚未验证：上位机相机恢复在线后的 H12 Wi-Fi 三路预览、重新站立后 `/joy_node/capture_state=stance`、启用 `enable_actions=true` 的无 Mac 功能联调、离线音频/Quest 提示、断流锁臂、负载采样及回退。
+
+## 2026-11-28 · H12 阶段 1b 站立与项目 USB VR 态只记录验收通过
+
+- 接手路线 A 联调。通过 MeatShell 的 `leju xia` 只读复核：`/hardware/is_ready=1`、`/state_estimate/estimate/is_stance=1.0`、`/humanoid_mpc_observation` 约 455 Hz、28 轴电机故障码全 `0.0`；`joy_node`（PID `2034`）状态转换日志连续可追溯至 21:01:28 进入 `stance`；三份原厂文件 SHA-256 与 1a 核对一致；`/h12pro_channel` 有效（`sbus_state=1`）。
+- 1b-1（`stance` 态，项目 VR 未运行）：限时只读监听（`~/kuavo_vla/h12_1b_logs/stance_1b1_20261128-212212.log`）精确命中 `E中F左 + B` 短按 3 次（452.0 / 408.0 / 372.0 ms），换挡全程面键全松；`/joy` 全程全 0，原厂无状态转换或回调。
+- 1b-2（`stance` + 项目 USB VR 运行中，经用户确认启动 `quest_session.sh start-vr --usb`）：确认三路视频收包、骨骼帧活跃（`bone_active=True`）、`/kuavo_vla/arm_capture_mode=starting`、双臂底层模式 `[1.0, 1.0]`。限时只读监听（`~/kuavo_vla/h12_1b_logs/vr_1b2_20261128-214454.log`）在骨骼帧活跃期间精确命中 9 次短按：`E左F中 + B` ×3（184.1 / 212.0 / 224.0 ms）、`E左F中 + D` ×3（216.3 / 160.0 / 200.0 ms）、`E中F左 + D` ×3（187.7 / 188.0 / 212.0 ms）。`/joy` 全程全 0，原厂无状态转换，试按后站立与电机故障码正常。
+- 现场审核后的 `stance` / 项目 VR 订阅者基线：`/h12pro_channel` 为 `/joy_node`、`/nodelet_manager`；`/joy` 为 `/humanoid_sqp_mpc`、`/humanoid_joy_control_auto_gait_with_vel`、`/nodelet_manager`（进入项目 USB VR 后无新增订阅者）。
+- 尚未验证：下位机正式安装 `pipeline/operate/h12/`、原厂私有只读状态接口 `/joy_node/capture_state`、启用 `enable_actions=true` 后的无 Mac 功能联调、Wi-Fi 预览、机身音频、断流锁臂与回退。
+
 ## 2026-11-21 · H12 无 Mac 迁移进度验收（Mac 侧）
 
 - 结论：未达到验收。阶段 1a 完成；1b 在原厂 `initial` 状态的短按、长按和一次物理重连证据成立，站立和项目 VR 状态未测；阶段 2–5 代码完成但未安装；无 Mac 验收清单六项均未开始。

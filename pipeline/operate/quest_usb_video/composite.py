@@ -7,6 +7,7 @@ import numpy as np
 
 CAMERAS = ("head", "left_wrist", "right_wrist")
 CAMERA_LAYOUT = ((32, 48, 896, 672), (40, 477, 312, 234), (608, 477, 312, 234))
+QUEST_CAMERA_LAYOUT = ((32, 48, 896, 672), (40, 56, 312, 234), (608, 56, 312, 234))
 
 
 def store_image(latest, message, camera):
@@ -21,10 +22,10 @@ def store_image(latest, message, camera):
     latest[camera] = time.monotonic(), message.data, stamp
 
 
-def compose(latest, scale=1):
+def compose(latest, scale=1, rotate_head=False, layout=CAMERA_LAYOUT):
     canvas = np.zeros((int(720 * scale), int(960 * scale), 3), dtype=np.uint8)
     fresh = []
-    for camera, rect in zip(CAMERAS, CAMERA_LAYOUT):
+    for camera, rect in zip(CAMERAS, layout):
         x, y, w, h = [int(n * scale) for n in rect]
         if camera != "head":
             cv2.rectangle(
@@ -37,6 +38,8 @@ def compose(latest, scale=1):
             except cv2.error:
                 image = None
             if image is not None:
+                if rotate_head and camera == "head":
+                    image = cv2.rotate(image, cv2.ROTATE_180)
                 canvas[y : y + h, x : x + w] = cv2.resize(image, (w, h))
                 fresh.append(camera)
         label = camera if camera in fresh else camera + " OFFLINE"

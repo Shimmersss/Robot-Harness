@@ -5,7 +5,7 @@ After=network-online.target ocs2_h12pro_monitor.service
 Type=simple
 User=lab
 Environment=ROS_MASTER_URI=http://kuavo_master:11311
-Environment=ROS_IP=kuavo_master
+Environment=ROS_HOSTNAME=kuavo_master
 ExecStart=/bin/bash -c 'source /home/lab/kuavo-ros-opensource/devel/setup.bash && exec /usr/bin/python3 -u /home/lab/kuavo_vla/operate/h12/preview.py'
 Restart=on-failure
 RestartSec=5

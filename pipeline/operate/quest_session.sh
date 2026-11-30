@@ -341,7 +341,7 @@ stop_vr() {
 verify_vr_stopped() {
     local nodes
     nodes=$(timeout 3 rosnode list) || fail '无法确认 ROS 中的 VR 命令源已经退出。'
-    if grep -Eq '^/(quest_filtered_monitor|ik_ros_uni|humanoid_quest_control_with_arm)$' <<<"$nodes"; then
+    if grep -Eq '^/(quest_filtered_monitor|ik_ros_uni)$' <<<"$nodes"; then
         fail 'VR 命令源仍有节点注册，请检查实际进程与现场状态。'
     fi
 }

@@ -2,6 +2,8 @@
 
 from http.client import HTTPConnection
 import json
+import os
+from pathlib import Path
 import sys
 import threading
 import time
@@ -12,11 +14,112 @@ import cv2
 import rospy
 from sensor_msgs.msg import CompressedImage
 
-from common import CONFIG, OPERATE, RUN, read_json, recent
+from common import CONFIG, OPERATE, ROOT, RUN, read_json, recent
 
 sys.path.insert(0, str(OPERATE / "quest_usb_video"))
 from composite import CAMERAS, compose, store_image
 from preview_frame import CACHE
+
+
+def _bags_root():
+    return ROOT / "bags"
+
+
+def _active_bag_path():
+    try:
+        bag_file = ROOT / ".console-record/record.bag"
+        pid_file = ROOT / ".console-record/record.pid"
+        if pid_file.is_file() and bag_file.is_file():
+            pid = int(pid_file.read_text().strip())
+            os.kill(pid, 0)
+            return Path(bag_file.read_text().strip()).resolve()
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def list_bags():
+    root = _bags_root()
+    items = []
+    trash_count = 0
+    if root.is_dir():
+        trash_dir = root / ".trash"
+        if trash_dir.is_dir():
+            for task_dir in trash_dir.iterdir():
+                if task_dir.is_dir() and not task_dir.is_symlink():
+                    for f in task_dir.iterdir():
+                        if f.is_file() and not f.is_symlink() and f.name.endswith(".bag"):
+                            trash_count += 1
+        active_path = _active_bag_path()
+        for task_dir in root.iterdir():
+            if not task_dir.is_dir() or task_dir.is_symlink() or task_dir.name.startswith("."):
+                continue
+            for f in task_dir.iterdir():
+                if not f.is_file() or f.is_symlink() or not f.name.endswith(".bag"):
+                    continue
+                try:
+                    st = f.stat()
+                    resolved = f.resolve()
+                except OSError:
+                    continue
+                items.append(
+                    {
+                        "path": "%s/%s" % (task_dir.name, f.name),
+                        "task": task_dir.name,
+                        "name": f.name,
+                        "size_mib": round(st.st_size / (1024 * 1024), 1),
+                        "mtime": st.st_mtime,
+                        "active": active_path is not None and resolved == active_path,
+                    }
+                )
+    items.sort(key=lambda x: x["mtime"], reverse=True)
+    return {"bags": items[:50], "trash_count": trash_count}
+
+
+def delete_bag(rel_path):
+    if not isinstance(rel_path, str):
+        raise ValueError("无效的文件路径")
+    parts = Path(rel_path).parts
+    if (
+        len(parts) != 2
+        or any(p in ("", ".", "..") or p.startswith(".") or "/" in p or "\\" in p for p in parts)
+        or not parts[1].endswith(".bag")
+    ):
+        raise ValueError("仅允许删除已保存的 .bag 文件")
+    root = _bags_root().resolve()
+    target = (root / parts[0] / parts[1])
+    if target.is_symlink() or not target.is_file():
+        raise FileNotFoundError("文件不存在")
+    resolved = target.resolve()
+    if resolved.parent.parent != root:
+        raise ValueError("路径超出录制目录")
+    active_path = _active_bag_path()
+    if active_path is not None and resolved == active_path:
+        raise RuntimeError("该文件正在录制中，禁止删除")
+    trash_dir = root / ".trash" / parts[0]
+    trash_dir.mkdir(parents=True, exist_ok=True)
+    dest = trash_dir / parts[1]
+    if dest.exists():
+        dest = trash_dir / ("%s.%d" % (parts[1], int(time.time())))
+    os.replace(resolved, dest)
+    return {"ok": True, "trashed": "%s/%s" % (parts[0], parts[1])}
+
+
+def empty_trash():
+    trash_dir = _bags_root() / ".trash"
+    removed = 0
+    if trash_dir.is_dir() and not trash_dir.is_symlink():
+        for task_dir in list(trash_dir.iterdir()):
+            if task_dir.is_dir() and not task_dir.is_symlink():
+                for f in list(task_dir.iterdir()):
+                    if f.is_file() and not f.is_symlink() and f.name.endswith(".bag"):
+                        f.unlink()
+                        removed += 1
+                try:
+                    task_dir.rmdir()
+                except OSError:
+                    pass
+    return {"ok": True, "removed": removed}
 
 
 class Frames:
@@ -60,6 +163,7 @@ class Frames:
             conn.close()
 
     def local(self, now):
+        CACHE.mkdir(mode=0o700, parents=True, exist_ok=True)
         (CACHE / "requested").touch()
         try:
             header, jpeg = (CACHE / "quest.jpg").read_bytes().split(b"\n", 1)
@@ -87,7 +191,7 @@ class Frames:
                     )
                     for n in CAMERAS
                 ]
-            canvas, names = compose(self.latest, 0.5)
+            canvas, names = compose(self.latest, 0.5, rotate_head=True)
             if names:
                 ok, jpg = cv2.imencode(".jpg", canvas, [cv2.IMWRITE_JPEG_QUALITY, 60])
                 if ok:
@@ -132,6 +236,11 @@ class Handler(BaseHTTPRequestHandler):
                 "application/json",
                 json.dumps(data, ensure_ascii=False).encode(),
             )
+        elif path == "/bags":
+            mime, body = (
+                "application/json",
+                json.dumps(list_bags(), ensure_ascii=False).encode(),
+            )
         elif path == "/frame.jpg" and config.get("preview_video", True):
             frames.requested = time.monotonic()
             stamp, names, body = frames.frame
@@ -146,6 +255,35 @@ class Handler(BaseHTTPRequestHandler):
         if mime == "image/jpeg" and code == 200:
             self.send_header("X-Fresh-Cameras", ",".join(names))
             self.send_header("X-Frame-Age", "%.4f" % (time.monotonic() - stamp))
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        path = urlsplit(self.path).path
+        if path not in ("/bags/delete", "/bags/empty-trash"):
+            self.send_error(405)
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length < 0 or length > 8192:
+                raise ValueError("请求体大小无效")
+            raw = self.rfile.read(length) if length else b"{}"
+            payload = json.loads(raw.decode("utf-8")) if raw else {}
+            if path == "/bags/delete":
+                result = delete_bag(payload.get("path"))
+            else:
+                result = empty_trash()
+            code = 200
+        except FileNotFoundError as exc:
+            code, result = 404, {"ok": False, "error": str(exc)}
+        except (ValueError, RuntimeError, json.JSONDecodeError) as exc:
+            code, result = 400, {"ok": False, "error": str(exc)}
+        body = json.dumps(result, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")

@@ -15,7 +15,7 @@ from sensor_msgs.msg import CompressedImage
 
 
 from pathlib import Path
-from composite import CAMERAS, compose, store_image
+from composite import CAMERAS, QUEST_CAMERA_LAYOUT, compose, store_image
 from preview_frame import PreviewFrame
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'h12'))
@@ -42,6 +42,8 @@ def overlay():
             status_line = 'VR %s  |  %s  |  %s GiB' % (
                 'READY' if data.get('vr_ready') else 'WAIT',
                 labels.get(data.get('record'),'UNKNOWN'),data.get('free_gib','?'))
+            if data.get('estop'):
+                status_line = 'ESTOP LOCKED (HOLD D)  |  ' + status_line
             if result and time.time()-result.get('time',0)<15:
                 status_line += '  |  %s %s' % (result.get('action',''), 'OK' if result.get('ok') else 'FAILED')
     return status_line
@@ -59,10 +61,11 @@ def image_received(message, camera):
 class CameraTrack(VideoStreamTrack):
     async def recv(self):
         pts, base = await self.next_timestamp()
-        canvas, fresh = compose(latest)
+        canvas, fresh = compose(latest, layout=QUEST_CAMERA_LAYOUT)
         if preview is not None:
-            cv2.putText(canvas, overlay(), (36, 35), cv2.FONT_HERSHEY_SIMPLEX, .7, (255,255,255), 2)
-            preview.offer(canvas, fresh)
+            text = overlay()
+            cv2.putText(canvas, text, (36, 35), cv2.FONT_HERSHEY_SIMPLEX, .7, (255,255,255), 2)
+            preview.offer(latest.copy(), text)
         frame = av.VideoFrame.from_ndarray(canvas, format="bgr24")
         frame.pts, frame.time_base = pts, base
         return frame
