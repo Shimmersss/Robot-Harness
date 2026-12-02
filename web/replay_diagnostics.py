@@ -108,8 +108,9 @@ def replay_index(root, inbox, episode_id):
         except InvalidBag as exc:
             raise InvalidBag("原始 Bag 不在导入目录，无法补建 3D 姿态及异常索引。") from exc
         before = episodes.snapshot(source)
+        expected_digest = info.get("bag_sha256") or episode_id
         with source.open("rb") as stream:
-            if episodes.bag_digest(stream) != episode_id:
+            if episodes.bag_digest(stream) != expected_digest:
                 raise InvalidBag("原始 Bag 与已导入记录不一致。")
         result = analyze(source, frames, int(info["start_ns"]))
         if episodes.snapshot(source) != before:

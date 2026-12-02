@@ -43,7 +43,14 @@ def overlay():
                 'READY' if data.get('vr_ready') else 'WAIT',
                 labels.get(data.get('record'),'UNKNOWN'),data.get('free_gib','?'))
             if data.get('estop'):
-                status_line = 'ESTOP LOCKED (HOLD D)  |  ' + status_line
+                phase = (data.get('estop_status') or {}).get('phase', 'requested')
+                if phase == 'confirmed':
+                    prefix = 'ESTOP CONFIRMED (HOLD D 1.1s)'
+                elif phase == 'failed':
+                    prefix = 'ESTOP UNCONFIRMED - CHECK ROBOT!'
+                else:
+                    prefix = 'ESTOP REQUESTED - CONFIRMING...'
+                status_line = prefix + '  |  ' + status_line
             if result and time.time()-result.get('time',0)<15:
                 status_line += '  |  %s %s' % (result.get('action',''), 'OK' if result.get('ok') else 'FAILED')
     return status_line

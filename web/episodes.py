@@ -10,7 +10,15 @@ import shutil
 import sqlite3
 import tempfile
 
-from pipeline.convert.bag_episode import CAMERA_KEYS, JOINT_NAMES, InvalidBag, read_episode
+from pipeline.convert.bag_episode import (
+    CAMERA_KEYS,
+    CAMERA_PROFILES,
+    DEFAULT_CAMERA_PROFILE,
+    JOINT_NAMES,
+    InvalidBag,
+    read_episode,
+    resolve_camera_profile,
+)
 
 SCHEMA = """
 CREATE TABLE episode (metadata TEXT NOT NULL, outcome TEXT NOT NULL DEFAULT 'unreviewed');
@@ -66,9 +74,28 @@ def connect(path, mode="ro"):
     return sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True)
 
 
+def episode_key(raw_sha256, camera_profile=DEFAULT_CAMERA_PROFILE):
+    profile, _ = resolve_camera_profile(camera_profile)
+    if profile == DEFAULT_CAMERA_PROFILE:
+        return raw_sha256
+    return hashlib.sha256(f"{raw_sha256}:camera_profile={profile}".encode("utf-8")).hexdigest()
+
+
 def metadata(db):
     raw, outcome = db.execute("SELECT metadata, outcome FROM episode").fetchone()
-    return {**json.loads(raw), "outcome": outcome}
+    data = json.loads(raw)
+    profile = data.get("camera_profile") or DEFAULT_CAMERA_PROFILE
+    topics = data.get("camera_topics") or dict(
+        CAMERA_PROFILES.get(profile, CAMERA_PROFILES[DEFAULT_CAMERA_PROFILE])
+    )
+    bag_sha = data.get("bag_sha256") or data.get("id")
+    return {
+        **data,
+        "bag_sha256": bag_sha,
+        "camera_profile": profile,
+        "camera_topics": topics,
+        "outcome": outcome,
+    }
 
 
 def get_episode(root, episode_id):
@@ -129,16 +156,18 @@ def upload_bag(inbox, name, length, stream):
     return str(target.relative_to(inbox))
 
 
-def import_bag(root, inbox, name, task):
+def import_bag(root, inbox, name, task, camera_profile=DEFAULT_CAMERA_PROFILE):
     path = source_bag(inbox, name)
     if not isinstance(task, str) or not task.strip() or len(task) > 500:
         raise InvalidBag("请输入任务描述（1 到 500 字符）")
     task = task.strip()
+    profile, camera_topics = resolve_camera_profile(camera_profile)
     initial = snapshot(path)
     with path.open("rb") as source:
-        episode_id = bag_digest(source)
+        raw_sha256 = bag_digest(source)
     if snapshot(path) != initial:
         raise InvalidBag("bag 在读取时发生变化，请等保存完成后重试")
+    episode_id = episode_key(raw_sha256, profile)
     root.mkdir(parents=True, exist_ok=True)
     target = root / f"{episode_id}.sqlite3"
     created = False
@@ -147,20 +176,31 @@ def import_bag(root, inbox, name, task):
             pending = Path(staging) / "episode.sqlite3"
             with closing(sqlite3.connect(pending)) as db, db:
                 db.executescript(SCHEMA)
-                entry = read_episode(path, db)
+                entry = read_episode(path, db, camera_profile=profile)
                 if snapshot(path) != initial:
                     raise InvalidBag("bag 在导入时发生变化，请重试")
                 entry.update(
-                    id=episode_id, file=str(path.relative_to(inbox)), bytes=initial[2],
-                    task=task, cameras=list(CAMERA_KEYS), joints=JOINT_NAMES,
+                    id=episode_id,
+                    bag_sha256=raw_sha256,
+                    camera_profile=profile,
+                    camera_topics=camera_topics,
+                    file=str(path.relative_to(inbox)),
+                    bytes=initial[2],
+                    task=task,
+                    cameras=list(CAMERA_KEYS),
+                    joints=JOINT_NAMES,
                 )
                 db.execute("INSERT INTO episode (metadata) VALUES (?)", (json.dumps(entry),))
             try:
                 os.link(pending, target)
                 created = True
             except FileExistsError:
-                pass  # 同一 bag 已由另一个请求导入
+                pass  # 同一 bag + 映射配置已由另一个请求导入
     result = get_episode(root, episode_id)
+    if result["camera_profile"] != profile or result["camera_topics"] != camera_topics:
+        raise InvalidBag(
+            f"已有索引的相机映射为 {result['camera_profile']}，与请求的 {profile} 不一致"
+        )
     if result["task"] != task:
         raise InvalidBag("该 bag 已导入，任务描述为：" + result["task"])
     return result, created

@@ -1,5 +1,36 @@
 # WORKLOG
 
+## 2026-12-02 · 修复全链路审查意见（01/02/03/05/07/08，按要求跳过 04/06/09）
+
+- 依据[独立审查文档](docs/全链路审查意见-2026-12-02.md)完成 6 项修复（按用户指定不改动 04、06、09）：
+  - **01（长按 D 与原厂短按门控）**：在 `pipeline/operate/h12/listener.py` 中将 `ESTOP_HOLD_NS` 提高至 `1.05s`（严格高于原厂 `1.0s` 短按阈值），并限定仅在 `factory == "stance"`、`route_approved == True` 且拨杆位于已核验无冲突的 `E中 F左 (1002, 282)` 或 `E左 F中 (282, 1002)` 时触发；持键换挡、未知／非站立状态、禁用档位及 `C+D` 任意先后顺序均立即取消项目判定，保留原厂 `C+D` 停控。同步收窄 `pipeline/operate/h12/preview.html` 教程与 `dispatch.py` 提示，去掉任意拨杆及行走态承诺。
+  - **02（H12 无帧断流防护）**：在 `DLongPressToggle.feed()` 中统一加入 `250ms` 无帧间隔、时间戳回退、`SBUS!=1` 与 `link_epoch` 变化复位；断流恢复后持键及首次松手均不触发切换或误解除，跨越断流保留 `estop` 锁文件，必须先观测到有效全松帧才接受下一次长按。
+  - **03（急停请求与反馈确认分离）**：在 `pipeline/operate/h12/listener.py` 中新增结构化 `estop_status`（`idle` / `requested` / `confirmed` / `failed`）与 `run_estop_confirmation()`：触发时先建锁并仅报 `estop-requested`（已禁止新接管、待确认）；后台校验 MPC 时效、捕获所有发布／停止服务异常，并轮询 `/ik_ros_uni/capture_hold_status`（或无 VR 时的 `/humanoid/mpc/arm_control_mode`）、`/sensors_data_raw` 双臂／双腿关节速度及 `/humanoid_get_current_gait_name == "stance"`，全部通过后才转 `confirmed`；任何失败或超时均转 `failed` 并保持锁定。H12 `preview.html`、Quest `sender.py` 叠加文字和本地 `tone()` 统一消费该状态。
+  - **05（NAS 安全同名策略）**：修改 `pipeline/operate/h12/nas_upload.py` 的 Python `smbprotocol` 与 CLI `smbclient` 两条路径，移除改名前的 `remove`/`del` 目标文件逻辑，统一改为“拒绝覆盖同名归档、永不删除旧归档”；改名异常时先核对远端状态再报错，仅清理 `.part`。同时在 `NasUploader` 重试入队／失败时清除 `done` 标记，并在 `preview.html` 优先渲染 `errors`，避免重试失败仍显示「已传 NAS」。
+  - **07（可追溯物理腕相机映射）**：在 `pipeline/convert/bag_episode.py` 新增 `CAMERA_PROFILES`（`standard` 与 `swapped_wrists`），不改动原始 ROS 话题与 `.bag`；`web/episodes.py` 保留 `bag_sha256` 并将非标准映射索引键版本化（避免静默复用旧索引），历史无标记索引兼容默认 `standard`；`web/replay_diagnostics.py` 改用 `bag_sha256` 校验原包；`pipeline/convert/export_dataset.py`、`web/server.py`、`web/index.html`、`web/recordings.js` 全链路透传并落盘 `camera_profile` 与 `camera_topics` 至 `meta/kuavo_source.json`。
+  - **08（Bag 列表自动刷新与并发保护）**：在 `pipeline/operate/h12/preview.html` 中同时跟踪 `state.bag` 与 `state.record`（`shouldRefreshBags`），同一路径由 `录制中`/`启动或保存中` 转为 `已保存`/`已落盘待检查`/`数据检查失败`/`录制中断` 时自动刷新列表；增加 `bagLoadSeq` 与 `nasStateSeq` 单调序号防迟到旧响应覆盖，并保留其他已勾选 Bag 与进行中的 NAS 上传进度。
+- 已验证：
+  - 本地 `py_compile`、`node --check`、密钥扫描均通过；新增 `pipeline/convert/test_camera_mapping.py`（2/2 通过，验证 `standard` 与 `swapped_wrists` 共存、原包 SHA-256 一致、旧索引不静默复用、历史索引兼容与导出元数据追溯）。
+  - 同步 6 个下位机文件并仅重启 `kuavo-h12-capture.service` 与 `kuavo-h12-preview.service`（均 `active`，`/status` 返回 `estop_status`）；在下位机 Python 3.8 + ROS Noetic 环境运行 `test_capture.py` **15/15 全部通过**（覆盖 01 按键/换挡/`C+D` 边界、02 断流恢复双向状态、03 五类反馈场景、05 双路径故障注入、08 自动刷新与选择保留）。
+  - 在真实 NAS 独立临时目录 `_verify_05` 完成非破坏性探针：首次上传校验一致，不同内容同名上传被拒绝且原件字节完整未改，测试目录已清理。
+- 尚未验证：
+  - 现场人工关卡下实按长按 `D` 触发／确认／解除急刹，以及 Quest 头显内实眼复核急停提示状态；
+  - 在 H12 浏览器端录制一条真实 Bag 现场观察保存后列表自动出现，并勾选上传真实大体积 Bag；
+  - 用带真实左右标记的实机 Bag 端到端走一遍 `swapped_wrists` 导入、网页回放与 LeRobot／GR00T 正式导出。
+
+## 2026-12-02 · 整理独立代码审查意见
+
+- 将全链路审查的 6 项 P1 和 3 项 P2 写入[独立审查文档](docs/全链路审查意见-2026-12-02.md)，逐项补充触发条件、影响、证据、修复方向和验收标准。
+- 核对九项意见、源文件引用和 Markdown 链接。文档沿用上一轮的静态审查和离线验证结果，本次未重跑功能测试或操作设备。
+
+## 2026-12-02 · 全链路代码审查与离线复核
+
+- 对照计划书审查当前工作树、`main` 的 `580d771` 和 H12 联调分支 `61f41f1`，覆盖原厂控制与 Quest／H12、录制及 NAS、Bag 导入与转换、训练调度、ASPIRE 仿真及真机部署参考。联调分支已包含 NAS 实现，`main` 尚未合并；三个 ASPIRE 抓瓶脚本目前仅存在于工作树。
+- 优先问题：项目长按 D 与部分原厂短按动作重叠，完全断流后恢复首帧持键可能被当作连续长按，页面仅凭锁文件宣称全机刹停。H12 预览端口的删包、清空回收站及上传无服务端鉴权；SMB 写入通过删旧副本再改名完成，改名失败会丢失旧归档。部署参考的 VLA 输入未检查时效。12 月 2 日记录的物理腕相机互换目前只纠正 H12／Quest 显示。训练任务在服务端未串行。
+- 在临时目录完成 Python、Shell、JS、内联脚本及 JSON 语法检查。H12 现有套件中 10 项在替身 ROS 消息和隔离 HTTP 下通过，真正的 `rosbag` 恢复测试未跑。用合成时间戳确认断流首帧误判，用替身 SMB 确认改名失败会移除旧副本，用替身进程确认两种训练模板可同时进入运行。
+- 一段本地真实 Bag 重新导入通过，得到 1082 个对齐帧；复核 15 Hz 重采样、三路解码和 26 维状态及动作。训练台本机 HTTP、模拟训练自检、ASPIRE 追踪与 MP4 分段读取通过。MuJoCo RGB-D 抓瓶复跑 1 个开发和 4 个留出瓶位全通过，Isaac 输入打包与 OpenUSD CPU 预检通过，共 17 个活动关节、42 个网格和 5 个场景。
+- 本轮未访问实机、训练服务器或实际 NAS，未运行运动、真实训练、LeRobot／GR00T 完整写出、Isaac PhysX 或真机推理。11 月 30 日 H12 无 Mac 采集与断流锁臂、12 月 2 日小样本 SMB 上传均引用既有现场记录。仅追加本次审查记录。
+
 ## 2026-12-02 · 统一 H12 与 Quest 三路视频正立合成（修正左右腕显示位置、标签及 VR 整帧预旋转）
 
 - 下位机抓帧实拍确认：本机头部相机倒装 180°，且 `/right_wrist_camera` 实际对应物理左手、`/left_wrist_camera` 实际对应物理右手；同时 Quest MR App 渲染端会将收到的 WebRTC 整张画布旋转 180°（导致此前单独挪动小窗坐标后，Quest 内小窗画面与文字仍倒立）。

@@ -167,7 +167,12 @@ def export_dataset(cfg, body):
         pending = Path(staging) / name
         if format_name == "lerobot-v3":
             write_lerobot(episode_file, pending, name, episode["task"], {
-                "bag_sha256": episode_id, "bag_file": episode["file"], "outcome": episode["outcome"],
+                "bag_sha256": episode.get("bag_sha256", episode_id),
+                "episode_id": episode_id,
+                "bag_file": episode["file"],
+                "outcome": episode["outcome"],
+                "camera_profile": episode.get("camera_profile"),
+                "camera_topics": episode.get("camera_topics"),
             })
         else:
             write_groot(Path(source["path"]), pending, cfg["nvidia_converter"])
@@ -711,7 +716,11 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path == "/api/episodes/import":
                 with storage_write() as cfg:
                     episode, created = episodes.import_bag(
-                        cfg["episodes_path"], cfg["bags_path"], body.get("file"), body.get("task"),
+                        cfg["episodes_path"],
+                        cfg["bags_path"],
+                        body.get("file"),
+                        body.get("task"),
+                        camera_profile=body.get("camera_profile"),
                     )
                 self.send_json(episode, 201 if created else 200)
             elif url.path == "/api/episodes/review":
