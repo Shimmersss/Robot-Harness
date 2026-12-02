@@ -1,0 +1,8 @@
+{
+  "host": "nas.example.com",
+  "port": 445,
+  "share": "NAS",
+  "remote_dir": "kuravo_bags",
+  "user": "your-username",
+  "password": "your-password"
+}

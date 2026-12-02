@@ -15,6 +15,7 @@ import rospy
 from sensor_msgs.msg import CompressedImage
 
 from common import CONFIG, OPERATE, ROOT, RUN, read_json, recent
+from nas_upload import NasUploader
 
 sys.path.insert(0, str(OPERATE / "quest_usb_video"))
 from composite import CAMERAS, compose, store_image
@@ -36,6 +37,32 @@ def _active_bag_path():
     except (OSError, ValueError):
         pass
     return None
+
+
+def resolve_bag_path(rel_path):
+    if not isinstance(rel_path, str):
+        raise ValueError("无效的文件路径")
+    parts = Path(rel_path).parts
+    if (
+        len(parts) != 2
+        or any(p in ("", ".", "..") or p.startswith(".") or "/" in p or "\\" in p for p in parts)
+        or not parts[1].endswith(".bag")
+    ):
+        raise ValueError("仅允许操作已保存的 .bag 文件")
+    root = _bags_root().resolve()
+    target = root / parts[0] / parts[1]
+    if target.is_symlink() or not target.is_file():
+        raise FileNotFoundError("文件不存在")
+    resolved = target.resolve()
+    if resolved.parent.parent != root:
+        raise ValueError("路径超出录制目录")
+    active_path = _active_bag_path()
+    if active_path is not None and resolved == active_path:
+        raise RuntimeError("该文件正在录制中，禁止操作")
+    return "%s/%s" % (parts[0], parts[1]), resolved
+
+
+uploader = NasUploader(resolve_bag_path)
 
 
 def list_bags():
@@ -73,36 +100,20 @@ def list_bags():
                     }
                 )
     items.sort(key=lambda x: x["mtime"], reverse=True)
-    return {"bags": items[:50], "trash_count": trash_count}
+    return {"bags": items[:50], "trash_count": trash_count, "nas": uploader.status()}
 
 
 def delete_bag(rel_path):
-    if not isinstance(rel_path, str):
-        raise ValueError("无效的文件路径")
-    parts = Path(rel_path).parts
-    if (
-        len(parts) != 2
-        or any(p in ("", ".", "..") or p.startswith(".") or "/" in p or "\\" in p for p in parts)
-        or not parts[1].endswith(".bag")
-    ):
-        raise ValueError("仅允许删除已保存的 .bag 文件")
+    rel, resolved = resolve_bag_path(rel_path)
+    task, name = Path(rel).parts
     root = _bags_root().resolve()
-    target = (root / parts[0] / parts[1])
-    if target.is_symlink() or not target.is_file():
-        raise FileNotFoundError("文件不存在")
-    resolved = target.resolve()
-    if resolved.parent.parent != root:
-        raise ValueError("路径超出录制目录")
-    active_path = _active_bag_path()
-    if active_path is not None and resolved == active_path:
-        raise RuntimeError("该文件正在录制中，禁止删除")
-    trash_dir = root / ".trash" / parts[0]
+    trash_dir = root / ".trash" / task
     trash_dir.mkdir(parents=True, exist_ok=True)
-    dest = trash_dir / parts[1]
+    dest = trash_dir / name
     if dest.exists():
-        dest = trash_dir / ("%s.%d" % (parts[1], int(time.time())))
+        dest = trash_dir / ("%s.%d" % (name, int(time.time())))
     os.replace(resolved, dest)
-    return {"ok": True, "trashed": "%s/%s" % (parts[0], parts[1])}
+    return {"ok": True, "trashed": rel}
 
 
 def empty_trash():
@@ -191,7 +202,7 @@ class Frames:
                     )
                     for n in CAMERAS
                 ]
-            canvas, names = compose(self.latest, 0.5, rotate_head=True)
+            canvas, names = compose(self.latest, 0.5)
             if names:
                 ok, jpg = cv2.imencode(".jpg", canvas, [cv2.IMWRITE_JPEG_QUALITY, 60])
                 if ok:
@@ -241,6 +252,11 @@ class Handler(BaseHTTPRequestHandler):
                 "application/json",
                 json.dumps(list_bags(), ensure_ascii=False).encode(),
             )
+        elif path == "/bags/upload-status":
+            mime, body = (
+                "application/json",
+                json.dumps(uploader.status(), ensure_ascii=False).encode(),
+            )
         elif path == "/frame.jpg" and config.get("preview_video", True):
             frames.requested = time.monotonic()
             stamp, names, body = frames.frame
@@ -263,17 +279,23 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlsplit(self.path).path
-        if path not in ("/bags/delete", "/bags/empty-trash"):
+        if path not in ("/bags/delete", "/bags/empty-trash", "/bags/upload"):
             self.send_error(405)
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if length < 0 or length > 8192:
+            if length < 0 or length > 16384:
                 raise ValueError("请求体大小无效")
             raw = self.rfile.read(length) if length else b"{}"
             payload = json.loads(raw.decode("utf-8")) if raw else {}
             if path == "/bags/delete":
                 result = delete_bag(payload.get("path"))
+            elif path == "/bags/upload":
+                paths = payload.get("paths")
+                if paths is None and payload.get("path"):
+                    paths = [payload.get("path")]
+                result = uploader.enqueue(paths)
+                result["ok"] = True
             else:
                 result = empty_trash()
             code = 200

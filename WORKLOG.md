@@ -1,5 +1,24 @@
 # WORKLOG
 
+## 2026-12-02 · 统一 H12 与 Quest 三路视频正立合成（修正左右腕显示位置、标签及 VR 整帧预旋转）
+
+- 下位机抓帧实拍确认：本机头部相机倒装 180°，且 `/right_wrist_camera` 实际对应物理左手、`/left_wrist_camera` 实际对应物理右手；同时 Quest MR App 渲染端会将收到的 WebRTC 整张画布旋转 180°（导致此前单独挪动小窗坐标后，Quest 内小窗画面与文字仍倒立）。
+- 在 `pipeline/operate/quest_usb_video/composite.py` 中统一改为按正立人眼视角合成整张 960×720 画布（`CAMERA_SPECS`）：头部旋转 180° 标 `head`，左下角 `(40, 477)` 显示 `/right_wrist_camera` 并标 `left_wrist`，右下角 `(608, 477)` 显示 `/left_wrist_camera` 并标 `right_wrist`（原始 ROS 话题与 bag 录制不做任何改动）。
+- `pipeline/operate/quest_usb_video/sender.py` 在正立画布上叠加顶部状态文字并共享给 `preview_frame.py`（H12 页面直接复用正立帧，省去二次合成）后，再对发往 Quest WebRTC 的整帧做 `cv2.rotate(canvas, cv2.ROTATE_180)`，抵消 Quest MR App 的 180° 渲染翻转，使 Quest 与 H12 两端的主视角、左下/右下双腕画面、标签和状态条全部正立一致。
+- 同步部署下位机并重启 `kuavo-h12-preview.service`：抓取实机 `/frame.jpg` 核验主视角正立、左下 `left_wrist`（物理左手）、右下 `right_wrist`（物理右手）全部正确，`test_capture.py` 11/11 通过。
+- 尚未验证：下次进入 Quest USB VR 时在头显内实眼复核整帧预旋转后的显示效果。
+
+## 2026-12-02 · Kuavo 采集状态页面新增 Bag 选择上传 NAS（SMB）功能
+
+- 新增 `pipeline/operate/h12/nas_upload.py` 与脱敏示例 `pipeline/operate/h12/h12_nas.example.json`，并在 `.gitignore` 增加 `*.local.json`（真实 NAS 地址、账号与密码仅保存在下位机本地 `0600` 私有文件 `~/kuavo_vla/operate/h12_nas.local.json`，不入代码、不进 git、不写入日志与 API 响应）。
+- 上传引擎采用单线程后台队列（不阻塞 H12 相机预览与机器人控制）：优先使用 Python `smbprotocol`（兼容非标准 SMB 端口，按 `<remote_dir>/<task>/` 自动建目录、1 MiB 分块写入 `.part` 实时汇报百分比、核对远端字节数后原子重命名为 `.bag`），缺失时自动回退至 `smbclient -A <0600 authfile>`；严格复用 `resolve_bag_path` 拦截路径遍历、符号链接与 `.bag.active`／正在录制文件。
+- 扩展 `pipeline/operate/h12/preview.py`（`GET /bags` 附带 `nas` 状态，新增 `GET /bags/upload-status` 与 `POST /bags/upload`）及 `pipeline/operate/h12/preview.html`（全 ES5 兼容，`node --check` 通过；「Bag 录制管理」新增复选框多选、全选、批量「上传所选到 NAS」、单条「上传 NAS」、实时进度条与已上传标签）。
+- 在下位机以 `lab` 用户安装 `smbprotocol==1.15.0`（`--user`，未改动系统库与机器人代码），写入 `0600` 本地配置并同步部署，重启 `kuavo-h12-preview.service` 后实测：
+  - `GET /bags/upload-status` 返回 `configured=true`、`target="NAS/kuravo_bags"`；
+  - 真实端到端探针调用 `upload_file_to_nas()` 上传 4,864 字节样例至 NAS 子目录并校验大小后清理通过；
+  - 下位机 `test_capture.py` **11/11 全部通过**（含新增 `test_nas_upload_queue_and_security`，验证未配置拦截、路径遍历拦截、排队上传与错误信息密码脱敏）。
+- 尚未验证：在 H12 浏览器端人工勾选并上传一段真实大体积 `.bag` 至 NAS 的完整耗时与界面体验。
+
 ## 2026-11-30 · 升级长按 D 为全机受控急刹（锁臂 + 中断手臂轨迹 + 双腿零速回 stance）并写入页面教程
 
 - 核实下位机原生接口与 `kuavo_humanoid_sdk` `stance()` 实现：`/cmd_vel`（`geometry_msgs/Twist`）、`/humanoid_switch_gait_by_name`（`kuavo_msgs/switchGaitByName`）、`/humanoid_stop_single_step_control`（`std_srvs/Empty`）、`/interrupt_arm_traj` 及 `/bezier`、`/cubic_spline` 停止轨迹服务（`std_srvs/Trigger`）。

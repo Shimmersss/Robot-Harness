@@ -14,8 +14,16 @@
     .card { background: #172326; border: 1px solid #26393e; border-radius: 8px; padding: 0.75rem 0.9rem; margin-top: 0.9rem; }
     .card-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; }
     .btn { background: #264147; color: #f3f6f5; border: 1px solid #3c626a; border-radius: 6px; padding: 0.38rem 0.75rem; font-size: 0.92rem; cursor: pointer; }
+    .btn-primary { background: #1d5c4c; border-color: #2f8c74; color: #e9fff9; }
     .btn-danger { background: #5c2323; border-color: #8f3a3a; color: #ffdede; }
     .btn:disabled { opacity: 0.45; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; }
+    .bag-left { display: flex; align-items: flex-start; gap: 0.6rem; flex: 1; min-width: 14rem; }
+    .bag-check { width: 1.2rem; height: 1.2rem; margin-top: 0.2rem; flex-shrink: 0; }
+    .bag-actions { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+    .tag-ok { display: inline-block; background: #18493b; color: #9cf5da; border-radius: 4px; padding: 0.05rem 0.35rem; font-size: 0.8rem; margin-left: 0.35rem; }
+    .tag-err { display: inline-block; background: #5a2020; color: #ffd0d0; border-radius: 4px; padding: 0.05rem 0.35rem; font-size: 0.8rem; margin-left: 0.35rem; }
+    .nas-bar { background: #132c33; border: 1px solid #2b5965; border-radius: 6px; padding: 0.45rem 0.7rem; margin-top: 0.5rem; font-size: 0.9rem; color: #c7f0f7; }
     .guide-list { margin: 0.6rem 0 0; padding-left: 1.25rem; line-height: 1.65; }
     .guide-list li { margin-bottom: 0.35rem; }
     .kbd { display: inline-block; background: #223438; border: 1px solid #3c5d64; border-radius: 4px; padding: 0.05rem 0.38rem; font-weight: bold; color: #b9f3e4; }
@@ -63,11 +71,14 @@
   <div class="card">
     <div class="card-head">
       <h2>Bag 录制管理</h2>
-      <div>
+      <div class="toolbar">
+        <button type="button" class="btn" id="selectAllBags">全选</button>
+        <button type="button" class="btn btn-primary" id="uploadSelectedBags" disabled>上传所选到 NAS</button>
         <button type="button" class="btn" id="refreshBags">刷新列表</button>
         <button type="button" class="btn btn-danger" id="emptyTrash" style="display:none">清空回收站</button>
       </div>
     </div>
+    <div id="nasBar" class="nas-bar" style="display:none"></div>
     <p class="bag-msg" id="bagMsg">正在加载已录制的 bag...</p>
     <div id="bagList"></div>
   </div>
@@ -81,14 +92,21 @@
       var stampNode = document.getElementById("stamp");
       var guideBtn = document.getElementById("toggleGuide");
       var guideBody = document.getElementById("guideBody");
+      var selectAllBtn = document.getElementById("selectAllBags");
+      var uploadSelectedBtn = document.getElementById("uploadSelectedBags");
       var refreshBagsBtn = document.getElementById("refreshBags");
       var emptyTrashBtn = document.getElementById("emptyTrash");
+      var nasBar = document.getElementById("nasBar");
       var bagMsg = document.getElementById("bagMsg");
       var bagList = document.getElementById("bagList");
       var lastStatus = 0;
       var lastFrame = 0;
       var videoEnabled = true;
       var lastKnownBag = "";
+      var selectedPaths = {};
+      var currentBags = [];
+      var currentNas = { configured: false, target: "", running: false, current: null, queue: [], done: {}, errors: {} };
+      var nasPollTimer = null;
 
       function nowMs() {
         return new Date().getTime();
@@ -180,43 +198,201 @@
         }
       }
 
-      function renderBags(data) {
-        var bags = (data && data.bags) || [];
-        var trashCount = (data && data.trash_count) || 0;
-        if (trashCount > 0) {
-          emptyTrashBtn.style.display = "inline-block";
-          emptyTrashBtn.textContent = "清空回收站 (" + trashCount + ")";
-        } else {
-          emptyTrashBtn.style.display = "none";
+      function getSelectedList() {
+        var list = [];
+        for (var i = 0; i < currentBags.length; i++) {
+          var p = currentBags[i].path;
+          if (!currentBags[i].active && selectedPaths[p]) {
+            list.push(p);
+          }
         }
-        bagList.innerHTML = "";
-        if (!bags.length) {
-          bagMsg.textContent = "当前没有已保存的 bag。";
+        return list;
+      }
+
+      function updateSelectionButtons() {
+        var sel = getSelectedList();
+        var eligibleCount = 0;
+        for (var i = 0; i < currentBags.length; i++) {
+          if (!currentBags[i].active) eligibleCount++;
+        }
+        selectAllBtn.textContent = (eligibleCount > 0 && sel.length === eligibleCount) ? "取消全选" : "全选";
+        selectAllBtn.disabled = eligibleCount === 0;
+        if (!currentNas.configured) {
+          uploadSelectedBtn.disabled = true;
+          uploadSelectedBtn.textContent = "上传所选到 NAS（未配置）";
+        } else {
+          uploadSelectedBtn.disabled = sel.length === 0;
+          uploadSelectedBtn.textContent = sel.length > 0 ? ("上传所选到 NAS (" + sel.length + ")") : "上传所选到 NAS";
+        }
+      }
+
+      function renderNasBar() {
+        if (!currentNas.configured) {
+          nasBar.style.display = "block";
+          nasBar.textContent = "NAS 未配置：请在下位机配置 ~/kuavo_vla/operate/h12_nas.local.json 后即可上传。";
           return;
         }
-        bagMsg.textContent = "共 " + bags.length + " 条录制（删除会先移入回收站，防误删）：";
-        for (var i = 0; i < bags.length; i++) {
+        var parts = ["NAS 目标：" + (currentNas.target || "已配置")];
+        if (currentNas.running && currentNas.current) {
+          var cur = currentNas.current;
+          var pct = cur.total > 0 ? (" " + cur.percent + "%") : "";
+          parts.push("正在上传：" + cur.path + pct);
+        }
+        if (currentNas.queue && currentNas.queue.length > 0) {
+          parts.push("排队 " + currentNas.queue.length + " 个");
+        }
+        var doneCount = 0;
+        for (var k in currentNas.done) {
+          if (currentNas.done.hasOwnProperty(k)) doneCount++;
+        }
+        if (doneCount > 0) {
+          parts.push("本次已上传 " + doneCount + " 个");
+        }
+        nasBar.style.display = "block";
+        nasBar.textContent = parts.join(" · ");
+      }
+
+      function scheduleNasPoll() {
+        if (nasPollTimer) {
+          clearTimeout(nasPollTimer);
+          nasPollTimer = null;
+        }
+        if (!currentNas.running && (!currentNas.queue || !currentNas.queue.length)) {
+          return;
+        }
+        nasPollTimer = setTimeout(function () {
+          request("/bags/upload-status", "", function (err, code, text) {
+            if (!err && code === 200) {
+              try {
+                currentNas = JSON.parse(text);
+                renderBagsListOnly();
+              } catch (e) {}
+            }
+            scheduleNasPoll();
+          });
+        }, 1200);
+      }
+
+      function startUpload(paths) {
+        if (!paths || !paths.length) return;
+        bagMsg.textContent = "正在提交 " + paths.length + " 个文件到 NAS 上传队列...";
+        postJson("/bags/upload", { paths: paths }, function (err, code, text) {
+          if (err || code !== 200) {
+            var reason = err ? err.message : text;
+            try {
+              var parsed = JSON.parse(text);
+              if (parsed && parsed.error) reason = parsed.error;
+            } catch (e) {}
+            bagMsg.textContent = "提交上传失败：" + reason;
+            return;
+          }
+          try {
+            currentNas = JSON.parse(text);
+          } catch (e) {}
+          for (var i = 0; i < paths.length; i++) {
+            delete selectedPaths[paths[i]];
+          }
+          bagMsg.textContent = "已加入 NAS 上传队列（" + paths.length + " 个文件），后台顺序上传中。";
+          renderBagsListOnly();
+          scheduleNasPoll();
+        });
+      }
+
+      function isQueuedOrUploading(path) {
+        if (currentNas.current && currentNas.current.path === path) return "uploading";
+        var q = currentNas.queue || [];
+        for (var i = 0; i < q.length; i++) {
+          if (q[i] === path) return "queued";
+        }
+        return "";
+      }
+
+      function renderBagsListOnly() {
+        renderNasBar();
+        updateSelectionButtons();
+        bagList.innerHTML = "";
+        if (!currentBags.length) {
+          return;
+        }
+        for (var i = 0; i < currentBags.length; i++) {
           (function (item) {
             var row = document.createElement("div");
             row.className = "bag-item";
+
+            var left = document.createElement("div");
+            left.className = "bag-left";
+
+            var cb = document.createElement("input");
+            cb.type = "checkbox";
+            cb.className = "bag-check";
+            cb.disabled = !!item.active || !currentNas.configured;
+            cb.checked = !!selectedPaths[item.path] && !cb.disabled;
+            cb.onchange = function () {
+              if (cb.checked) {
+                selectedPaths[item.path] = true;
+              } else {
+                delete selectedPaths[item.path];
+              }
+              updateSelectionButtons();
+            };
 
             var info = document.createElement("div");
             var title = document.createElement("div");
             title.className = "bag-name";
             title.textContent = item.name;
+
+            var upState = isQueuedOrUploading(item.path);
+            if (upState === "uploading") {
+              var tagUp = document.createElement("span");
+              tagUp.className = "tag-ok";
+              var pct = (currentNas.current && currentNas.current.total > 0) ? (" " + currentNas.current.percent + "%") : "";
+              tagUp.textContent = "上传中" + pct;
+              title.appendChild(tagUp);
+            } else if (upState === "queued") {
+              var tagQ = document.createElement("span");
+              tagQ.className = "tag-ok";
+              tagQ.textContent = "排队上传";
+              title.appendChild(tagQ);
+            } else if (currentNas.done && currentNas.done[item.path]) {
+              var tagDone = document.createElement("span");
+              tagDone.className = "tag-ok";
+              tagDone.textContent = "已传 NAS";
+              title.appendChild(tagDone);
+            } else if (currentNas.errors && currentNas.errors[item.path]) {
+              var tagErr = document.createElement("span");
+              tagErr.className = "tag-err";
+              tagErr.textContent = "上传失败";
+              title.appendChild(tagErr);
+            }
+
             var meta = document.createElement("div");
             meta.className = "bag-meta";
             meta.textContent =
               item.task + " · " + item.size_mib + " MiB · " + formatDateTime(item.mtime) +
-              (item.active ? " · 录制中" : "");
+              (item.active ? " · 录制中" : "") +
+              ((currentNas.errors && currentNas.errors[item.path]) ? (" · " + currentNas.errors[item.path]) : "");
             info.appendChild(title);
             info.appendChild(meta);
+            left.appendChild(cb);
+            left.appendChild(info);
+
+            var actions = document.createElement("div");
+            actions.className = "bag-actions";
+
+            var upBtn = document.createElement("button");
+            upBtn.type = "button";
+            upBtn.className = "btn btn-primary";
+            upBtn.textContent = upState ? "上传中" : "上传 NAS";
+            upBtn.disabled = !!item.active || !currentNas.configured || !!upState;
+            upBtn.onclick = function () {
+              startUpload([item.path]);
+            };
 
             var delBtn = document.createElement("button");
             delBtn.type = "button";
             delBtn.className = "btn btn-danger";
             delBtn.textContent = item.active ? "录制中" : "删除";
-            if (item.active) {
+            if (item.active || upState) {
               delBtn.disabled = true;
             } else {
               delBtn.onclick = function () {
@@ -237,15 +413,39 @@
                     delBtn.textContent = "删除";
                     return;
                   }
+                  delete selectedPaths[item.path];
                   loadBags("已删除（移入回收站）：" + item.name);
                 });
               };
             }
-            row.appendChild(info);
-            row.appendChild(delBtn);
+            actions.appendChild(upBtn);
+            actions.appendChild(delBtn);
+            row.appendChild(left);
+            row.appendChild(actions);
             bagList.appendChild(row);
-          })(bags[i]);
+          })(currentBags[i]);
         }
+      }
+
+      function renderBags(data) {
+        currentBags = (data && data.bags) || [];
+        if (data && data.nas) {
+          currentNas = data.nas;
+        }
+        var trashCount = (data && data.trash_count) || 0;
+        if (trashCount > 0) {
+          emptyTrashBtn.style.display = "inline-block";
+          emptyTrashBtn.textContent = "清空回收站 (" + trashCount + ")";
+        } else {
+          emptyTrashBtn.style.display = "none";
+        }
+        if (!currentBags.length) {
+          bagMsg.textContent = "当前没有已保存的 bag。";
+        } else {
+          bagMsg.textContent = "共 " + currentBags.length + " 条录制（可勾选批量上传到 NAS；删除会先移入回收站防误删）：";
+        }
+        renderBagsListOnly();
+        scheduleNasPoll();
       }
 
       function loadBags(notice) {
@@ -270,6 +470,28 @@
         var open = guideBody.style.display !== "none";
         guideBody.style.display = open ? "none" : "block";
         guideBtn.textContent = open ? "展开教程" : "收起教程";
+      };
+
+      selectAllBtn.onclick = function () {
+        var sel = getSelectedList();
+        var eligible = [];
+        for (var i = 0; i < currentBags.length; i++) {
+          if (!currentBags[i].active) eligible.push(currentBags[i].path);
+        }
+        var shouldSelect = sel.length !== eligible.length;
+        selectedPaths = {};
+        if (shouldSelect) {
+          for (var j = 0; j < eligible.length; j++) {
+            selectedPaths[eligible[j]] = true;
+          }
+        }
+        renderBagsListOnly();
+      };
+
+      uploadSelectedBtn.onclick = function () {
+        var sel = getSelectedList();
+        if (!sel.length) return;
+        startUpload(sel);
       };
 
       refreshBagsBtn.onclick = function () {

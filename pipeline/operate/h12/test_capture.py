@@ -238,6 +238,82 @@ class CaptureTest(unittest.TestCase):
             dispatch.allowed("record-start")
         dispatch.allowed("record-stop")
 
+    def test_nas_upload_queue_and_security(self):
+        import nas_upload
+
+        demo_dir = self.root / "bags" / "demonstration"
+        demo_dir.mkdir(parents=True)
+        b1 = demo_dir / "ep1.bag"
+        b2 = demo_dir / "ep2.bag"
+        b1.write_bytes(b"a" * 16)
+        b2.write_bytes(b"b" * 32)
+        (demo_dir / "ep3.bag.active").write_bytes(b"writing")
+
+        def resolve_local(rel_path):
+            parts = Path(rel_path).parts
+            if (
+                len(parts) != 2
+                or any(p in ("", ".", "..") or p.startswith(".") for p in parts)
+                or not parts[1].endswith(".bag")
+            ):
+                raise ValueError("仅允许操作已保存的 .bag 文件")
+            target = (self.root / "bags" / parts[0] / parts[1]).resolve()
+            if not target.is_file():
+                raise FileNotFoundError("文件不存在")
+            return "%s/%s" % (parts[0], parts[1]), target
+
+        nas_cfg = self.root / "h12_nas.local.json"
+        # Unconfigured NAS rejects enqueue
+        up_unconf = nas_upload.NasUploader(resolve_local, config_path=nas_cfg)
+        self.assertFalse(up_unconf.status()["configured"])
+        with self.assertRaises(ValueError):
+            up_unconf.enqueue(["demonstration/ep1.bag"])
+
+        nas_cfg.write_text(
+            json.dumps(
+                {
+                    "host": "nas.example.test",
+                    "port": 6023,
+                    "share": "NAS",
+                    "remote_dir": "kuravo_bags",
+                    "user": "tester",
+                    "password": "TopSecretPassword123",
+                }
+            ),
+            encoding="utf-8",
+        )
+        uploaded = []
+
+        def fake_transport(local_path, rel_path, cfg, on_progress):
+            on_progress(local_path.stat().st_size, local_path.stat().st_size)
+            if rel_path.endswith("ep2.bag"):
+                raise RuntimeError("auth failed for TopSecretPassword123")
+            uploaded.append((rel_path, cfg["port"], cfg["share"], cfg["remote_dir"]))
+
+        up = nas_upload.NasUploader(
+            resolve_local, config_path=nas_cfg, transport=fake_transport
+        )
+        self.assertTrue(up.status()["configured"])
+        self.assertEqual(up.status()["target"], "NAS/kuravo_bags")
+        # Path traversal & .bag.active rejected
+        for bad in ("../config", "demonstration/ep3.bag.active"):
+            with self.assertRaises(ValueError):
+                up.enqueue([bad])
+
+        up.enqueue(["demonstration/ep1.bag", "demonstration/ep2.bag"])
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            st = up.status()
+            if not st["running"] and not st["queue"]:
+                break
+            time.sleep(0.02)
+        st = up.status()
+        self.assertEqual(uploaded, [("demonstration/ep1.bag", 6023, "NAS", "kuravo_bags")])
+        self.assertIn("demonstration/ep1.bag", st["done"])
+        self.assertIn("demonstration/ep2.bag", st["errors"])
+        # Password must never appear in error messages or status output
+        self.assertNotIn("TopSecretPassword123", json.dumps(st))
+
     def test_hold_requires_recent_actual_feedback(self):
         sys.path.insert(0, str(common.OPERATE / "kuavo_quest_head"))
         from arm_capture import ArmCapture

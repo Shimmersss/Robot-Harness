@@ -15,7 +15,7 @@ from sensor_msgs.msg import CompressedImage
 
 
 from pathlib import Path
-from composite import CAMERAS, QUEST_CAMERA_LAYOUT, compose, store_image
+from composite import CAMERAS, compose, store_image
 from preview_frame import PreviewFrame
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'h12'))
@@ -61,12 +61,15 @@ def image_received(message, camera):
 class CameraTrack(VideoStreamTrack):
     async def recv(self):
         pts, base = await self.next_timestamp()
-        canvas, fresh = compose(latest, layout=QUEST_CAMERA_LAYOUT)
+        canvas, fresh = compose(latest)
         if preview is not None:
             text = overlay()
             cv2.putText(canvas, text, (36, 35), cv2.FONT_HERSHEY_SIMPLEX, .7, (255,255,255), 2)
-            preview.offer(latest.copy(), text)
-        frame = av.VideoFrame.from_ndarray(canvas, format="bgr24")
+            preview.offer(canvas, fresh)
+        # Quest MR App renders the incoming WebRTC surface rotated 180 deg;
+        # pre-rotate the upright composite so head, wrists, and text all appear upright in VR.
+        quest_canvas = cv2.rotate(canvas, cv2.ROTATE_180)
+        frame = av.VideoFrame.from_ndarray(quest_canvas, format="bgr24")
         frame.pts, frame.time_base = pts, base
         return frame
 
