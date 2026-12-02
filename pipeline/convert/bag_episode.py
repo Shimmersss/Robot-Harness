@@ -7,6 +7,19 @@ import math
 from pipeline.record.check_bag import CAMERAS, STATES, COMMANDS, MAX_GAP_NS, TopicStats
 
 CAMERA_KEYS = ("head_cam_h", "wrist_cam_l", "wrist_cam_r")
+DEFAULT_CAMERA_PROFILE = "standard"
+CAMERA_PROFILES = {
+    "standard": {
+        "head_cam_h": CAMERAS[0],
+        "wrist_cam_l": CAMERAS[1],
+        "wrist_cam_r": CAMERAS[2],
+    },
+    "swapped_wrists": {
+        "head_cam_h": CAMERAS[0],
+        "wrist_cam_l": CAMERAS[2],
+        "wrist_cam_r": CAMERAS[1],
+    },
+}
 FPS = 15
 CAMERA_TOLERANCE_NS = 50_000_000
 SIGNAL_TOLERANCE_NS = 100_000_000
@@ -61,10 +74,19 @@ def image_type(payload):
     raise InvalidBag("相机数据不是 JPEG 或 PNG 压缩图像")
 
 
-def read_episode(path, db):
+def resolve_camera_profile(camera_profile=DEFAULT_CAMERA_PROFILE):
+    profile = DEFAULT_CAMERA_PROFILE if camera_profile in (None, "") else camera_profile
+    if not isinstance(profile, str) or profile not in CAMERA_PROFILES:
+        raise InvalidBag(f"未知的相机映射配置：{camera_profile}")
+    return profile, dict(CAMERA_PROFILES[profile])
+
+
+def read_episode(path, db, camera_profile=DEFAULT_CAMERA_PROFILE):
     from rosbags.highlevel import AnyReader, AnyReaderError
     from rosbags.rosbag1 import ReaderError
 
+    profile, camera_topics = resolve_camera_profile(camera_profile)
+    topic_to_camera = {topic: key for key, topic in camera_topics.items()}
     topics = CAMERAS + STATES + COMMANDS
     stats = {topic: TopicStats() for topic in topics}
     times = {topic: [] for topic in topics}
@@ -83,7 +105,7 @@ def read_episode(path, db):
                         payload = msg.data.tobytes()
                         db.execute(
                             "INSERT INTO images VALUES (?, ?, ?, ?)",
-                            (CAMERA_KEYS[CAMERAS.index(topic)], len(times[topic]), image_type(payload), payload),
+                            (topic_to_camera[topic], len(times[topic]), image_type(payload), payload),
                         )
                     else:
                         signals[topic].append(signal(topic, msg))
@@ -107,13 +129,15 @@ def read_episode(path, db):
                                camera_end - entry.last_ns) > MAX_GAP_NS:
             errors.append(f"{topic} 中断超过 1 秒或未覆盖相机时段")
 
+    head_topic = camera_topics["head_cam_h"]
+    wrist_topics = (camera_topics["wrist_cam_l"], camera_topics["wrist_cam_r"])
     frame_count = 0
     dropped = 0
     first_frame_ns = last_frame_ns = 0
-    for head_index, stamp in enumerate(times[CAMERAS[0]]):
+    for head_index, stamp in enumerate(times[head_topic]):
         if not camera_start <= stamp <= camera_end:
             continue
-        wrists = [nearest(times[topic], stamp, CAMERA_TOLERANCE_NS) for topic in CAMERAS[1:]]
+        wrists = [nearest(times[topic], stamp, CAMERA_TOLERANCE_NS) for topic in wrist_topics]
         state_indices = [nearest(times[topic], stamp, SIGNAL_TOLERANCE_NS) for topic in STATES]
         if None in wrists + state_indices:
             dropped += 1
@@ -126,7 +150,7 @@ def read_episode(path, db):
                 source = command
             else:
                 # 缺少整路指令时，按约定使用下一张头部图像对应的反馈。
-                head_times = times[CAMERAS[0]]
+                head_times = times[head_topic]
                 index = None
                 if head_index + 1 < len(head_times):
                     index = nearest(times[state], head_times[head_index + 1], SIGNAL_TOLERANCE_NS)
@@ -152,6 +176,8 @@ def read_episode(path, db):
         "start_ns": str(start_ns),
         "duration_s": (end_ns - start_ns) / 1e9,
         "camera_overlap_s": overlap / 1e9,
+        "camera_profile": profile,
+        "camera_topics": camera_topics,
         "fps": FPS,
         "frame_count": frame_count,
         "dropped_frames": dropped,

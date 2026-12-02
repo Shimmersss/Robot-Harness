@@ -42,6 +42,15 @@ def overlay():
             status_line = 'VR %s  |  %s  |  %s GiB' % (
                 'READY' if data.get('vr_ready') else 'WAIT',
                 labels.get(data.get('record'),'UNKNOWN'),data.get('free_gib','?'))
+            if data.get('estop'):
+                phase = (data.get('estop_status') or {}).get('phase', 'requested')
+                if phase == 'confirmed':
+                    prefix = 'ESTOP CONFIRMED (HOLD D 1.1s)'
+                elif phase == 'failed':
+                    prefix = 'ESTOP UNCONFIRMED - CHECK ROBOT!'
+                else:
+                    prefix = 'ESTOP REQUESTED - CONFIRMING...'
+                status_line = prefix + '  |  ' + status_line
             if result and time.time()-result.get('time',0)<15:
                 status_line += '  |  %s %s' % (result.get('action',''), 'OK' if result.get('ok') else 'FAILED')
     return status_line
@@ -61,9 +70,13 @@ class CameraTrack(VideoStreamTrack):
         pts, base = await self.next_timestamp()
         canvas, fresh = compose(latest)
         if preview is not None:
-            cv2.putText(canvas, overlay(), (36, 35), cv2.FONT_HERSHEY_SIMPLEX, .7, (255,255,255), 2)
+            text = overlay()
+            cv2.putText(canvas, text, (36, 35), cv2.FONT_HERSHEY_SIMPLEX, .7, (255,255,255), 2)
             preview.offer(canvas, fresh)
-        frame = av.VideoFrame.from_ndarray(canvas, format="bgr24")
+        # Quest MR App renders the incoming WebRTC surface rotated 180 deg;
+        # pre-rotate the upright composite so head, wrists, and text all appear upright in VR.
+        quest_canvas = cv2.rotate(canvas, cv2.ROTATE_180)
+        frame = av.VideoFrame.from_ndarray(quest_canvas, format="bgr24")
         frame.pts, frame.time_base = pts, base
         return frame
 

@@ -21,7 +21,7 @@ class CaptureLink:
             return self.blocked
         self.next_check = now + 0.05
         try:
-            self.blocked = (RUN / "inhibit").exists()
+            self.blocked = (RUN / "inhibit").exists() or (RUN / "estop").exists()
             if not self.blocked and (RUN / "session-request").read_text() == "h12":
                 status = json.loads((RUN / "state.json").read_text())
                 epoch = status.get("h12_epoch")

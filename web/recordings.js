@@ -42,10 +42,11 @@
       replay = result;
       showPose();
       const labels = {camera_gap: "相机帧间隔过长", joint_gap: "关节反馈中断", alignment: "对齐跳帧", motor: "电机故障"};
+      const mapped = item.camera_topics || {};
       const topics = {
-        "/head_camera/color/image_raw/compressed": "头部相机",
-        "/left_wrist_camera/color/image_raw/compressed": "左腕相机",
-        "/right_wrist_camera/color/image_raw/compressed": "右腕相机",
+        [mapped.head_cam_h || "/head_camera/color/image_raw/compressed"]: "头部相机",
+        [mapped.wrist_cam_l || "/left_wrist_camera/color/image_raw/compressed"]: "左腕相机",
+        [mapped.wrist_cam_r || "/right_wrist_camera/color/image_raw/compressed"]: "右腕相机",
       };
       status.textContent = (result.events.length ? "找到 " + result.events.length + " 项异常。" : "未发现异常。")
         + (result.motor_samples ? "" : " 这段 Bag 缺少有效电机故障码，无法判断电机状态。");
@@ -144,11 +145,19 @@
 
   function renderTopics(item) {
     const quality = item.quality === "passed" ? "数据检查通过" : "数据检查异常";
+    const profileLabel = item.camera_profile === "swapped_wrists" ? "腕相机左右互换" : "相机标准映射";
     $("recording-summary").textContent = [
-      item.duration_s.toFixed(1) + " 秒", item.frame_count + " 对齐帧", quality,
+      item.duration_s.toFixed(1) + " 秒", item.frame_count + " 对齐帧", quality, profileLabel,
     ].join(" · ");
+    const cameraMapHtml = item.camera_topics
+      ? "<p>相机物理映射（<code>" + esc(item.camera_profile || "standard") + "</code>）："
+        + Object.entries(item.camera_topics)
+          .map(([key, topic]) => (cameraNames[key] || key) + " <code>" + esc(key) + "</code> ← <code>" + esc(topic) + "</code>")
+          .join("；") + "</p>"
+      : "";
     $("recording-topics").innerHTML =
       (item.quality_errors.length ? "<ul>" + item.quality_errors.map(issue => "<li>" + esc(issue) + "</li>").join("") + "</ul>" : "") +
+      cameraMapHtml +
       "<p>对齐时跳过 " + item.dropped_frames + " 帧。手臂与手部动作来源：" +
       Object.values(item.action_sources).map(source => "<code>" + esc(source) + "</code>").join("、") + "</p>" +
       "<table><thead><tr><th>话题</th><th>消息数</th><th>频率</th><th>最大间隔</th></tr></thead><tbody>" +
@@ -414,6 +423,7 @@
     let file = $("bag-file").value;
     const upload = $("bag-upload").files[0];
     const task = $("bag-task").value.trim();
+    const cameraProfile = $("bag-camera-profile") ? $("bag-camera-profile").value : "standard";
     if ((!file && !upload) || !task) {
       status.textContent = "请选择文件并填写任务描述。";
       return;
@@ -424,7 +434,7 @@
     try {
       if (upload) file = await uploadBag(upload, status);
       status.textContent = "正在导入并检查录制…";
-      const imported = await api("/api/episodes/import", {file, task});
+      const imported = await api("/api/episodes/import", {file, task, camera_profile: cameraProfile});
       try { localStorage.setItem("bag-task", task); } catch (e) {}
       $("bag-upload").value = "";
       status.textContent = "导入完成。";

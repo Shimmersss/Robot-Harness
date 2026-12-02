@@ -6,7 +6,15 @@ import cv2
 import numpy as np
 
 CAMERAS = ("head", "left_wrist", "right_wrist")
-CAMERA_LAYOUT = ((32, 48, 896, 672), (40, 477, 312, 234), (608, 477, 312, 234))
+# (topic_key, display_label, (x, y, w, h), rotate_180)
+# Head camera is physically mounted inverted 180 deg; on this robot the wrist USB cameras
+# are swapped left/right relative to the operator view, so swap display placement/labels
+# without altering ROS topics or recorded bags.
+CAMERA_SPECS = (
+    ("head", "head", (32, 48, 896, 672), True),
+    ("right_wrist", "left_wrist", (40, 477, 312, 234), False),
+    ("left_wrist", "right_wrist", (608, 477, 312, 234), False),
+)
 
 
 def store_image(latest, message, camera):
@@ -24,7 +32,7 @@ def store_image(latest, message, camera):
 def compose(latest, scale=1):
     canvas = np.zeros((int(720 * scale), int(960 * scale), 3), dtype=np.uint8)
     fresh = []
-    for camera, rect in zip(CAMERAS, CAMERA_LAYOUT):
+    for camera, display_name, rect, rotate_180 in CAMERA_SPECS:
         x, y, w, h = [int(n * scale) for n in rect]
         if camera != "head":
             cv2.rectangle(
@@ -37,9 +45,11 @@ def compose(latest, scale=1):
             except cv2.error:
                 image = None
             if image is not None:
+                if rotate_180:
+                    image = cv2.rotate(image, cv2.ROTATE_180)
                 canvas[y : y + h, x : x + w] = cv2.resize(image, (w, h))
                 fresh.append(camera)
-        label = camera if camera in fresh else camera + " OFFLINE"
+        label = display_name if camera in fresh else display_name + " OFFLINE"
         cv2.putText(
             canvas,
             label,

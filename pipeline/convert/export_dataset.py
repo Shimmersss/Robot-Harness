@@ -13,7 +13,13 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from pipeline.convert.bag_episode import CAMERA_KEYS, FPS, JOINT_NAMES
+from pipeline.convert.bag_episode import (
+    CAMERA_KEYS,
+    CAMERA_PROFILES,
+    DEFAULT_CAMERA_PROFILE,
+    FPS,
+    JOINT_NAMES,
+)
 
 NVIDIA_REVISION = "3b49067943eb1ab2eb2203b93d461c4390c78da3"
 NVIDIA_CONVERTER_SHA = "94bc600b613be43133aabcddde64ca3188048a09cd84e293afe4d5a79614e24c"
@@ -79,10 +85,29 @@ def decode_images(db, row):
     return images
 
 
+def read_episode_camera_provenance(db):
+    row = db.execute("SELECT metadata FROM episode LIMIT 1").fetchone()
+    if not row:
+        return {
+            "camera_profile": DEFAULT_CAMERA_PROFILE,
+            "camera_topics": dict(CAMERA_PROFILES[DEFAULT_CAMERA_PROFILE]),
+        }
+    info = json.loads(row[0])
+    profile = info.get("camera_profile") or DEFAULT_CAMERA_PROFILE
+    topics = info.get("camera_topics") or dict(
+        CAMERA_PROFILES.get(profile, CAMERA_PROFILES[DEFAULT_CAMERA_PROFILE])
+    )
+    out = {"camera_profile": profile, "camera_topics": topics}
+    if info.get("bag_sha256"):
+        out["bag_sha256"] = info["bag_sha256"]
+    return out
+
+
 def write_lerobot(episode_file, destination, dataset_name, task, provenance):
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
     with closing(sqlite3.connect(f"{episode_file.as_uri()}?mode=ro", uri=True)) as db:
+        camera_provenance = read_episode_camera_provenance(db)
         rows, state, action, indices, trimmed = read_aligned_rows(db)
         first_images = decode_images(db, rows[indices[0]])
         vector_feature = {"dtype": "float32", "shape": (26,), "names": JOINT_NAMES}
@@ -105,8 +130,9 @@ def write_lerobot(episode_file, destination, dataset_name, task, provenance):
             dataset.save_episode()
         finally:
             dataset.finalize()
+    merged_provenance = {**camera_provenance, **provenance}
     write_json(destination / "meta" / "kuavo_source.json", {
-        **provenance,
+        **merged_provenance,
         "task": task,
         "trimmed_head_frames": {"start": trimmed[0], "end": trimmed[1]},
         "source_frame_range": [indices[0], indices[-1]],

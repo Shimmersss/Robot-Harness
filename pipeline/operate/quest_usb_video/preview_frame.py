@@ -35,6 +35,7 @@ class PreviewFrame:
             ".jpg", cv2.resize(canvas, (480, 360)), [cv2.IMWRITE_JPEG_QUALITY, 60]
         )
         if ok:
+            CACHE.mkdir(mode=0o700, parents=True, exist_ok=True)
             temp = CACHE / ("quest-%d.tmp" % os.getpid())
             temp.write_bytes(
                 ("%f %s\n" % (stamp, ",".join(fresh))).encode() + jpg.tobytes()

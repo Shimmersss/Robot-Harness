@@ -5,95 +5,698 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Kuavo 采集状态</title>
   <style>
-    body { background: #101719; color: #f3f6f5; font: 18px system-ui; margin: 1rem auto; max-width: 56rem; padding: 0 1rem; }
-    h1 { font-size: 1.3rem; }
-    img { width: 100%; max-height: 65vh; object-fit: contain; }
-    p { line-height: 1.5; overflow-wrap: anywhere; }
+    body { background: #101719; color: #f3f6f5; font: 17px system-ui, sans-serif; margin: 0.8rem auto; max-width: 56rem; padding: 0 0.9rem 2rem; }
+    h1 { font-size: 1.25rem; margin: 0.3rem 0 0.6rem; }
+    h2 { font-size: 1.05rem; margin: 0; }
+    img { width: 100%; max-height: 60vh; object-fit: contain; background: #090d0e; border-radius: 6px; }
+    p { line-height: 1.5; overflow-wrap: anywhere; margin: 0.5rem 0; }
     small { color: #b5c9c5; }
+    .card { background: #172326; border: 1px solid #26393e; border-radius: 8px; padding: 0.75rem 0.9rem; margin-top: 0.9rem; }
+    .card-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; }
+    .btn { background: #264147; color: #f3f6f5; border: 1px solid #3c626a; border-radius: 6px; padding: 0.38rem 0.75rem; font-size: 0.92rem; cursor: pointer; }
+    .btn-primary { background: #1d5c4c; border-color: #2f8c74; color: #e9fff9; }
+    .btn-danger { background: #5c2323; border-color: #8f3a3a; color: #ffdede; }
+    .btn:disabled { opacity: 0.45; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; }
+    .bag-left { display: flex; align-items: flex-start; gap: 0.6rem; flex: 1; min-width: 14rem; }
+    .bag-check { width: 1.2rem; height: 1.2rem; margin-top: 0.2rem; flex-shrink: 0; }
+    .bag-actions { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+    .tag-ok { display: inline-block; background: #18493b; color: #9cf5da; border-radius: 4px; padding: 0.05rem 0.35rem; font-size: 0.8rem; margin-left: 0.35rem; }
+    .tag-err { display: inline-block; background: #5a2020; color: #ffd0d0; border-radius: 4px; padding: 0.05rem 0.35rem; font-size: 0.8rem; margin-left: 0.35rem; }
+    .nas-bar { background: #132c33; border: 1px solid #2b5965; border-radius: 6px; padding: 0.45rem 0.7rem; margin-top: 0.5rem; font-size: 0.9rem; color: #c7f0f7; }
+    .guide-list { margin: 0.6rem 0 0; padding-left: 1.25rem; line-height: 1.65; }
+    .guide-list li { margin-bottom: 0.35rem; }
+    .kbd { display: inline-block; background: #223438; border: 1px solid #3c5d64; border-radius: 4px; padding: 0.05rem 0.38rem; font-weight: bold; color: #b9f3e4; }
+    .warn-box { background: #2e2416; border: 1px solid #6e5226; border-radius: 6px; padding: 0.5rem 0.7rem; margin-top: 0.6rem; color: #ffe3b3; font-size: 0.92rem; line-height: 1.55; }
+    .estop-banner { background: #7a1818; border: 2px solid #ff6b6b; border-radius: 8px; padding: 0.65rem 0.85rem; margin: 0.5rem 0; color: #fff0f0; font-weight: bold; }
+    .estop-requested { background: #6b3c0e; border-color: #ffb84d; color: #fff4df; }
+    .estop-confirmed { background: #6e1d1d; border-color: #ff6b6b; color: #fff0f0; }
+    .estop-failed { background: #8a0f0f; border-color: #ff3b3b; color: #ffffff; }
+    .result-err { color: #ffb3b3; }
+    .bag-item { display: flex; justify-content: space-between; align-items: center; gap: 0.6rem; padding: 0.55rem 0; border-top: 1px solid #24363b; flex-wrap: wrap; }
+    .bag-meta { font-size: 0.88rem; color: #b5c9c5; }
+    .bag-name { font-weight: bold; word-break: break-all; }
+    .bag-msg { font-size: 0.9rem; color: #9be0cf; margin: 0.45rem 0 0; }
   </style>
 </head>
 <body>
   <h1>Kuavo 采集状态</h1>
+  <div id="estopBanner" class="estop-banner estop-requested" style="display:none">【已请求全机急停（待反馈确认）】正在核对双臂锁定与双腿静止反馈</div>
   <p id="status">正在连接</p>
-  <img id="video" hidden alt="头部主画面和左右腕相机">
+  <img id="video" hidden style="display:none" alt="头部主画面和左右腕相机">
   <p id="result"></p>
   <small id="stamp"></small>
+
+  <div class="card">
+    <div class="card-head">
+      <h2>傻瓜式录制教程</h2>
+      <button type="button" class="btn" id="toggleGuide">展开教程</button>
+    </div>
+    <div id="guideBody" style="display:none">
+      <ol class="guide-list">
+        <li><b>准备与站立</b>：确认吊架拉紧、实体急停释放并拿在手里、Quest 3 已插好下位机 USB 线。松开 A–D 键，拨杆 <span class="kbd">E左 F右</span> 短按 <span class="kbd">C</span>（等 15–20 秒屈腿稳定），再短按 <span class="kbd">C</span> 站稳（上方状态变为 <code>stance</code>）。</li>
+        <li><b>进入 VR</b>：先<b>戴上 Quest 3 保持亮屏</b>并拿好双手柄。松开 A–D 键，拨杆切到 <span class="kbd">E中 F左</span>，短按 <span class="kbd">B</span>。等 15–25 秒看到头显三路画面、听见机身单音（状态变为 <code>VR 输入正常</code>）。</li>
+        <li><b>开始录制</b>：松开 A–D 键，拨杆切到 <span class="kbd">E左 F中</span>，短按 <span class="kbd">B</span>（听见双高音、页显 <code>录制中</code>）。在 Quest 内按 <span class="kbd">左X + 右A</span> 接管双臂开始演示（双手前扳机控制灵巧手抓取）。</li>
+        <li><b>结束保存</b>：演示完，保持 <span class="kbd">E左 F中</span>，短按 <span class="kbd">D</span>（听见下降两音、页显 <code>已保存</code>，下方 Bag 列表自动出现）。继续录下一条直接再按 <span class="kbd">B</span> 即可。</li>
+        <li><b>退出 VR</b>：结束采集前，先把手柄垂回身侧再按 <span class="kbd">左X + 右A</span> 放下双臂；松开 A–D 键，切回 <span class="kbd">E中 F左</span>，短按 <span class="kbd">D</span>（若还在录会自动先锁臂再保存）。</li>
+        <li><b>站立采集快速急停 / 解除（仅限 <code>stance</code> + <span class="kbd">E中 F左</span> 或 <span class="kbd">E左 F中</span>）</b>：在上述两个采集档位且原厂状态为 <code>stance</code> 时，<b>单独长按 <span class="kbd">D</span> 键满 1.1 秒</b>（高于原厂 1.0 秒短按阈值，期间不要动拨杆也不要加按其他键）→ 系统先禁止新接管并发送零速、回 <code>stance</code> 及轨迹取消请求，顶部先显示<code>已请求（待反馈确认）</code>；待核实双臂锁定反馈与双腿静止、步态为 <code>stance</code> 后，转为<code>全机急停已确认（锁定中）</code>（若任何反馈过期或未停稳，将报红<code>未确认</code>并保持锁定，请立即核查并准备拍实体急停）。排险后，在 <code>stance</code> 且 <span class="kbd">E中 F左</span> 或 <span class="kbd">E左 F中</span> <b>再次单独长按 <span class="kbd">D</span> 键 1.1 秒</b>解除（双臂仍保持锁定，需人工重按 <span class="kbd">左X + 右A</span> 接管）。</li>
+        <li><b>停控收工</b>：确认吊架承重安全，<b>同时长按 <span class="kbd">C + D</span> 约 1.5 秒</b>触发原厂停控退出控制器（状态回到 <code>initial</code>），再关电。</li>
+      </ol>
+      <div class="warn-box">
+        <b>三级安全防护与操作边界：</b><br>
+        • <b>一级（项目快速急停，仅限已核验站立采集范围）</b>：仅在 <code>stance</code> 且拨杆位于 <span class="kbd">E中 F左</span> 或 <span class="kbd">E左 F中</span> 时，<b>单独长按 <span class="kbd">D</span> 1.1 秒</b>生效；其他档位、非 <code>stance</code> 或未知状态、持键换挡及断流恢复首帧均不触发。非站立行走态不承诺此键急刹，请直接使用原厂切站立或实体急停。<br>
+        • <b>二级（原厂软件停控，全身卸力）</b>：同时长按 <span class="kbd">C + D</span> 1.5 秒 → 杀控制器卸力（必须吊架拉紧）。<br>
+        • <b>终极（硬线实体急停，不可替代）</b>：机身/线控红蘑菇头 → 直接断驱动供电；出现异常或页面显示<code>急停未确认</code>时第一时间拍实体急停！<br>
+        • <b>日常铁律</b>：① 拨动 E/F 拨杆前必须松开全部 A–D 面键；② 误拔过 Quest USB 线导致头显画面定格时，按 <span class="kbd">E中 F左 + D</span> 退 VR 再按 <span class="kbd">B</span> 重进即可恢复。
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <h2>Bag 录制管理</h2>
+      <div class="toolbar">
+        <button type="button" class="btn" id="selectAllBags">全选</button>
+        <button type="button" class="btn btn-primary" id="uploadSelectedBags" disabled>上传所选到 NAS</button>
+        <button type="button" class="btn" id="refreshBags">刷新列表</button>
+        <button type="button" class="btn btn-danger" id="emptyTrash" style="display:none">清空回收站</button>
+      </div>
+    </div>
+    <div id="nasBar" class="nas-bar" style="display:none"></div>
+    <p class="bag-msg" id="bagMsg">正在加载已录制的 bag...</p>
+    <div id="bagList"></div>
+  </div>
+
   <script>
-    const statusNode = document.getElementById("status");
-    const image = document.getElementById("video");
-    const result = document.getElementById("result");
-    let lastStatus = 0, lastFrame = 0, imageUrl = "", videoEnabled = true;
+    (function () {
+      var statusNode = document.getElementById("status");
+      var estopBanner = document.getElementById("estopBanner");
+      var image = document.getElementById("video");
+      var result = document.getElementById("result");
+      var stampNode = document.getElementById("stamp");
+      var guideBtn = document.getElementById("toggleGuide");
+      var guideBody = document.getElementById("guideBody");
+      var selectAllBtn = document.getElementById("selectAllBags");
+      var uploadSelectedBtn = document.getElementById("uploadSelectedBags");
+      var refreshBagsBtn = document.getElementById("refreshBags");
+      var emptyTrashBtn = document.getElementById("emptyTrash");
+      var nasBar = document.getElementById("nasBar");
+      var bagMsg = document.getElementById("bagMsg");
+      var bagList = document.getElementById("bagList");
+      var lastStatus = 0;
+      var lastFrame = 0;
+      var videoEnabled = true;
+      var lastKnownBag = "";
+      var lastKnownRecord = "";
+      var bagLoadSeq = 0;
+      var nasStateSeq = 0;
+      var selectedPaths = {};
+      var currentBags = [];
+      var currentNas = { configured: false, target: "", running: false, current: null, queue: [], done: {}, errors: {} };
+      var nasPollTimer = null;
 
-    async function read(path) {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 1500);
-      try {
-        const response = await fetch(path, { signal: controller.signal, cache: "no-store" });
-        if (!response.ok) throw new Error(String(response.status));
-        if (path === "/status") return await response.json();
-        return response.status === 204 ? null : await response.blob();
-      } finally {
-        clearTimeout(timeout);
-      }
-    }
+      var ACTIVE_RECORDS = { "录制中": 1, "启动或保存中": 1 };
+      var TERMINAL_RECORDS = { "已保存": 1, "已落盘待检查": 1, "数据检查失败": 1, "录制中断": 1 };
+      var FAILED_RECORDS = { "数据检查失败": 1, "录制中断": 1 };
 
-    async function pollStatus() {
-      try {
-        const state = await read("/status");
-        videoEnabled = state.video_enabled;
-        if (state.time) {
-          const updated = new Date(state.time * 1000).toLocaleTimeString();
-          document.getElementById("stamp").textContent = "最后更新 " + updated;
+      function shouldRefreshBags(prevBag, prevRecord, nextBag, nextRecord) {
+        if (nextBag && nextBag !== prevBag) {
+          return true;
         }
-        if (state.unknown) throw new Error("状态过期");
-        const vr = state.vr_ready ? "输入正常" : state.vr_present ? "等待输入" : "未运行";
-        statusNode.textContent = [
-          state.enabled ? "按键已启用" : "按键只记录",
-          "H12 " + (state.h12 ? "在线" : "断流"), state.factory,
-          "USB " + state.usb, "IK " + (state.ik ? "在线" : "离线"), "VR " + vr,
-          "双臂 " + state.arm_mode, state.record, "剩余 " + state.free_gib + " GiB"
-        ].join(" · ");
-        const interrupted = (state.interrupted || []).map(path => "录制中断 " + path);
-        result.textContent = [state.task, state.bag, state.result && state.result.message]
-          .concat(interrupted).filter(Boolean).join(" · ");
-        lastStatus = Date.now();
-      } catch {
-        lastStatus = 0;
-      } finally {
-        setTimeout(pollStatus, 700);
+        if (nextRecord !== prevRecord) {
+          if (TERMINAL_RECORDS[nextRecord] || (ACTIVE_RECORDS[prevRecord] && !ACTIVE_RECORDS[nextRecord])) {
+            return true;
+          }
+        }
+        return false;
       }
-    }
 
-    async function pollFrame() {
-      try {
-        const blob = videoEnabled ? await read("/frame.jpg") : null;
-        if (blob) {
-          const previous = imageUrl;
-          imageUrl = URL.createObjectURL(blob);
-          image.src = imageUrl;
-          if (previous) URL.revokeObjectURL(previous);
-          lastFrame = Date.now();
+      function nowMs() {
+        return new Date().getTime();
+      }
+
+      function setHidden(el, hide) {
+        el.hidden = hide;
+        el.style.display = hide ? "none" : "block";
+      }
+
+      function formatTime(sec) {
+        var d = new Date(sec * 1000);
+        if (d.toLocaleTimeString) {
+          return d.toLocaleTimeString();
+        }
+        return d.toTimeString().slice(0, 8);
+      }
+
+      function formatDateTime(sec) {
+        var d = new Date(sec * 1000);
+        function pad(n) { return n < 10 ? "0" + n : String(n); }
+        return (
+          pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " +
+          pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds())
+        );
+      }
+
+      function request(path, responseType, onDone) {
+        var done = false;
+        var xhr = new XMLHttpRequest();
+        function finish(err, status, body) {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          onDone(err, status, body);
+        }
+        var timer = setTimeout(function () {
+          try { xhr.abort(); } catch (e) {}
+          finish(new Error("timeout"), 0, null);
+        }, 2000);
+        try {
+          xhr.open("GET", path + "?_=" + nowMs(), true);
+          if (responseType) {
+            xhr.responseType = responseType;
+          }
+          xhr.onreadystatechange = function () {
+            if (xhr.readyState !== 4) return;
+            if (xhr.status >= 200 && xhr.status < 300) {
+              finish(null, xhr.status, responseType ? xhr.response : xhr.responseText);
+            } else {
+              finish(new Error(String(xhr.status)), xhr.status, null);
+            }
+          };
+          xhr.onerror = function () {
+            finish(new Error("network"), 0, null);
+          };
+          xhr.send();
+        } catch (e) {
+          finish(e, 0, null);
+        }
+      }
+
+      function postJson(path, payload, onDone) {
+        var done = false;
+        var xhr = new XMLHttpRequest();
+        function finish(err, status, body) {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          onDone(err, status, body);
+        }
+        var timer = setTimeout(function () {
+          try { xhr.abort(); } catch (e) {}
+          finish(new Error("timeout"), 0, null);
+        }, 5000);
+        try {
+          xhr.open("POST", path, true);
+          xhr.setRequestHeader("Content-Type", "application/json");
+          xhr.onreadystatechange = function () {
+            if (xhr.readyState !== 4) return;
+            finish(null, xhr.status, xhr.responseText);
+          };
+          xhr.onerror = function () {
+            finish(new Error("network"), 0, null);
+          };
+          xhr.send(JSON.stringify(payload || {}));
+        } catch (e) {
+          finish(e, 0, null);
+        }
+      }
+
+      function pruneSelectedPaths() {
+        var valid = {};
+        for (var i = 0; i < currentBags.length; i++) {
+          if (!currentBags[i].active) {
+            valid[currentBags[i].path] = true;
+          }
+        }
+        var next = {};
+        for (var p in selectedPaths) {
+          if (selectedPaths.hasOwnProperty(p) && valid[p]) {
+            next[p] = true;
+          }
+        }
+        selectedPaths = next;
+      }
+
+      function getSelectedList() {
+        var list = [];
+        for (var i = 0; i < currentBags.length; i++) {
+          var p = currentBags[i].path;
+          if (!currentBags[i].active && selectedPaths[p]) {
+            list.push(p);
+          }
+        }
+        return list;
+      }
+
+      function updateSelectionButtons() {
+        var sel = getSelectedList();
+        var eligibleCount = 0;
+        for (var i = 0; i < currentBags.length; i++) {
+          if (!currentBags[i].active) eligibleCount++;
+        }
+        selectAllBtn.textContent = (eligibleCount > 0 && sel.length === eligibleCount) ? "取消全选" : "全选";
+        selectAllBtn.disabled = eligibleCount === 0;
+        if (!currentNas.configured) {
+          uploadSelectedBtn.disabled = true;
+          uploadSelectedBtn.textContent = "上传所选到 NAS（未配置）";
         } else {
-          lastFrame = 0;
+          uploadSelectedBtn.disabled = sel.length === 0;
+          uploadSelectedBtn.textContent = sel.length > 0 ? ("上传所选到 NAS (" + sel.length + ")") : "上传所选到 NAS";
         }
-      } catch {
-        lastFrame = 0;
-      } finally {
-        setTimeout(pollFrame, 330);
       }
-    }
 
-    function refreshVisibility() {
-      if (Date.now() - lastStatus > 2200) {
-        statusNode.textContent = "状态未知";
-        result.textContent = "";
+      function renderNasBar() {
+        if (!currentNas.configured) {
+          nasBar.style.display = "block";
+          nasBar.textContent = "NAS 未配置：请在下位机配置 ~/kuavo_vla/operate/h12_nas.local.json 后即可上传。";
+          return;
+        }
+        var parts = ["NAS 目标：" + (currentNas.target || "已配置")];
+        if (currentNas.running && currentNas.current) {
+          var cur = currentNas.current;
+          var pct = cur.total > 0 ? (" " + cur.percent + "%") : "";
+          parts.push("正在上传：" + cur.path + pct);
+        }
+        if (currentNas.queue && currentNas.queue.length > 0) {
+          parts.push("排队 " + currentNas.queue.length + " 个");
+        }
+        var doneCount = 0;
+        for (var k in currentNas.done) {
+          if (currentNas.done.hasOwnProperty(k)) doneCount++;
+        }
+        if (doneCount > 0) {
+          parts.push("本次已上传 " + doneCount + " 个");
+        }
+        nasBar.style.display = "block";
+        nasBar.textContent = parts.join(" · ");
       }
-      image.hidden = Date.now() - lastFrame > 1500;
-    }
-    setInterval(refreshVisibility, 200);
-    document.addEventListener("visibilitychange", refreshVisibility);
-    pollStatus();
-    pollFrame();
+
+      function scheduleNasPoll() {
+        if (nasPollTimer) {
+          clearTimeout(nasPollTimer);
+          nasPollTimer = null;
+        }
+        if (!currentNas.running && (!currentNas.queue || !currentNas.queue.length)) {
+          return;
+        }
+        nasPollTimer = setTimeout(function () {
+          var seq = ++nasStateSeq;
+          request("/bags/upload-status", "", function (err, code, text) {
+            if (!err && code === 200 && seq === nasStateSeq) {
+              try {
+                currentNas = JSON.parse(text);
+                renderBagsListOnly();
+              } catch (e) {}
+            }
+            scheduleNasPoll();
+          });
+        }, 1200);
+      }
+
+      function startUpload(paths) {
+        if (!paths || !paths.length) return;
+        bagMsg.textContent = "正在提交 " + paths.length + " 个文件到 NAS 上传队列...";
+        postJson("/bags/upload", { paths: paths }, function (err, code, text) {
+          if (err || code !== 200) {
+            var reason = err ? err.message : text;
+            try {
+              var parsed = JSON.parse(text);
+              if (parsed && parsed.error) reason = parsed.error;
+            } catch (e) {}
+            bagMsg.textContent = "提交上传失败：" + reason;
+            return;
+          }
+          nasStateSeq++;
+          try {
+            currentNas = JSON.parse(text);
+          } catch (e) {}
+          for (var i = 0; i < paths.length; i++) {
+            delete selectedPaths[paths[i]];
+          }
+          bagMsg.textContent = "已加入 NAS 上传队列（" + paths.length + " 个文件），后台顺序上传中。";
+          renderBagsListOnly();
+          scheduleNasPoll();
+        });
+      }
+
+      function isQueuedOrUploading(path) {
+        if (currentNas.current && currentNas.current.path === path) return "uploading";
+        var q = currentNas.queue || [];
+        for (var i = 0; i < q.length; i++) {
+          if (q[i] === path) return "queued";
+        }
+        return "";
+      }
+
+      function renderBagsListOnly() {
+        renderNasBar();
+        updateSelectionButtons();
+        bagList.innerHTML = "";
+        if (!currentBags.length) {
+          return;
+        }
+        for (var i = 0; i < currentBags.length; i++) {
+          (function (item) {
+            var row = document.createElement("div");
+            row.className = "bag-item";
+
+            var left = document.createElement("div");
+            left.className = "bag-left";
+
+            var cb = document.createElement("input");
+            cb.type = "checkbox";
+            cb.className = "bag-check";
+            cb.disabled = !!item.active || !currentNas.configured;
+            cb.checked = !!selectedPaths[item.path] && !cb.disabled;
+            cb.onchange = function () {
+              if (cb.checked) {
+                selectedPaths[item.path] = true;
+              } else {
+                delete selectedPaths[item.path];
+              }
+              updateSelectionButtons();
+            };
+
+            var info = document.createElement("div");
+            var title = document.createElement("div");
+            title.className = "bag-name";
+            title.textContent = item.name;
+
+            var upState = isQueuedOrUploading(item.path);
+            if (upState === "uploading") {
+              var tagUp = document.createElement("span");
+              tagUp.className = "tag-ok";
+              var pct = (currentNas.current && currentNas.current.total > 0) ? (" " + currentNas.current.percent + "%") : "";
+              tagUp.textContent = "上传中" + pct;
+              title.appendChild(tagUp);
+            } else if (upState === "queued") {
+              var tagQ = document.createElement("span");
+              tagQ.className = "tag-ok";
+              tagQ.textContent = "排队上传";
+              title.appendChild(tagQ);
+            } else if (currentNas.errors && currentNas.errors[item.path]) {
+              var tagErr = document.createElement("span");
+              tagErr.className = "tag-err";
+              tagErr.textContent = "上传失败";
+              title.appendChild(tagErr);
+            } else if (currentNas.done && currentNas.done[item.path]) {
+              var tagDone = document.createElement("span");
+              tagDone.className = "tag-ok";
+              tagDone.textContent = "已传 NAS";
+              title.appendChild(tagDone);
+            }
+
+            var meta = document.createElement("div");
+            meta.className = "bag-meta";
+            meta.textContent =
+              item.task + " · " + item.size_mib + " MiB · " + formatDateTime(item.mtime) +
+              (item.active ? " · 录制中" : "") +
+              ((currentNas.errors && currentNas.errors[item.path]) ? (" · " + currentNas.errors[item.path]) : "");
+            info.appendChild(title);
+            info.appendChild(meta);
+            left.appendChild(cb);
+            left.appendChild(info);
+
+            var actions = document.createElement("div");
+            actions.className = "bag-actions";
+
+            var upBtn = document.createElement("button");
+            upBtn.type = "button";
+            upBtn.className = "btn btn-primary";
+            upBtn.textContent = upState ? "上传中" : "上传 NAS";
+            upBtn.disabled = !!item.active || !currentNas.configured || !!upState;
+            upBtn.onclick = function () {
+              startUpload([item.path]);
+            };
+
+            var delBtn = document.createElement("button");
+            delBtn.type = "button";
+            delBtn.className = "btn btn-danger";
+            delBtn.textContent = item.active ? "录制中" : "删除";
+            if (item.active || upState) {
+              delBtn.disabled = true;
+            } else {
+              delBtn.onclick = function () {
+                if (!window.confirm("确认删除这条录制？\n" + item.path + "\n（将先移入回收站）")) {
+                  return;
+                }
+                delBtn.disabled = true;
+                delBtn.textContent = "删除中...";
+                postJson("/bags/delete", { path: item.path }, function (err, code, text) {
+                  if (err || code !== 200) {
+                    var reason = err ? err.message : text;
+                    try {
+                      var parsed = JSON.parse(text);
+                      if (parsed && parsed.error) reason = parsed.error;
+                    } catch (e) {}
+                    bagMsg.textContent = "删除失败：" + reason;
+                    delBtn.disabled = false;
+                    delBtn.textContent = "删除";
+                    return;
+                  }
+                  delete selectedPaths[item.path];
+                  loadBags("已删除（移入回收站）：" + item.name);
+                });
+              };
+            }
+            actions.appendChild(upBtn);
+            actions.appendChild(delBtn);
+            row.appendChild(left);
+            row.appendChild(actions);
+            bagList.appendChild(row);
+          })(currentBags[i]);
+        }
+      }
+
+      function renderBags(data, reqNasSeq) {
+        currentBags = (data && data.bags) || [];
+        pruneSelectedPaths();
+        if (data && data.nas && reqNasSeq === nasStateSeq) {
+          currentNas = data.nas;
+        }
+        var trashCount = (data && data.trash_count) || 0;
+        if (trashCount > 0) {
+          emptyTrashBtn.style.display = "inline-block";
+          emptyTrashBtn.textContent = "清空回收站 (" + trashCount + ")";
+        } else {
+          emptyTrashBtn.style.display = "none";
+        }
+        if (!currentBags.length) {
+          bagMsg.textContent = "当前没有已保存的 bag。";
+        } else {
+          bagMsg.textContent = "共 " + currentBags.length + " 条录制（可勾选批量上传到 NAS；删除会先移入回收站防误删）：";
+        }
+        renderBagsListOnly();
+        scheduleNasPoll();
+      }
+
+      function loadBags(notice) {
+        var seq = ++bagLoadSeq;
+        var reqNasSeq = ++nasStateSeq;
+        request("/bags", "", function (err, code, text) {
+          if (seq !== bagLoadSeq) {
+            return;
+          }
+          if (err || code !== 200) {
+            bagMsg.textContent = "读取 bag 列表失败，请点击刷新重试。";
+            return;
+          }
+          try {
+            var data = JSON.parse(text);
+            renderBags(data, reqNasSeq);
+            if (notice) {
+              bagMsg.textContent = notice;
+            }
+          } catch (e) {
+            bagMsg.textContent = "解析 bag 列表失败。";
+          }
+        });
+      }
+
+      function renderEstopBanner(state) {
+        if (!state.estop) {
+          estopBanner.style.display = "none";
+          return;
+        }
+        var es = state.estop_status || {};
+        var phase = es.phase || "requested";
+        var summary = es.summary || "";
+        if (phase === "confirmed") {
+          estopBanner.className = "estop-banner estop-confirmed";
+          estopBanner.textContent = "【全机急停已确认（锁定中）】" + (summary || "双臂已锁定、双腿已回 stance 静止 · 在 E中F左 或 E左F中 再次单独长按 D 键 1.1 秒解除");
+        } else if (phase === "failed") {
+          estopBanner.className = "estop-banner estop-failed";
+          estopBanner.textContent = "【全机急停未确认（已保持锁定，请检查实体急停）】" + (summary || "未确认停止反馈，请立即核查机器人并准备拍实体急停");
+        } else {
+          estopBanner.className = "estop-banner estop-requested";
+          estopBanner.textContent = "【已请求全机急停（待反馈确认，已禁止新接管）】" + (summary || "正在发送停控并等待双臂/双腿反馈确认");
+        }
+        estopBanner.style.display = "block";
+      }
+
+      function estopStatusLabel(state) {
+        if (!state.estop) {
+          return state.enabled ? "按键已启用" : "按键只记录";
+        }
+        var phase = (state.estop_status && state.estop_status.phase) || "requested";
+        if (phase === "confirmed") return "急停已确认锁定";
+        if (phase === "failed") return "急停未确认(保持锁定)";
+        return "急停确认中(禁止接管)";
+      }
+
+      guideBtn.onclick = function () {
+        var open = guideBody.style.display !== "none";
+        guideBody.style.display = open ? "none" : "block";
+        guideBtn.textContent = open ? "展开教程" : "收起教程";
+      };
+
+      selectAllBtn.onclick = function () {
+        var sel = getSelectedList();
+        var eligible = [];
+        for (var i = 0; i < currentBags.length; i++) {
+          if (!currentBags[i].active) eligible.push(currentBags[i].path);
+        }
+        var shouldSelect = sel.length !== eligible.length;
+        selectedPaths = {};
+        if (shouldSelect) {
+          for (var j = 0; j < eligible.length; j++) {
+            selectedPaths[eligible[j]] = true;
+          }
+        }
+        renderBagsListOnly();
+      };
+
+      uploadSelectedBtn.onclick = function () {
+        var sel = getSelectedList();
+        if (!sel.length) return;
+        startUpload(sel);
+      };
+
+      refreshBagsBtn.onclick = function () {
+        bagMsg.textContent = "正在刷新...";
+        loadBags("");
+      };
+
+      emptyTrashBtn.onclick = function () {
+        if (!window.confirm("确认永久清空回收站里的所有 bag？此操作无法撤销。")) {
+          return;
+        }
+        emptyTrashBtn.disabled = true;
+        postJson("/bags/empty-trash", {}, function (err, code, text) {
+          emptyTrashBtn.disabled = false;
+          if (err || code !== 200) {
+            bagMsg.textContent = "清空回收站失败。";
+            return;
+          }
+          var removed = 0;
+          try { removed = JSON.parse(text).removed || 0; } catch (e) {}
+          loadBags("已永久清空回收站（释放 " + removed + " 个文件）。");
+        });
+      };
+
+      function pollStatus() {
+        request("/status", "", function (err, code, text) {
+          try {
+            if (err || code !== 200) {
+              throw err || new Error(String(code));
+            }
+            var state = JSON.parse(text);
+            videoEnabled = state.video_enabled !== false;
+            if (state.time) {
+              stampNode.textContent = "最后更新 " + formatTime(state.time);
+            }
+            if (state.unknown) {
+              throw new Error("状态过期");
+            }
+            renderEstopBanner(state);
+            var vr = state.vr_ready ? "输入正常" : state.vr_present ? "等待输入" : "未运行";
+            statusNode.textContent = [
+              estopStatusLabel(state),
+              "H12 " + (state.h12 ? "在线" : "断流"),
+              state.factory,
+              "USB " + state.usb,
+              "IK " + (state.ik ? "在线" : "离线"),
+              "VR " + vr,
+              "双臂 " + state.arm_mode,
+              state.record,
+              "剩余 " + state.free_gib + " GiB"
+            ].join(" · ");
+            var items = [];
+            if (state.task) items.push(state.task);
+            if (state.bag) items.push(state.bag);
+            if (state.result && state.result.message) items.push(state.result.message);
+            var interrupted = state.interrupted || [];
+            for (var i = 0; i < interrupted.length; i++) {
+              items.push("录制中断 " + interrupted[i]);
+            }
+            result.textContent = items.join(" · ");
+            var isErr = !!(FAILED_RECORDS[state.record] || (state.result && state.result.ok === false));
+            result.className = isErr ? "result-err" : "";
+
+            var nextBag = state.bag || "";
+            var nextRecord = state.record || "";
+            if (shouldRefreshBags(lastKnownBag, lastKnownRecord, nextBag, nextRecord)) {
+              lastKnownBag = nextBag;
+              lastKnownRecord = nextRecord;
+              loadBags("");
+            } else {
+              lastKnownBag = nextBag;
+              lastKnownRecord = nextRecord;
+            }
+            lastStatus = nowMs();
+          } catch (e) {
+            lastStatus = 0;
+          }
+          setTimeout(pollStatus, 700);
+        });
+      }
+
+      function pollFrame() {
+        if (!videoEnabled) {
+          lastFrame = 0;
+          setTimeout(pollFrame, 330);
+          return;
+        }
+        var done = false;
+        function finish(ok) {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          image.onload = null;
+          image.onerror = null;
+          if (ok && image.naturalWidth > 0) {
+            lastFrame = nowMs();
+          } else {
+            lastFrame = 0;
+          }
+          setTimeout(pollFrame, 330);
+        }
+        var timer = setTimeout(function () {
+          finish(false);
+        }, 1500);
+        image.onload = function () { finish(true); };
+        image.onerror = function () { finish(false); };
+        image.src = "/frame.jpg?_=" + nowMs();
+      }
+
+      function refreshVisibility() {
+        var now = nowMs();
+        if (now - lastStatus > 2200) {
+          statusNode.textContent = "状态未知";
+          result.textContent = "";
+          result.className = "";
+        }
+        setHidden(image, now - lastFrame > 1500);
+      }
+
+      setInterval(refreshVisibility, 200);
+      if (document.addEventListener) {
+        document.addEventListener("visibilitychange", refreshVisibility);
+      }
+      pollStatus();
+      pollFrame();
+      loadBags("");
+    })();
   </script>
 </body>
 </html>

@@ -22,3 +22,4 @@ __pycache__/
 /web/robot.local.json
 /web/training.local.json
 /web/*.local.tmp
+*.local.json

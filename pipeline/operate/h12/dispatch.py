@@ -40,6 +40,8 @@ def allowed(action):
         if data.get("record") not in ("录制中", "启动或保存中"):
             raise ValueError("没有待结束的项目录制")
         return
+    if (RUN / "estop").exists():
+        raise ValueError("快速急停锁定中，请在 E中F左 或 E左F中 单独长按 D 键 1.1 秒解除")
     if not recent(data, 1.5) or not data.get("eligible"):
         raise ValueError("原厂站立、H12 通道或订阅者未确认")
     if action == "start-vr" and data["vr_present"]:

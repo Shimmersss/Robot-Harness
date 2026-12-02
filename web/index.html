@@ -517,7 +517,11 @@ figure[data-camera="head_cam_h"] .camera-image img,
           <label>或从电脑选择 .bag<input id="bag-upload" type="file" accept=".bag"></label>
           <p id="bag-empty" hidden>可选择电脑上的 .bag 文件上传。</p>
           <label>任务描述<input id="bag-task" type="text" maxlength="500" required value="pick up the water bottle"></label>
-          <p class="status-line">训练和推理时要逐字使用同一句任务描述。</p>
+          <label>腕相机映射<select id="bag-camera-profile">
+            <option value="standard">标准映射（/left_wrist -> 左腕，/right_wrist -> 右腕，历史默认）</option>
+            <option value="swapped_wrists">左右腕互换（/right_wrist -> 左腕，/left_wrist -> 右腕，当前实机布线）</option>
+          </select></label>
+          <p class="status-line">训练和推理时要逐字使用同一句任务描述；归属未明的历史数据默认保留标准映射。</p>
           <div><button class="act" id="bag-submit" type="submit">导入</button></div>
         </form>
         <p id="bag-status" role="status"></p>
