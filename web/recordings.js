@@ -146,8 +146,9 @@
   function renderTopics(item) {
     const quality = item.quality === "passed" ? "数据检查通过" : "数据检查异常";
     const profileLabel = item.camera_profile === "swapped_wrists" ? "腕相机左右互换" : "相机标准映射";
+    const handLabel = item.hand_profile === "swapped_hands" ? "灵巧手左右互换" : "灵巧手标准映射";
     $("recording-summary").textContent = [
-      item.duration_s.toFixed(1) + " 秒", item.frame_count + " 对齐帧", quality, profileLabel,
+      item.duration_s.toFixed(1) + " 秒", item.frame_count + " 对齐帧", quality, profileLabel, handLabel,
     ].join(" · ");
     const cameraMapHtml = item.camera_topics
       ? "<p>相机物理映射（<code>" + esc(item.camera_profile || "standard") + "</code>）："
@@ -424,6 +425,7 @@
     const upload = $("bag-upload").files[0];
     const task = $("bag-task").value.trim();
     const cameraProfile = $("bag-camera-profile") ? $("bag-camera-profile").value : "standard";
+    const handProfile = $("bag-hand-profile") ? $("bag-hand-profile").value : "standard";
     if ((!file && !upload) || !task) {
       status.textContent = "请选择文件并填写任务描述。";
       return;
@@ -434,7 +436,9 @@
     try {
       if (upload) file = await uploadBag(upload, status);
       status.textContent = "正在导入并检查录制…";
-      const imported = await api("/api/episodes/import", {file, task, camera_profile: cameraProfile});
+      const imported = await api("/api/episodes/import", {
+        file, task, camera_profile: cameraProfile, hand_profile: handProfile,
+      });
       try { localStorage.setItem("bag-task", task); } catch (e) {}
       $("bag-upload").value = "";
       status.textContent = "导入完成。";

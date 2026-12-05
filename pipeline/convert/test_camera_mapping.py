@@ -107,7 +107,8 @@ def _build_fake_rosbags_modules():
                 q = [0.0] * 12 + [0.01 * idx] * 14 + [0.0, 0.0]
                 return _FakeSensorsMsg(q)
             if topic == STATES[1]:
-                return _FakeHandStateMsg([min(100.0, float(idx))] * 12)
+                # Distinct left [0:6] (10..15) vs right [6:12] (70..75) so hand_profile swap is observable
+                return _FakeHandStateMsg([10.0 + i for i in range(6)] + [70.0 + i for i in range(6)])
             raise AssertionError("Unexpected topic: " + topic)
 
     rosbags_pkg = types.ModuleType("rosbags")
@@ -257,11 +258,51 @@ class CameraMappingTest(unittest.TestCase):
 
         loaded = episodes.get_episode(self.episodes_dir, self.raw_sha)
         self.assertEqual(loaded["camera_profile"], "standard")
+        self.assertEqual(loaded["hand_profile"], "standard")
         self.assertEqual(loaded["bag_sha256"], self.raw_sha)
         self.assertEqual(
             loaded["camera_topics"]["wrist_cam_l"],
             "/left_wrist_camera/color/image_raw/compressed",
         )
+
+    def test_swapped_hands_profile_reorders_state_and_action_traceably(self):
+        fake_mods = _build_fake_rosbags_modules()
+        with patch.dict(sys.modules, fake_mods):
+            ep_std, _ = episodes.import_bag(
+                self.episodes_dir, self.inbox, "sample.bag", "stack cubes",
+                camera_profile="swapped_wrists", hand_profile="standard",
+            )
+            ep_swapped, created = episodes.import_bag(
+                self.episodes_dir, self.inbox, "sample.bag", "stack cubes",
+                camera_profile="swapped_wrists", hand_profile="swapped_hands",
+            )
+            self.assertTrue(created)
+            self.assertNotEqual(ep_std["id"], ep_swapped["id"])
+            self.assertEqual(ep_swapped["hand_profile"], "swapped_hands")
+            self.assertEqual(ep_swapped["hand_mapping"], {"left_hand": "right", "right_hand": "left"})
+
+            f_std = episodes.read_frames(self.episodes_dir, ep_std["id"], 0, 1)[0]
+            f_swap = episodes.read_frames(self.episodes_dir, ep_swapped["id"], 0, 1)[0]
+            # Standard: left_hand [7:13] == 0.10..0.15, right_hand [20:26] == 0.70..0.75
+            self.assertAlmostEqual(f_std["state"][7], 0.10, places=4)
+            self.assertAlmostEqual(f_std["state"][20], 0.70, places=4)
+            # Swapped: left_hand [7:13] == 0.70..0.75, right_hand [20:26] == 0.10..0.15; arms unchanged
+            self.assertEqual(f_std["state"][0:7], f_swap["state"][0:7])
+            self.assertEqual(f_std["state"][13:20], f_swap["state"][13:20])
+            self.assertAlmostEqual(f_swap["state"][7], 0.70, places=4)
+            self.assertAlmostEqual(f_swap["state"][20], 0.10, places=4)
+            self.assertAlmostEqual(f_swap["action"][7], 0.70, places=4)
+            self.assertAlmostEqual(f_swap["action"][20], 0.10, places=4)
+
+            with closing(sqlite3.connect(f"{episodes.episode_path(self.episodes_dir, ep_swapped['id']).as_uri()}?mode=ro", uri=True)) as db:
+                prov = export_dataset.read_episode_camera_provenance(db)
+                self.assertEqual(prov["hand_profile"], "swapped_hands")
+                self.assertEqual(prov["camera_profile"], "swapped_wrists")
+
+            with self.assertRaises(bag_episode.InvalidBag):
+                episodes.import_bag(
+                    self.episodes_dir, self.inbox, "sample.bag", "stack cubes", hand_profile="bogus"
+                )
 
 
 if __name__ == "__main__":
