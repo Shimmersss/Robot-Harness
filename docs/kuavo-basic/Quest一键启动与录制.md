@@ -65,6 +65,17 @@ quest=~/kuavo_vla/operate/quest_session.sh
 
 **复测方法。** 先在与实机运动控制订阅者隔离的 ROS 环境接收真实手柄帧，用 `head_gesture.py --observe` 只读观察短按、两次长按和先 X/Y 后 B 的序列。不得在旧版控制器仍接收按键时按 B 做测试。通过后同时部署项目脚本和同级 `kuavo_quest_head/` 完整目录。启动新会话后，原始手柄话题应没有发布者。接收节点 /quest_filtered_monitor 在进程内处理 B 键，再向 /quest_joystick_data 发布；控制器与 IK 都应订阅该话题。在现场确认条件下核验实际头部切换及步态保持。
 
+## 手指接触时手柄震动（USB，待现场验收）
+
+需要头显装有带震动桥的修改版乐聚 MR App（包名不变，头显 `127.0.0.1:18000` 监听 TCP；构建和接口见[Quest 手柄震动接口](Quest手柄震动接口.md)与[Quest 手柄震动 APK 构建与部署](Quest手柄震动APK.md)）。USB「进入 VR」时，[session.sh](../../pipeline/operate/quest_usb_video/session.sh) 执行 `adb -d forward tcp:18000 tcp:18000`，并在后台运行 [haptic_node.py](../../pipeline/operate/quest_usb_video/haptic_node.py)；关闭 VR 时先发停止帧，再移除 forward。没装修改版 App 时该进程只重试连接，不影响视频和遥操。设 `KUAVO_HAPTIC=0` 可关闭。
+
+- **判定**：只读 `/dexhand/state` 和 `/control_robot_hand_position`。某根手指停在指令之前至少 8（0–100 量程），速度不超过 5，effort 不低于 250，持续 40 ms，算作接触。effort 降到 150 以下或手指追上指令，持续 60 ms，算作松开。阈值来自 2026-12-02 叠方块 Bag，未做实机力值标定。
+- **局限**：只能感知手指合拢时被挡住；张开的手指、掌面或手背碰到东西检测不到。
+- **震动**：刚接触时先强震 120 ms（幅度 0.8），之后每 30 ms 重发连续震动，幅度 0.25–0.6，随 effort 变化。单手松开时对该手柄发幅度 0；两手都松开、数据断流超过 0.2 秒或进入裸手跟随时，发停止帧。
+- **左右**：本机灵巧手通道左右互换，默认 `KUAVO_HAND_PROFILE=swapped_hands`，即 `/dexhand/state[0:6]` 发给右手柄。首次联调时须现场确认。
+- **排查**：日志在下位机 `~/kuavo_vla/quest_video/haptic.log`；头显侧运行 `adb -d logcat -s KuavoHapticBridge`；检查 `adb -d forward --list` 中有没有 `tcp:18000`。
+- **离线调参**：在 Mac 训练台环境里运行 `python3 pipeline/operate/quest_usb_video/replay_haptic.py <bag>`，输出各手柄的接触时段；单元测试为 `python3 -m unittest pipeline/operate/quest_usb_video/test_haptic.py`。
+
 ## 2. 连接 Quest 和录制
 
 在 Quest 3 上打开 `KUAVO_HAND_TRACK_MR`，若出现「继续」就点击。MR 使用透视画面。终端显示「Quest 已连通」表示下位机已收到骨骼帧且 IK 在线。 [乐聚 MR 遥操教程](https://www.lejugym.com/manual/docs/训练场管理/机器人遥操教程/)

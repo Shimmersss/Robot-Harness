@@ -16,6 +16,7 @@
 | 控制夹爪、灵巧手 | 按实际末端型号选接口。[手部接口](official/python-upper-body.html) · [二指夹爪示例](examples/lejuclaw_example.py) | `/control_robot_leju_claw`、`/control_robot_hand_position`、`/dexhand/command`。[ROS1 接口](official/ros1-api.html) |
 | 播放音频 | `KuavoRobotAudio`。[Python 音频接口与示例](official/python-audio.html) | `/play_music`、`/play_music_immediate` 和 `/stop_music` 服务。[ROS1 接口](official/ros1-api.html) |
 | H12、VR 操作 | [开箱、H12 与 VR 快速开始](official/quick-start.html) | [H12 部署、状态机和按键映射](official/h12-example.html) |
+| Quest 手柄震动 | [Quest 手柄震动接口](Quest手柄震动接口.md) | [APK 构建与部署](Quest手柄震动APK.md)、[Quest 一键启动与录制](Quest一键启动与录制.md) |
 | Kuavo 5-W 轮式底盘 | 按机型查看专用接口。[Kuavo 5-W 接口](official/5w-api.html) | 包含本体与世界坐标系的速度指令、底盘、升降、上肢接口和状态反馈。[Kuavo 5-W 接口](official/5w-api.html) |
 
 ## 连接后先读取信息
