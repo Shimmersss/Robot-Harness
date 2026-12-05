@@ -13,6 +13,9 @@ from web import aspire_preview, episodes
 
 MODES = {
     "sim": ("仿真 RGB-D 检查", aspire_preview.RUN_FOLDER),
+    "grasp": ("单臂仿真抓瓶", "kuavo/mujoco/00-bottle-grasp/0000"),
+    "cube_loop": ("小方块叠放智能体闭环", "kuavo/mujoco/00-cube-stack-loop/0000"),
+    "isaac": ("Isaac Sim 抓瓶", "kuavo/isaacsim/00-bottle-grasp/0000"),
     "replay": ("Release Bag 离线回放", "kuavo/kuavo-bag/00-recorded-demonstration/0000"),
     "compare": ("瓶子感知规则对比", "kuavo/mujoco/00-bottle-perception/0000"),
     "repair": ("智能体自动改代码", "kuavo/mujoco/00-bottle-repair/0000"),
@@ -30,6 +33,7 @@ GUIDES = {
 }
 TASK_LOCK = Lock()
 task = {"status": "idle"}
+ISAAC_VIDEO = "media/videos/isaac-replay.mp4"
 
 
 def read_json(path):
@@ -79,10 +83,29 @@ def trace(root, mode, run_id):
                 continue
         calls.append({"name": folder.name, **details})
     result = read_json(aspire_preview.artifact(run, "source/program-result.json"))
+    try:
+        has_video = mode == "isaac" and bool(aspire_preview.artifact(run, ISAAC_VIDEO).stat().st_size)
+    except aspire_preview.PreviewNotFound:
+        has_video = False
+    try:
+        has_summary_grid = mode == "cube_loop" and bool(
+            aspire_preview.artifact(run, "media/keyframes/summary-grid.jpg").stat().st_size
+        )
+    except aspire_preview.PreviewNotFound:
+        has_summary_grid = False
     return {
         "outcome": outcome, "result": result,
         "events": [json.loads(line) for line in events.splitlines()], "calls": calls,
+        "has_video": has_video, "has_summary_grid": has_summary_grid,
     }
+
+
+def replay_video(root, run_id):
+    return aspire_preview.artifact(get_run(root, "isaac", run_id), ISAAC_VIDEO)
+
+
+def cube_summary_grid(root, run_id):
+    return aspire_preview.artifact(get_run(root, "cube_loop", run_id), "media/keyframes/summary-grid.jpg").read_bytes()
 
 
 def catalog(root):
@@ -156,21 +179,33 @@ def save_skill(root, body):
 def launch(root, mode, use_model=False):
     if not isinstance(mode, str) or mode not in MODES:
         raise ValueError("请选择已配置的 ASPIRE 任务")
+    if mode == "isaac":
+        raise ValueError("Isaac Sim 记录从训练机导入，请在共享显卡获准后从训练机启动")
     upstream = root / ".venv/aspire-upstream/src"
     if not (upstream / "cap_harness/artifacts.py").is_file():
         raise ValueError("本机缺少 ASPIRE 上游源码")
-    model_required = mode == "repair" or (mode == "evolution" and use_model)
+    model_required = mode in ("repair", "cube_loop") or (mode == "evolution" and use_model)
     model_env = {}
     if model_required:
         model_env = model_configuration()
         model_settings(model_env)
-    if mode in ("sim", "compare", "repair", "evolution"):
+    if mode in ("sim", "grasp", "cube_loop", "compare", "repair", "evolution"):
         source = root / ".venv/kuavo-assets/xml/scene.xml"
         mesa = "/usr/share/glvnd/egl_vendor.d/50_mesa.json"
         if not os.path.isfile(mesa):
             raise ValueError("本机缺少 Mesa CPU 渲染环境")
-        module = {"sim": "sim_observe", "compare": "sim_compare"}.get(mode, "sim_search")
+        module = {
+            "sim": "sim_observe", "grasp": "sim_grasp", "cube_loop": "cube_agent_loop", "compare": "sim_compare",
+        }.get(mode, "sim_search")
         params = ["--mode", mode] if module == "sim_search" else []
+        if mode in ("grasp", "cube_loop"):
+            source = source.with_name("biped_s45.xml")
+            hand = root / ".venv/kuavo-hand-s49/xml/biped_s49.xml"
+            if not hand.is_file():
+                raise ValueError("本机缺少 v49 灵巧手模型")
+            params = ["--hand", str(hand)]
+            if mode == "cube_loop":
+                params.extend(["--mode", "fix_loop", "--max-rounds", "3"])
         if mode == "evolution" and use_model:
             params.append("--model")
     else:
@@ -191,7 +226,8 @@ def launch(root, mode, use_model=False):
     def execute():
         try:
             proc = subprocess.run(
-                argv, cwd=root, env=environment, capture_output=True, text=True, timeout=180,
+                argv, cwd=root, env=environment, capture_output=True, text=True,
+                timeout=360 if mode == "cube_loop" else 180,
             )
             result = {
                 "status": "finished" if proc.returncode == 0 else "failed",
