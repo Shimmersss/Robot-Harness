@@ -1,8 +1,10 @@
 """强脑手 6↔10 映射与 ASPIRE Kuavo 真机执行桥的离线替身单元测试。"""
 
+from dataclasses import replace
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import call, patch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
@@ -150,6 +152,59 @@ class KuavoRealBridgeTest(unittest.TestCase):
         self.assertFalse(res.ok)
         self.assertEqual(res.code, "estop_active")
         self.assertEqual(b4.command_publish_count, 0)
+
+    def test_nonfinite_timestamps_block_arm_and_hand_commands(self):
+        config = KuavoBridgeConfig(allow_physical_motion=True)
+        snapshot = _fresh_snapshot()
+        expected_codes = {
+            "now_s": "invalid_clock",
+            "arm_state": "stale_observation",
+            "dexhand_state": "stale_observation",
+            "motor_error_code": "stale_motor_status",
+            "head_rgb": "stale_camera",
+            "head_depth": "stale_camera",
+        }
+        for stream, code in expected_codes.items():
+            for stamp in (float("nan"), float("inf"), float("-inf")):
+                with self.subTest(stream=stream, stamp=stamp):
+                    sample = stamp if stream == "now_s" else replace(getattr(snapshot, stream), stamp_s=stamp)
+                    transport = _MockTransport([replace(snapshot, **{stream: sample})])
+                    bridge = KuavoRealBridge(transport, config)
+                    self.assertEqual(bridge.publish_arm_step([0.0] * 14, require_camera=True).code, code)
+                    self.assertEqual(bridge.set_physical_hands([0] * 6, [0] * 6, require_camera=True).code, code)
+                    self.assertEqual(bridge.command_publish_count, 0)
+
+    def test_nonfinite_arm_feedback_blocks_arm_step(self):
+        transport = _MockTransport([_fresh_snapshot(arm=[float("nan")] + [0.0] * 13)])
+        bridge = KuavoRealBridge(transport, KuavoBridgeConfig(allow_physical_motion=True))
+        self.assertEqual(bridge.publish_arm_step([0.0] * 14).code, "invalid_state")
+        self.assertEqual(transport.arm_cmds, [])
+
+    def test_control_frequency_must_be_finite_and_positive(self):
+        for hz in (0.0, -1.0, float("nan"), float("inf")):
+            with self.subTest(hz=hz), self.assertRaises(ValueError):
+                KuavoRealBridge(_MockTransport([]), KuavoBridgeConfig(control_hz=hz))
+
+    def test_trajectory_waits_between_waypoints_and_checks_estop_after_wait(self):
+        transport = _MockTransport([_fresh_snapshot()])
+        config = KuavoBridgeConfig(allow_physical_motion=True, control_hz=8)
+        estopped = False
+        published_before_wait = []
+
+        def wait(seconds):
+            nonlocal estopped
+            published_before_wait.append(len(transport.arm_cmds))
+            estopped = len(published_before_wait) == 2
+
+        bridge = KuavoRealBridge(transport, config, estop_check=lambda: estopped)
+        with patch("pipeline.aspire.kuavo_real_bridge.time.sleep", side_effect=wait) as sleep:
+            result = bridge.execute_arm_trajectory([[0.0] * 14] * 4)
+
+        self.assertEqual(sleep.call_args_list, [call(0.125), call(0.125)])
+        self.assertEqual(published_before_wait, [1, 2])
+        self.assertEqual(result.code, "estop_active")
+        self.assertEqual(result.steps_published, 2)
+        self.assertEqual(len(transport.arm_cmds), 2)
 
     def test_mid_trajectory_staleness_discards_remaining_waypoints(self):
         s0 = _fresh_snapshot(now_s=10.0, arm=[0.0] * 14)

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import time
 from typing import Callable, Protocol, Sequence
 
 from pipeline.aspire.qiangnao_mapping import (
@@ -107,8 +108,13 @@ class KuavoRealBridge:
         cfg = config or KuavoBridgeConfig()
         resolve_camera_profile(cfg.camera_profile)
         resolve_hand_profile(cfg.hand_profile)
-        if cfg.max_state_age_s <= 0 or cfg.max_joint_step_rad <= 0 or cfg.control_hz <= 0:
-            raise ValueError("时效阈值、单步限幅和控制频率必须大于 0")
+        limits = (cfg.max_state_age_s, cfg.max_camera_age_s, cfg.max_joint_step_rad, cfg.control_hz)
+        if any(not math.isfinite(value) or value <= 0 for value in limits):
+            raise ValueError("时效阈值、单步限幅和控制频率必须为有限正数")
+        if not math.isfinite(cfg.max_rgbd_skew_s) or cfg.max_rgbd_skew_s < 0:
+            raise ValueError("RGB 与深度时间差阈值必须为有限非负数")
+        if not math.isfinite(1.0 / cfg.control_hz):
+            raise ValueError("控制周期必须为有限值")
         self.transport = transport
         self.config = cfg
         self._estop_check = estop_check or (lambda: False)
@@ -137,7 +143,7 @@ class KuavoRealBridge:
             if sample is None:
                 return BridgeCommandResult(False, "missing_observation", f"缺少必需观测：{name}")
             age = now - float(sample.stamp_s)
-            if age < -0.05 or age > limit:
+            if not math.isfinite(age) or age < -0.05 or age > limit:
                 return BridgeCommandResult(
                     False,
                     "stale_observation",
@@ -147,11 +153,11 @@ class KuavoRealBridge:
 
         if snapshot.motor_error_code is not None:
             m_age = now - float(snapshot.motor_error_code.stamp_s)
-            if m_age < -0.05 or m_age > self.config.max_state_age_s:
+            if not math.isfinite(m_age) or m_age < -0.05 or m_age > self.config.max_state_age_s:
                 return BridgeCommandResult(
                     False,
                     "stale_motor_status",
-                    f"电机故障码话题过期（龄期 {m_age:.3f}s）",
+                    f"电机故障码话题过期或时间戳异常（龄期 {m_age:.3f}s）",
                 )
             codes = list(snapshot.motor_error_code.value)
             faults = [(i + 1, int(c)) for i, c in enumerate(codes) if c]
@@ -168,11 +174,11 @@ class KuavoRealBridge:
                 if sample is None:
                     return BridgeCommandResult(False, "missing_camera", f"缺少相机观测：{name}")
                 age = now - float(sample.stamp_s)
-                if age < -0.05 or age > self.config.max_camera_age_s:
+                if not math.isfinite(age) or age < -0.05 or age > self.config.max_camera_age_s:
                     return BridgeCommandResult(
                         False,
                         "stale_camera",
-                        f"{name} 画面过期（龄期 {age:.3f}s，上限 {self.config.max_camera_age_s:.3f}s）",
+                        f"{name} 画面过期或时间戳异常（龄期 {age:.3f}s，上限 {self.config.max_camera_age_s:.3f}s）",
                     )
             skew = abs(float(snapshot.head_rgb.stamp_s) - float(snapshot.head_depth.stamp_s))
             if skew > self.config.max_rgbd_skew_s:
@@ -257,8 +263,8 @@ class KuavoRealBridge:
         except ValueError as exc:
             return BridgeCommandResult(False, "invalid_target", str(exc))
         current = [float(v) for v in snap.arm_state.value]
-        if len(current) != 14:
-            return BridgeCommandResult(False, "invalid_state", "当前双臂反馈维度不是 14")
+        if len(current) != 14 or any(not math.isfinite(v) for v in current):
+            return BridgeCommandResult(False, "invalid_state", "当前双臂反馈必须为 14 维有限弧度")
         max_delta = max(abs(t - c) for t, c in zip(target, current))
         if max_delta > self.config.max_joint_step_rad:
             return BridgeCommandResult(
@@ -278,11 +284,14 @@ class KuavoRealBridge:
         *,
         require_camera: bool = False,
     ) -> BridgeCommandResult:
-        """逐步执行双臂轨迹；每步均重新核验急停、观测新鲜度、电机故障与单步跳变。"""
+        """按控制频率间隔执行双臂轨迹；等待结束后重新核验每一步。"""
         if not waypoints_14_rad:
             return BridgeCommandResult(False, "empty_trajectory", "轨迹为空")
         sent = 0
+        period_s = 1.0 / self.config.control_hz
         for step_idx, wp in enumerate(waypoints_14_rad):
+            if step_idx:
+                time.sleep(period_s)
             res = self.publish_arm_step(wp, require_camera=require_camera)
             if not res.ok:
                 return BridgeCommandResult(
