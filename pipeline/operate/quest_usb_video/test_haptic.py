@@ -3,11 +3,15 @@
     python3 -m unittest pipeline/operate/quest_usb_video/test_haptic.py
 """
 import os
+from pathlib import Path
 import socket
+import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import haptic  # noqa: E402
@@ -217,6 +221,66 @@ class HandHapticsTest(unittest.TestCase):
             HandHaptics("mirror")
 
 
+class SessionPortTest(unittest.TestCase):
+    def run_session(self, commands):
+        # 载入实际会话函数，替换设备和后台进程操作。
+        shell = """
+source "$0" status >/dev/null
+ADB=fake_adb
+fake_adb() {
+    if [[ $2 == get-state ]]; then
+        echo "${DEVICE_STATE:-device}"
+        return
+    fi
+    printf '%s\n' "$*"
+    [[ ${FORWARD_FAIL:-0} == 0 ]]
+}
+background() { printf 'node %s\n' "$KUAVO_HAPTIC_PORT"; }
+stop_process() { [[ ${STOP_FAIL:-0} == 0 ]]; }
+"""
+        with TemporaryDirectory() as home:
+            (Path(home) / "kuavo_vla/quest_video").mkdir(parents=True)
+            result = subprocess.run(
+                ["/bin/bash", "-c", shell + commands, str(Path(__file__).with_name("session.sh").resolve())],
+                env={"HOME": home, "PATH": os.defpath}, capture_output=True, text=True, check=True, timeout=5,
+            )
+        return result.stdout.splitlines(), result.stderr
+
+    def test_custom_port_is_used_and_removed_even_when_environment_changes(self):
+        lines, _ = self.run_session("""
+KUAVO_HAPTIC_PORT=18042 start_haptic
+[[ $(cat haptic.port) == 18042 ]]
+KUAVO_HAPTIC_PORT=18043 start_haptic
+STOP_FAIL=1 stop_haptic
+[[ -f haptic.port ]]
+DEVICE_STATE=offline stop_haptic
+[[ -f haptic.port ]]
+stop_haptic
+[[ ! -e haptic.port ]]
+""")
+        self.assertEqual(lines, [
+            "-d forward tcp:18042 tcp:18000", "node 18042",
+            "-d forward tcp:18042 tcp:18000", "node 18042",
+            "-d forward --remove tcp:18042",
+        ])
+
+    def test_disabled_invalid_and_failed_forward_keep_haptics_optional(self):
+        lines, errors = self.run_session("""
+KUAVO_HAPTIC=0 start_haptic
+KUAVO_HAPTIC_PORT=65536 start_haptic
+FORWARD_FAIL=1 start_haptic
+[[ ! -e haptic.port ]]
+start_haptic
+stop_haptic
+""")
+        self.assertEqual(lines, [
+            "-d forward tcp:18000 tcp:18000", "-d forward tcp:18000 tcp:18000",
+            "node 18000", "-d forward --remove tcp:18000",
+        ])
+        self.assertIn("端口须为 1 到 65535", errors)
+        self.assertIn("adb forward 失败", errors)
+
+
 class ClientTest(unittest.TestCase):
     def setUp(self):
         self.quest = FakeQuest()
@@ -227,6 +291,12 @@ class ClientTest(unittest.TestCase):
 
     def client(self, **kw):
         return QuestHapticClient(port=self.quest.port, adb="", retry_s=0.05, log=self.logs.append, **kw)
+
+    def test_rebuild_forward_uses_configured_local_port_and_fixed_quest_port(self):
+        client = QuestHapticClient(port=18042, adb="fake-adb", log=self.logs.append)
+        with patch.object(haptic.subprocess, "run") as run:
+            client.ensure_forward()
+        self.assertEqual(run.call_args.args[0], ["fake-adb", "-d", "forward", "tcp:18042", "tcp:18000"])
 
     def test_heartbeat_then_close_sends_stop(self):
         c = self.client()

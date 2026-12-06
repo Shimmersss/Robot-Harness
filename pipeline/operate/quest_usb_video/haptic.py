@@ -75,7 +75,7 @@ class QuestHapticClient:
             return
         self.next_forward = now + self.forward_s
         try:
-            subprocess.run([self.adb, "-d", "forward", "tcp:%d" % self.port, "tcp:%d" % self.port],
+            subprocess.run([self.adb, "-d", "forward", "tcp:%d" % self.port, "tcp:%d" % PORT],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=False)
         except (OSError, subprocess.SubprocessError):
             pass

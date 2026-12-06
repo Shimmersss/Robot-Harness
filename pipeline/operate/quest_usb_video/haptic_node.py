@@ -4,7 +4,7 @@
 环境变量：
   KUAVO_HAPTIC=0            关闭（进程直接退出）
   KUAVO_HAND_PROFILE        swapped_hands（默认，本机现状）或 standard
-  KUAVO_HAPTIC_PORT         默认 18000
+  KUAVO_HAPTIC_PORT         下位机本地转发端口，默认 18000
   ADB                       连接反复失败时用它重建 adb forward
 """
 import os

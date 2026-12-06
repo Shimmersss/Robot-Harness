@@ -1,5 +1,12 @@
 # WORKLOG
 
+## 2026-12-06 · 修复 PR #5 离线复核发现的三处问题
+
+- ASPIRE 执行桥拒绝非有限观测时间戳和非有限双臂反馈。轨迹执行按 `control_hz` 在航点之间等待，等待结束后重新校验急停、观测时效和单步限幅；默认只读互锁继续生效。
+- Quest 震动的建立、断线重建和停止清理使用同一个下位机本地端口，头显端仍为 18000。会话记录本地端口，停止时等震动进程退出再尝试清理，转发暂时无法清理时保留记录供重试。
+- 离线验证通过：Python 3.12 执行桥、导入映射和震动共 31 项测试，Python 3.9 重跑震动 18 项；震动文件通过 Python 3.8 语法检查，USB 会话脚本通过 Bash 语法检查，改动通过 `git diff --check`。使用替身验证无效反馈拦截、等待后触发急停以及自定义端口的启停与重连。
+- 未连接或操作机器人、Quest 和训练机。未在 ROS/Quest 真机链路验收。
+
 ## 2026-12-03 · Quest 侧震动桥 APK 与接口文档入库
 
 - 将 Quest APK 侧的必要改动放入 `pipeline/operate/quest_usb_video/quest_apk/`：`haptic_bridge.c`（TCP 18000 → `ovrp_SetControllerVibration`）、NDK 构建文件、`patch_apk.sh`、`haptic_send.py`、已编译的 `libs/arm64-v8a/libhapticbridge.so`，以及 `proto/` 下的 Quest 侧 schema。

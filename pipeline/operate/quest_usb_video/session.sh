@@ -11,7 +11,8 @@ export LD_LIBRARY_PATH="$runtime/platform-tools/usr/lib/x86_64-linux-gnu/android
 export ADB="$(command -v adb || true)"
 export PYTHONPATH="$HOME/kuavo-ros-opensource/src/manipulation_nodes/noitom_hi5_hand_udp_python/scripts:${PYTHONPATH:-}"
 app=com.unity.lejukuavohandQuest3
-haptic_port=18000
+quest_haptic_port=18000
+haptic_port_file=haptic.port
 fail() { echo "$*" >&2; exit 1; }
 
 # Store the start time as well as the PID so stale state cannot stop another process.
@@ -31,12 +32,66 @@ background() {
     running "$name" || fail "$name 启动失败，请查看 $runtime/$name.log"
 }
 stop_process() {
-    if running "$1"; then
-        local pid
-        read -r pid _ < "$1.pid"
+    local name=$1 wait_attempts=${2:-0} pid attempt
+    if running "$name"; then
+        read -r pid _ < "$name.pid"
         kill "$pid" 2>/dev/null || true
+        if (( wait_attempts > 0 )); then
+            for ((attempt = 0; attempt < wait_attempts; attempt++)); do
+                running "$name" || break
+                sleep .1
+            done
+            running "$name" && return 1
+        fi
     fi
-    rm -f -- "$1.pid"
+    rm -f -- "$name.pid"
+}
+valid_haptic_port() {
+    [[ $1 =~ ^[0-9]{1,5}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 ))
+}
+start_haptic() {
+    [[ ${KUAVO_HAPTIC:-1} != 0 ]] || return 0
+    local port=${KUAVO_HAPTIC_PORT:-$quest_haptic_port}
+    # 复用本次会话已登记的端口；停掉会话后才能改端口。
+    if [[ -r $haptic_port_file ]]; then
+        read -r port < "$haptic_port_file" || port=
+    elif running haptic; then
+        port=$quest_haptic_port
+    fi
+    if ! valid_haptic_port "$port"; then
+        echo '手柄震动：本地端口须为 1 到 65535，已跳过。' >&2
+        return 0
+    fi
+    port=$((10#$port))
+    if ! "$ADB" -d forward "tcp:$port" "tcp:$quest_haptic_port"; then
+        echo '手柄震动：adb forward 失败，已跳过。' >&2
+        return 0
+    fi
+    if ! printf '%s\n' "$port" > "$haptic_port_file"; then
+        "$ADB" -d forward --remove "tcp:$port" 2>/dev/null || true
+        echo '手柄震动：无法登记本地端口，已跳过。' >&2
+        return 0
+    fi
+    ( export KUAVO_HAPTIC_PORT="$port"; background haptic /usr/bin/python3 -u "$src/haptic_node.py" ) ||
+        echo "手柄震动未启动，请查看 $runtime/haptic.log" >&2
+}
+stop_haptic() {
+    local port=
+    if [[ -r $haptic_port_file ]]; then
+        read -r port < "$haptic_port_file" || port=
+    elif [[ -r haptic.pid ]]; then
+        # 兼容部署前已启动且尚未登记端口的会话。
+        port=$quest_haptic_port
+    fi
+    # 等震动进程退出后再拆 forward，避免尚未结束的重连重新建立转发。
+    if ! stop_process haptic 50; then
+        echo '手柄震动进程尚未退出，暂留端口转发。' >&2
+        return 0
+    fi
+    if valid_haptic_port "$port" && [[ -n $ADB && $("$ADB" -d get-state 2>/dev/null) == device ]] &&
+        "$ADB" -d forward --remove "tcp:$port" 2>/dev/null; then
+        rm -f -- "$haptic_port_file"
+    fi
 }
 video_log() {
     local pid
@@ -64,15 +119,7 @@ case "$1" in
         if video_ready; then echo '头显 USB 视频：三路相机在线，头显已回报收包。'; else echo '未确认头显 USB 三路视频。'; fi
         ;;
     stop)
-        # 先让震动进程发停止帧再拆 forward；进程收到 SIGTERM 后最多 1 秒内退出。
-        stop_process haptic
-        for attempt in {1..10}; do
-            pgrep -f '[/]haptic_node[.]py' >/dev/null || break
-            sleep .1
-        done
-        if [[ -n $ADB && $("$ADB" -d get-state 2>/dev/null) == device ]]; then
-            "$ADB" -d forward --remove "tcp:$haptic_port" 2>/dev/null || true
-        fi
+        stop_haptic
         stop_process announce
         stop_process bridge
         stop_process sender
@@ -106,13 +153,7 @@ case "$1" in
         done
         "$ADB" -d shell ip -4 -br addr show tun0 | grep -q 10.0.0.2 || fail '请在头显确认 Gnirehtet USB 隧道授权后重试。'
         "$ADB" -d reverse tcp:17988 tcp:17988
-        # 手柄震动为可选功能：未装修改版 App 时进程只会重试连接，失败不影响视频。
-        if [[ ${KUAVO_HAPTIC:-1} != 0 ]]; then
-            "$ADB" -d forward "tcp:$haptic_port" "tcp:$haptic_port" ||
-                echo '手柄震动：adb forward 失败，已跳过。' >&2
-            ( background haptic /usr/bin/python3 -u "$src/haptic_node.py" ) ||
-                echo "手柄震动未启动，请查看 $runtime/haptic.log" >&2
-        fi
+        start_haptic
         background sender "$runtime/env/bin/python" -u "$src/sender.py"
         if ! video_ready; then
             if ! pgrep -f '[/]roslaunch .*launch_quest3_ik[.]launch( |$)' >/dev/null; then
