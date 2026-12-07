@@ -1,5 +1,21 @@
 # WORKLOG
 
+## 2026-12-07 · Quest 3 VR 三路相机改为上主下双腕无遮挡拼接与右手腕 180° 正立（本机头显实测定稿，未同步下位机）
+
+- **背景与渲染约束**：核对 Quest 3 端 `Kuavo_Hand_Track_MR` 的 `QuadHeightResizer.ResizeQuadHeight`，确认 VR 视频面板水平宽度固定、下边缘锚定，高度按 `宽 / (camera_info.width / camera_info.height)` 自动缩放；横向三列拼接在固定宽度下会把整块画面压扁，且拉大面板易造成左右大幅转眼。因此改为“主视角适度缩小 + 下排双腕居中放大并排”的无遮挡两行拼接。
+- **代码改动**：
+  - `pipeline/operate/quest_usb_video/composite.py`：默认布局改为 `tiled`（`960×800`，16 像素对齐）：上排主视角 `616×462`（居中、4:3、旋转 180°），下排物理左腕（ROS `right_wrist`）与物理右腕（ROS `left_wrist`）各 `384×288`（居中并排、零遮挡，单腕面积比原画中画 `312×234` 增大 51%）；物理右手腕增加 `rotate_180=True`（左右+上下翻转，在显示层与主视角保持同向正立、不改 ROS 话题和录制的 bag）；文字标签加黑边描边；支持通过 `KUAVO_VR_LAYOUT` 在 `tiled`、`tiled_tall`（`960×896`）、`tiled_large_head`（`960×960`）、`side_by_side`（`1552×528`）、`pip`（旧版 `960×720`）间切换。
+  - `pipeline/operate/quest_usb_video/announce.py`：改为从 `composite.get_layout()` 读取当前画布宽高写入 `KuavoVrEvents.camera_info`，保证 Quest `QuadHeightResizer` 按真实宽高比渲染无变形。
+  - `pipeline/operate/quest_usb_video/preview_frame.py`：H12 预览缩略图改为固定宽度 480 等比缩放（默认输出 `480×400`），避免非 4:3 画布被压扁。
+  - `pipeline/operate/quest_usb_video/session.sh` 与 `docs/kuavo-basic/Quest一键启动与录制.md`：更新就绪提示与文档说明。
+  - 新增 `pipeline/operate/quest_usb_video/test_composite.py`：覆盖边界、16 像素对齐、4:3 比例、零遮挡、左右腕映射、右手腕 180° 旋转及 `PreviewFrame` 等比缩放。
+- **已验证**：
+  - 单元测试：`test_composite.py` 6/6、`test_haptic.py`、`test_camera_mapping.py`、`test_real_bridge.py` 全部通过（基于最新 `main` 复测通过）；修改文件均通过 `py_compile`，`session.sh` 通过 `bash -n`，`git diff --check` 无告警。
+  - 本机 Quest 3（`2G97C5ZH4202N6`）USB 实时推流验证：通过 Gnirehtet + WebRTC 循环播放 `datasets/aspire/demonstration_20261202-151737-190199242.bag` 真实抓方块三路帧，头显日志确认收到对应 `CameraInfo` 与视频帧（0 丢包）；用户佩戴 Quest 3 现场对比了 `tiled`、`side_by_side`、`960×896` 与 `960×800`，确认定稿为 `tiled`（`960×800`，主 `616×462` + 双腕 `384×288` + 右手腕 180° 旋转）。测试完成后已清理本机临时推流与 `adb reverse`。
+- **尚未验证**：
+  - 尚未将本次改动同步部署到下位机 `~/kuavo_vla/operate/quest_usb_video/`；
+  - 尚未在真机上电后结合真实 ROS 相机话题、完整 `session.sh start` 流程及 H12 手机 Wi-Fi 预览页联调验证。
+
 ## 2026-12-06 · 修复 PR #5 离线复核发现的三处问题
 
 - ASPIRE 执行桥拒绝非有限观测时间戳和非有限双臂反馈。轨迹执行按 `control_hz` 在航点之间等待，等待结束后重新校验急停、观测时效和单步限幅；默认只读互锁继续生效。

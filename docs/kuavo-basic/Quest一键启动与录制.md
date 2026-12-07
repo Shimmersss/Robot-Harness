@@ -7,7 +7,7 @@
 **本次交接故障的恢复顺序**：当前 VR 使用期间只读检查。安排维护窗口，在场人员结束遥操、保存 bag 并按正常程序使机器人下电或进入允许重启的状态。在下一次正常开机后，先让原厂自启动流程独立完成初始化；通过控制台「检查状态」验证两节点和有效 SBUS 帧，核对原厂初始化／转换日志能够连续追溯到当前状态，重查 `/joy` 的订阅者。全部成立后才继续 1b。若单独冷启动后仍缺帧或状态无法追溯，保持停测，保留日志。现场曾观察到 ROS Master 属于该监控服务的 roslaunch，运行中直接重启此服务会危及其他会话。
 
 
-控制台「进入 VR」默认使用 USB。将 Quest 3 插到下位机、保持佩戴，首次使用时在头显确认 USB 调试与 Gnirehtet 连接。Quest 地址留空时，控制台先验证乐聚 MR App 收到整体靠下的头部主画面和左右腕画中画的三路视频，然后用 USB 骨骼帧接入原厂接收器，检查 IK 和手柄路由。现场操作顺序仍为启动控制器、站立、进入 VR。关闭 VR 会先退出遥操，再释放项目的 USB 视频与骨骼中继。终端可用 `quest_session.sh start-vr --usb`。显式填写头显 IPv4 则走原 Wi-Fi 流程；终端省略参数仍使用 `quest_ipv4` 或广播发现。
+控制台「进入 VR」默认使用 USB。将 Quest 3 插到下位机、保持佩戴，首次使用时在头显确认 USB 调试与 Gnirehtet 连接。Quest 地址留空时，控制台先验证乐聚 MR App 收到上主视角（`616×462`）、下排居中放大左右腕（各 `384×288`，右手腕 180° 正立、零遮挡；画布 `960×800`，可用 `KUAVO_VR_LAYOUT` 切换其他布局或 `pip` 回退）的三路拼接视频，然后用 USB 骨骼帧接入原厂接收器，检查 IK 和手柄路由。现场操作顺序仍为启动控制器、站立、进入 VR。关闭 VR 会先退出遥操，再释放项目的 USB 视频与骨骼中继。终端可用 `quest_session.sh start-vr --usb`。显式填写头显 IPv4 则走原 Wi-Fi 流程；终端省略参数仍使用 `quest_ipv4` 或广播发现。
 
 
 USB 部署文件位于下位机的 `~/kuavo_vla/operate/quest_usb_video/`；同机 `~/kuavo_vla/quest_video/` 保存 ADB 工具、带 aiortc 的 Python 环境、Gnirehtet 和头显端骨骼读取程序。该程序可用 `GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o pose_stream pipeline/operate/quest_usb_video/pose_stream.go` 从项目根目录重新生成。
