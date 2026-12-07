@@ -31,8 +31,13 @@ class PreviewFrame:
 
     @staticmethod
     def save(canvas, fresh, stamp):
+        height, width = canvas.shape[:2]
+        out_w = 480
+        out_h = max(1, int(round(height * out_w / width)))
         ok, jpg = cv2.imencode(
-            ".jpg", cv2.resize(canvas, (480, 360)), [cv2.IMWRITE_JPEG_QUALITY, 60]
+            ".jpg",
+            cv2.resize(canvas, (out_w, out_h), interpolation=cv2.INTER_AREA),
+            [cv2.IMWRITE_JPEG_QUALITY, 60],
         )
         if ok:
             CACHE.mkdir(mode=0o700, parents=True, exist_ok=True)

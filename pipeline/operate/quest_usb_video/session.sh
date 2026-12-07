@@ -170,7 +170,7 @@ case "$1" in
             "$ADB" -d shell am start -n "$app/com.unity3d.player.UnityPlayerActivity"
         fi
         video_ready || fail '未确认头显收包与三路实时图像。请保持佩戴并打开乐聚 MR App 后重试。'
-        echo 'USB 三路视频就绪：头部主画面靠下，左右腕画中画。'
+        echo 'USB 三路视频就绪：上主视角、下放大左右腕拼接。'
         ;;
     *) exit 2 ;;
 esac
