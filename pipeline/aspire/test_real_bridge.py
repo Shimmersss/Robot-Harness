@@ -14,7 +14,15 @@ from pipeline.aspire.kuavo_real_bridge import (
     KuavoBridgeConfig,
     KuavoLiveSnapshot,
     KuavoRealBridge,
+    ROS1KuavoTransport,
     StreamSample,
+)
+from pipeline.aspire.real_perception import (
+    CalibratedColorSegmenter,
+    CameraIntrinsics,
+    RealScenePerception,
+    depth_mask_to_base_points,
+    kuavo_head_camera_to_base,
 )
 from pipeline.aspire.qiangnao_mapping import (
     normalized_open_to_qiangnao_6,
@@ -253,6 +261,97 @@ class KuavoRealBridgeTest(unittest.TestCase):
         ros_l, ros_r = transport.hand_cmds[-1]
         self.assertEqual(ros_l, [10, 70, 92, 92, 92, 92])
         self.assertEqual(ros_r, [0, 0, 0, 0, 0, 0])
+
+
+class _FakeStamp:
+    def __init__(self, sec):
+        self._sec = sec
+
+    def to_sec(self):
+        return self._sec
+
+
+class _FakeHeader:
+    def __init__(self, sec):
+        self.stamp = _FakeStamp(sec)
+
+
+class _FakeJointData:
+    def __init__(self, q):
+        self.joint_q = q
+
+
+class _FakeSensorsMsg:
+    def __init__(self, sec, arm_14):
+        self.header = _FakeHeader(sec)
+        self.joint_data = _FakeJointData([0.0] * 12 + list(arm_14) + [0.0] * 2)
+
+
+class _FakeDexhandMsg:
+    def __init__(self, sec, pos_12):
+        self.header = _FakeHeader(sec)
+        self.position = list(pos_12)
+
+
+class _FakeMotorErrorMsg:
+    def __init__(self, codes):
+        self.data = list(codes)
+
+
+class ROS1TransportAndPerceptionTest(unittest.TestCase):
+    def test_ros1_transport_read_only_interlock_and_snapshot_assembly(self):
+        now = [200.0]
+        transport = ROS1KuavoTransport(clock=lambda: now[0])
+        transport.on_sensors_msg(_FakeSensorsMsg(199.98, [0.1] * 7 + [-0.1] * 7))
+        transport.on_dexhand_msg(_FakeDexhandMsg(199.97, [80, 90, 60, 60, 90, 90, 0, 0, 0, 0, 0, 0]))
+        transport.on_motor_error_msg(_FakeMotorErrorMsg([0.0] * 28))
+
+        bridge = KuavoRealBridge(
+            transport,
+            KuavoBridgeConfig(allow_physical_motion=False, hand_profile="swapped_hands"),
+        )
+        state = bridge.read_physical_state()
+        self.assertEqual(state["left_arm_rad"], [0.1] * 7)
+        self.assertEqual(state["right_arm_rad"], [-0.1] * 7)
+        self.assertEqual(state["right_hand_u8"][:3], [80.0, 90.0, 60.0])
+        self.assertEqual(state["left_hand_u8"], [0.0] * 6)
+
+        # 传输层默认 read_only=True，即使绕过上层桥也拒绝下发
+        with self.assertRaises(PermissionError):
+            transport.publish_arm_deg([0.0] * 14)
+        with self.assertRaises(PermissionError):
+            transport.publish_hand_u8([0] * 6, [0] * 6)
+
+    def test_real_perception_backprojection_and_color_localization(self):
+        import numpy as np
+
+        intr = CameraIntrinsics(fx=300.0, fy=300.0, cx=160.0, cy=120.0, width=320, height=240)
+        t_c2b = kuavo_head_camera_to_base(head_yaw_rad=0.0, head_pitch_rad=0.0)
+        # 确认相机朝前下方看（光轴 +Z 映射到 base_link +X > 0, -Z < 0）
+        optical_z_in_base = t_c2b[:3, 2]
+        self.assertGreater(optical_z_in_base[0], 0.5)
+        self.assertLess(optical_z_in_base[2], -0.3)
+
+        # 构造一张合成深度与 RGB：在相机前方 0.65m 处放一个橙色方块像素块
+        rgb = np.full((240, 320, 3), 75, dtype=np.uint8)
+        depth = np.full((240, 320), 1.5, dtype=np.float32)
+        rgb[105:135, 145:175] = np.array([245, 115, 25], dtype=np.uint8)
+        depth[105:135, 145:175] = 0.65
+
+        # 反投影中心像素 (160, 120, z=0.65) 应与 t_c2b @ [0, 0, 0.65, 1] 一致
+        expected_center = (t_c2b @ np.array([0.0, 0.0, 0.65, 1.0]))[:3]
+        perc = RealScenePerception(CalibratedColorSegmenter())
+        det = perc.locate_object(rgb, depth, intr, t_c2b, "orange foam block")
+        self.assertEqual(det.frame, "base_link")
+        self.assertGreaterEqual(det.point_count, 200)
+        for idx in range(3):
+            self.assertAlmostEqual(float(det.center[idx]), float(expected_center[idx]), places=2)
+
+        # 毫米级 uint16 深度图通过 depth_scale=0.001 同样应精确反投影
+        depth_mm = (depth * 1000.0).astype(np.uint16)
+        pts = depth_mask_to_base_points(depth_mm, rgb[..., 0] > 200, intr, t_c2b, depth_scale=0.001)
+        self.assertGreaterEqual(pts.shape[0], 500)
+        self.assertAlmostEqual(float(np.median(pts[:, 0])), float(expected_center[0]), places=2)
 
 
 if __name__ == "__main__":

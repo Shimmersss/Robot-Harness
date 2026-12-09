@@ -1,5 +1,48 @@
 # WORKLOG
 
+## 2026-12-09 · 纯 ASPIRE 代码即策略深化：多代自进化、5090-2 Cosmos-Reason2-2B 真实画面感知与 19 段真机 Dry-Run
+
+- **纯 ASPIRE 多代自进化与随机压力测试**：
+  - 升级 `pipeline/aspire/kuavo_box_env.py` 与 `pipeline/aspire/box_agent_loop.py`：新增 6 场景困难基准 `hard_eval`（含旋转方块、变高/偏置纸盒、蓝绿干扰物、不同头角及浅俯角滑脱边界）、域随机化采样器 `sample_randomized_case()`、校正后的 3 路仿真相机 15 Hz 轨迹录制与综合 `fitness_score`；新增 20 场景双臂随机压测入口 `pipeline/aspire/stress_test_box.py` 与可选 GR00T v2.1 导出脚手架 `pipeline/aspire/export_sim_lerobot.py`（按用户决定先专注纯 ASPIRE，暂不启动 GR00T 混训）。
+  - 第 2 代困难进化（`run-20261209T141330.458702Z-b9214638`，4 场景 `hard_eval`）：基线 `0/4`（fitness `0.0566`）→ Gen 1 `model_r1_1`/`1_2` `4/4`（`1.0457`/`1.0498`）→ Gen 2 `model_r2_2` **`4/4`**（fitness **`1.0531`**），留出集 **`4/4`**（`1.0469`）；20 场景随机压测 `18/20`（90.0%，暴露 `seed=104`/`109` 浅俯角抓握滑脱）。
+  - 第 3 代定向进化（`run-20261209T144010.258865Z-a67a0c84`，扩展 6 场景 `hard_eval`）：模型在 `model_r2_1` 自主演化出**抓取后视觉复检 + 滑脱重定位多偏航重试（`yaw_retry`）**策略，扩展 `hard_eval` 由 `5/6` 升至 **`6/6`（100%，fitness `1.0391`）**，留出集 **`4/4`（100%）**，20 场景随机压测提升至 **`19/20`（95.0%，左 `9/10`、右 `10/10`，平均 fitness `1.0204`，最大盒倾角 `0.03°`，0 撞壁）**。
+- **开放词汇真机感知与统一真机 ASPIRE 适配层**：
+  - 新增 `pipeline/aspire/real_perception.py`（RealSense RGB-D 掩码反投影、Kuavo 头部 FK/手眼外参、颜色/HTTP 开放词汇分割接口）和 `pipeline/aspire/vlm_perception_server.py`（基于 `Cosmos-Reason2-2B` 的 `/segment` 与 `/verify` HTTP 服务及批量评测脚本）。
+  - 在 `5090-2`（工作目录隔离在 `/data/ljy/kuavo_vla/`，只读复用 `/home/c518/lzx/GR00T/models/Cosmos-Reason2-2B`）对全部 **19 段真实 2026-12-07 Kuavo 头部相机帧（A1–C7）**实测：在红椅、瓦楞纸桌面及机械手半遮挡干扰下，泡棉方块与纸盒定位均为 **`19/19`（100%）**，推导的左右操作臂 **`19/19`（100%）** 与真实记录一致；同时记录 2B 零样本问答验收漏判了 `B5`/`C1`（17/19），真机闭环需以几何核验为主。
+  - 在 `pipeline/aspire/kuavo_real_bridge.py` 补齐默认只读互锁（`read_only=True`）的 `ROS1KuavoTransport`；新增 `pipeline/aspire/kuavo_real_aspire.py` 与单测 `pipeline/aspire/test_real_aspire.py`，支持将仿真进化出的 `selected_program.py` 不改代码接入真机感知、多初值有界 IK 与安全执行桥。
+- **已验证**：
+  - 19 段真实 Kuavo 画面 + `Cosmos-Reason2-2B` 定位的端到端离线只读 Dry-Run：`selected_program.py` **`19/19` `program_ok=True`**、**`19/19` 选臂正确**、每段规划 `92–158` 步安全限幅航点，且 **`19/19` 被默认只读互锁拦截（`command_publish_count == 0`）**；Gen-3 `yaw_retry` 程序同样完成真实画面 Dry-Run 验证。
+  - 单元测试全部通过（0 skipped）：`test_box_env.py` 3/3、`test_real_bridge.py` 12/12、`test_real_aspire.py` 3/3、`test_camera_mapping.py` 3/3、`test_composite.py` 6/6（合计 **27/27**）；`py_compile` 与 `node --check web/aspire.js` 通过。
+- **尚未验证**：
+  - 机器人当前关机，尚未做实机头相机手眼标定、实机对齐深度图上的 3D 定位误差复核、ROS1 实机只读订阅接入、强脑手单指标定与人工关卡真机执行；也尚未在 `5090-2` 启动 GR00T 混训。
+  - 此前误操作到 `5090-3` 的临时目录 `/data1/kuavo_vla` 已彻底清理且确认零残留进程。
+
+## 2026-12-09 · 基于 19 段「方块入盒」真机清洗数据升级本机双臂 MuJoCo ASPIRE 仿真与闭环
+
+- **真机清洗数据离线分析（`kuravo_bags/clean/20261207-put-foam-block-in-box/`）**：
+  - 读取 `清洗清单.json`、`质检与清洗.md` 及全部 19 段 `put the foam block in the box` 清洗 bag（物理左手 10 段 A1–A3/B1–B3/C1–C4，物理右手 9 段 A4–A6/B4–B6/C5–C7，复核通过 17 段、B5/C1 失败），用 Kuavo v45 MuJoCo 模型逐段计算抓握/最高抬升/释放时刻双臂 TCP 正运动学与头角，并抽帧复核失败根因：B5 因右臂抬升偏低（`peakZ=0.352 m`、`relZ=0.334 m`）撞倒/推偏纸盒；C1 因左臂释放偏高偏后（`rel=[0.507, -0.003, 0.500]`）导致方块落到盒后；同时已将 `kuravo_bags/` 加入 `.gitignore` 防止大包误入 git。
+- **双臂 MuJoCo 环境与 ASPIRE 闭环改动**：
+  - 新增 `pipeline/aspire/kuavo_box_env.py`：固定底座 Kuavo v45 + v49 **左右双手**（14 轴双臂 + 20 轴双灵巧手 + `l/r_grasp_tcp`），中央为可倾倒自由刚体纸盒（`freejoint`），左右摆位点放置橙色泡棉方块；仅通过上游 `ToolRegistry` 暴露公开头部 RGB-D 定位（`"orange foam block"`、`"cardboard box"`）与 `arm="left"|"right"` 运动/手部原语；独立物理验收覆盖同侧臂选择、夹持、越过盒沿、盒内落点、纸盒直立未移位（捕捉 B5）、松手撤离（捕捉 C1）与碰撞检测。
+  - 新增 `pipeline/aspire/box_agent_loop.py`：支持 Fix Loop / Evolutionary Search，自动关联 19 段真机清单摘要，输出上游 `RunRecorder` 证据与留出 4 场景关键帧汇总图 `summary-grid.jpg`。
+  - 工作台接入：`web/aspire_workspace.py`、`web/server.py`、`web/aspire.js`、`web/index.html` 新增 `box_loop`（「双臂方块入盒智能体闭环」）模式与关键帧拼图接口；新增单测 `pipeline/aspire/test_box_env.py` 并更新 `docs/ASPIRE落地方案.md`。
+- **已验证**：
+  - 真实 LLM 闭环实测（`runs/aspire/box_loop/kuavo/mujoco/01-foam-box-loop/0000/run-20261209T102717.019740Z-b9dc7a0d`，`workbuddy-ai/deepseek-v4.1-flash`，Fix Loop）：模拟单臂写死 + B5 低抬升 + C1 偏心释放的基线程序在开发 `0/4`（平均进度 `0.2619`）、留出 `0/4`（`0.1758`）；经 1 轮 LLM 诊断修订（`model_r1_1`）后，开发 **`4/4`**（平均进度 `0.9850`），独立留出 **`4/4`**（平均进度 `0.9878`，离桌抬升 21.5–21.7 cm、纸盒倾角 0.00°–0.01°、0 次撞壁、0 自碰撞），并人工复核 `summary-grid.jpg` 确认 4 个左右手留出场景均干净入盒。
+  - 单元测试：全量回归 **39/39 通过**（含 `test_box_env.py` 2/2、`test_real_bridge.py`、`test_camera_mapping.py`、`test_composite.py`、`test_haptic.py`）；工作台 `aspire_workspace.runs` / `trace` / `cube_summary_grid(..., mode="box_loop")` 验证正常；`py_compile`、`node --check web/aspire.js` 与 `git diff --check` 通过。
+- **尚未验证**：
+  - 本次生成策略尚未在真机或真机安全执行桥 ROS1 实时链路上试跑，也尚未做真机灵巧手单指标定与共享训练机 GPU 策略训练。
+
+## 2026-12-09 · 下位机部署 VR 三路相机新拼接布局并验证实机三路预览
+
+- **下位机部署（`192.168.31.235`，`~/kuavo_vla/operate/quest_usb_video/`）**：
+  - 确认当前无 VR 会话和录制进程运行；原文件备份至 `/home/lab/kuavo_vla/operate/quest_usb_video-bak-20261209-154250`。
+  - 经暂存目录原子同步 8 个文件（`composite.py`、`announce.py`、`preview_frame.py`、`test_composite.py`、`session.sh`、`haptic.py`、`haptic_node.py`、`test_haptic.py`，与仓库 `main` SHA-256 逐一核对一致）；未动 `~/kuavo-ros-opensource/` 与原厂控制器。
+  - 重启只读预览服务 `kuavo-h12-preview.service`（此前 2026-12-07 已将下位机 `~/kuavo_vla/operate/h12_capture.json` 的 `preview_address` 从 `192.168.31.237` 更新为 `192.168.31.235`，备份为 `h12_capture.json.bak-20261207-170042`）。
+- **已验证**：
+  - 下位机 Python 3.8.10 运行 `test_composite.py` + `test_haptic.py` 共 **24/24 通过**，`py_compile` 与 `bash -n session.sh` 通过；系统 Python 3.8 与 `quest_video/env/bin/python` 均可导入新布局（`960×800`），`announce.camera_event(17988, 960, 800)` 正常生成 16 字节 protobuf 载荷。
+  - 实机三路 ROS 相机实时预览验证：`kuavo-h12-preview.service` 为 `active`，`GET http://192.168.31.235:8765/` 返回 HTTP 200，`GET /frame.jpg` 返回 HTTP 200、`X-Fresh-Cameras: head,right_wrist,left_wrist`，解码尺寸为 **`480×400`**（对应 `960×800` 新布局的 0.5× 等比缩放）。
+- **尚未验证**：
+  - 尚未在连接下位机 USB 的 Quest 3 上走完整 `session.sh start` / 「进入 VR」并现场核对实机三路画面与手柄震动。
+
 ## 2026-12-09 · 方块入盒清洗片段上传 NAS
 
 - NAS 新建 `kuravo_bags/clean/20261207-put-foam-block-in-box/`，放入 19 段第二版清洗 bag（含复核失败的 B5、C1）、`清洗清单.json` 和 `质检与清洗.md`，共 21 个文件。原包目录 `kuravo_bags/demonstration/` 未改动。

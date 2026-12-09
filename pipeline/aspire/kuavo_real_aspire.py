@@ -1,0 +1,651 @@
+"""Kuavo 4 Pro 真机 ASPIRE 统一适配层（代码即策略 Sim2Real 桥 + 真实 Bag 离线 Dry-Run 回放）。
+
+核心设计：
+- 向 ASPIRE 生成的 `selected_program.py` 暴露与 MuJoCo 仿真（`kuavo_box_env.py`）**完全一致**的公开工具集合：
+  `get_task_context`, `get_robot_state`, `localize_object`, `move_to_pose`,
+  `open_gripper`, `close_gripper`, `go_home`。
+- 感知侧接入 `RealScenePerception`（支持 `5090-2` 的 `Cosmos-Reason2-2B` HTTP `/segment` 服务或离线标定分割）；
+- 规划侧复用 Kuavo v45 7 轴运动学逆解（纯 FK/IK，不运行物理步进），按 `max_joint_step_rad` 切分平滑航点；
+- 执行侧强制经过 `KuavoRealBridge`（默认 `allow_physical_motion=False` 只读互锁、`swapped_hands` 物理映射、
+  观测新鲜度与急停检查）；
+- 默认 `dry_run=True`：完整跑通 `selected_program.py` 的感知、选臂、IK 规划、安全限幅校验与互锁验证，
+  保证 `bridge.command_publish_count == 0`（零物理运动）。
+"""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+import json
+import math
+from pathlib import Path
+import sys
+from typing import Any
+
+import mujoco
+import numpy as np
+from scipy.optimize import least_squares
+from scipy.spatial.transform import Rotation
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+UPSTREAM_SRC = REPO_ROOT / ".venv" / "aspire-upstream" / "src"
+for _p in (REPO_ROOT, UPSTREAM_SRC):
+    if _p.is_dir() and str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+from cap_harness.contracts import (
+    ExecutionResult,
+    ExecutionStatus,
+    LocalizationResult,
+    ObjectGeometry,
+    Pose,
+    RobotState,
+    TaskContext,
+)
+from cap_harness.errors import ApiError, ErrorCode
+from cap_harness.geometry import matrix_to_pose
+from cap_harness.registry import ToolRegistry
+from cap_harness.runtime import ProgramExecutor
+
+from pipeline.aspire.kuavo_box_env import (
+    ARM_JOINTS,
+    BASE_FRAME,
+    DEFAULT_GRASP_QUAT_WXYZ,
+    HOME_ARM_QPOS,
+    L_ARM,
+    R_ARM,
+    TCP_SITES,
+    _coerce_pose,
+    _normalize_arm,
+    build_box_model_xml,
+)
+from pipeline.aspire.kuavo_real_bridge import (
+    ARM_JOINT_LIMITS_RAD,
+    KuavoBridgeConfig,
+    KuavoLiveSnapshot,
+    KuavoRealBridge,
+    KuavoTransport,
+    StreamSample,
+)
+from pipeline.aspire.qiangnao_mapping import normalized_open_to_qiangnao_6, physical_to_ros_hands
+from pipeline.aspire.real_perception import (
+    CameraIntrinsics,
+    ObjectSegmenter,
+    RealScenePerception,
+    kuavo_head_camera_to_base,
+)
+
+
+@dataclass
+class PlannedAction:
+    kind: str
+    arm: str
+    details: dict[str, Any]
+
+
+class KuavoKinematicsSolver:
+    """基于 Kuavo v45+v49 MJCF 的纯运动学正/逆解器（无物理步进，面向真机规划与离线 Dry-Run）。"""
+
+    def __init__(self, robot_xml: Path, hand_xml: Path) -> None:
+        dummy_case = {
+            "id": "kinematics-only",
+            "expected_arm": "right",
+            "block_xy": (0.48, -0.25),
+            "box_xy": (0.50, 0.0),
+            "head_pitch_deg": -6.0,
+        }
+        robot, _ = build_box_model_xml(robot_xml, hand_xml, dummy_case)
+        import xml.etree.ElementTree as ET
+
+        spec = mujoco.MjSpec.from_string(ET.tostring(robot, encoding="unicode"))
+        self.model = spec.compile()
+        self.data = mujoco.MjData(self.model)
+        self.arm_qpos = {
+            arm: np.array([self.model.joint(n).qposadr.item() for n in ARM_JOINTS[arm]])
+            for arm in ("left", "right")
+        }
+        self.arm_qvel = {
+            arm: np.array([self.model.joint(n).dofadr.item() for n in ARM_JOINTS[arm]])
+            for arm in ("left", "right")
+        }
+        self.arm_limits = {
+            arm: self.model.jnt_range[[self.model.joint(n).id for n in ARM_JOINTS[arm]]].T
+            for arm in ("left", "right")
+        }
+
+    def _base_transform(self) -> tuple[np.ndarray, np.ndarray]:
+        base = self.data.body(BASE_FRAME)
+        return base.xpos.copy(), base.xmat.reshape(3, 3).copy()
+
+    def fk_ee_poses(self, left_arm_rad: np.ndarray, right_arm_rad: np.ndarray) -> dict[str, Pose]:
+        mujoco.mj_resetData(self.model, self.data)
+        self.data.qpos[self.arm_qpos["left"]] = np.asarray(left_arm_rad, dtype=np.float64)
+        self.data.qpos[self.arm_qpos["right"]] = np.asarray(right_arm_rad, dtype=np.float64)
+        mujoco.mj_forward(self.model, self.data)
+        bp, br = self._base_transform()
+        poses: dict[str, Pose] = {}
+        for arm in ("left", "right"):
+            tcp = self.data.site(TCP_SITES[arm])
+            t_base = np.eye(4, dtype=np.float64)
+            t_base[:3, :3] = br.T @ tcp.xmat.reshape(3, 3)
+            t_base[:3, 3] = br.T @ (tcp.xpos - bp)
+            poses[arm] = matrix_to_pose(t_base, frame=BASE_FRAME)
+        return poses
+
+    def solve_arm_ik(
+        self,
+        arm: str,
+        target_pose: Pose,
+        seed_q_7: np.ndarray,
+        *,
+        tolerance: float = 0.015,
+        max_iters: int = 120,
+    ) -> tuple[bool, np.ndarray, float]:
+        if target_pose.frame != BASE_FRAME:
+            raise ValueError(f"仅支持 {BASE_FRAME} 坐标系，收到 {target_pose.frame}")
+        mujoco.mj_resetData(self.model, self.data)
+        self.data.qpos[self.arm_qpos[arm]] = np.asarray(seed_q_7, dtype=np.float64)
+        mujoco.mj_forward(self.model, self.data)
+        bp, br = self._base_transform()
+        target_pos_w = bp + br @ np.asarray(target_pose.position, dtype=np.float64)
+        target_rot_w = br @ Rotation.from_quat(target_pose.quaternion_wxyz, scalar_first=True).as_matrix()
+
+        site_id = self.model.site(TCP_SITES[arm]).id
+        qpos_idx = self.arm_qpos[arm]
+        limits = self.arm_limits[arm]
+        current = np.clip(np.asarray(seed_q_7, dtype=np.float64), *limits)
+        alt = (
+            np.array([-0.8, 0.1, 0.2, -1.3, 0.0, 0.0, 0.0])
+            if arm == "left"
+            else np.array([-0.8, -0.1, -0.2, -1.3, 0.0, 0.0, 0.0])
+        )
+        guesses = [current, np.clip(HOME_ARM_QPOS[arm], *limits), np.clip(alt, *limits)]
+
+        def residual(q: np.ndarray) -> np.ndarray:
+            self.data.qpos[qpos_idx] = q
+            mujoco.mj_forward(self.model, self.data)
+            site = self.data.site(site_id)
+            pos_err = (site.xpos - target_pos_w) * 18.0
+            rot_err = Rotation.from_matrix(target_rot_w.T @ site.xmat.reshape(3, 3)).as_rotvec() * 1.4
+            reg = (q - current) * 0.04
+            return np.concatenate([pos_err, rot_err, reg])
+
+        best_q = current.copy()
+        best_pos_err = math.inf
+        best_rot_err = math.inf
+        for guess in guesses:
+            sol = least_squares(residual, guess, bounds=limits, max_nfev=max_iters)
+            self.data.qpos[qpos_idx] = sol.x
+            mujoco.mj_forward(self.model, self.data)
+            site = self.data.site(site_id)
+            pos_err = float(np.linalg.norm(site.xpos - target_pos_w))
+            rot_err = float(np.linalg.norm(Rotation.from_matrix(target_rot_w.T @ site.xmat.reshape(3, 3)).as_rotvec()))
+            if pos_err < best_pos_err:
+                best_q = sol.x.copy()
+                best_pos_err = pos_err
+                best_rot_err = rot_err
+            if pos_err <= min(tolerance, 0.01) and rot_err <= 0.18:
+                break
+
+        ok = best_pos_err <= max(tolerance, 0.018) and best_rot_err <= 0.38
+        return ok, best_q, best_pos_err
+
+
+class KuavoRealAspireAdapter:
+    """面向真机或真实 Bag 离线 Dry-Run 的 ASPIRE 代码策略执行适配器。"""
+
+    def __init__(
+        self,
+        bridge: KuavoRealBridge,
+        perception: RealScenePerception,
+        kinematics: KuavoKinematicsSolver,
+        intrinsics: CameraIntrinsics,
+        camera_to_base: np.ndarray,
+        *,
+        dry_run: bool = True,
+        depth_scale: float = 1.0,
+    ) -> None:
+        self.bridge = bridge
+        self.perception = perception
+        self.kinematics = kinematics
+        self.intrinsics = intrinsics
+        self.camera_to_base = np.asarray(camera_to_base, dtype=np.float64)
+        self.dry_run = bool(dry_run)
+        self.depth_scale = float(depth_scale)
+
+        state = self.bridge.read_physical_state()
+        self.virtual_arm_q = {
+            "left": np.asarray(state["left_arm_rad"], dtype=np.float64),
+            "right": np.asarray(state["right_arm_rad"], dtype=np.float64),
+        }
+        self.virtual_hand_open = {
+            "left": float(state["left_gripper_open"]),
+            "right": float(state["right_gripper_open"]),
+        }
+        self.planned_actions: list[PlannedAction] = []
+        self.interlock_checks: list[dict[str, Any]] = []
+
+    def _get_live_rgbd(self) -> tuple[np.ndarray, np.ndarray]:
+        snap = self.bridge.transport.read_snapshot()
+        gate = self.bridge.check_freshness(snap, require_camera=True)
+        if not gate.ok:
+            raise RuntimeError(f"相机观测未通过时效检查：{gate.code}: {gate.message}")
+        return np.asarray(snap.head_rgb.value), np.asarray(snap.head_depth.value)
+
+    def get_task_context(self) -> TaskContext:
+        return TaskContext(
+            suite="kuavo_real",
+            task_id=1,
+            task_name="put-foam-block-in-box",
+            language="put the foam block in the box",
+            family="bimanual-tabletop-manipulation",
+            metadata={
+                "arms": ["left", "right"],
+                "base_frame": BASE_FRAME,
+                "camera": "head_cam_h",
+                "default_grasp_quat_wxyz": list(DEFAULT_GRASP_QUAT_WXYZ),
+                "dry_run": self.dry_run,
+                "hand_profile": self.bridge.config.hand_profile,
+                "camera_profile": self.bridge.config.camera_profile,
+            },
+        )
+
+    def get_robot_state(self) -> RobotState:
+        if not self.dry_run:
+            state = self.bridge.read_physical_state()
+            self.virtual_arm_q["left"] = np.asarray(state["left_arm_rad"], dtype=np.float64)
+            self.virtual_arm_q["right"] = np.asarray(state["right_arm_rad"], dtype=np.float64)
+            self.virtual_hand_open["left"] = float(state["left_gripper_open"])
+            self.virtual_hand_open["right"] = float(state["right_gripper_open"])
+        ee = self.kinematics.fk_ee_poses(self.virtual_arm_q["left"], self.virtual_arm_q["right"])
+        ee["primary"] = ee["right"]
+        zeros = np.zeros(7, dtype=np.float64)
+        return RobotState(
+            joint_positions={
+                "left": self.virtual_arm_q["left"].copy(),
+                "right": self.virtual_arm_q["right"].copy(),
+                "primary": self.virtual_arm_q["right"].copy(),
+            },
+            joint_velocities={"left": zeros, "right": zeros, "primary": zeros},
+            end_effector_poses=ee,
+            gripper_positions={
+                "left": self.virtual_hand_open["left"],
+                "right": self.virtual_hand_open["right"],
+                "primary": self.virtual_hand_open["right"],
+            },
+            base_frame=BASE_FRAME,
+            joint_names={"left": L_ARM, "right": R_ARM, "primary": R_ARM},
+            timestamp_s=float(self.bridge.transport.read_snapshot().now_s),
+            embodiment="robosuite",
+        )
+
+    def localize_object(
+        self,
+        query: str,
+        *,
+        camera_name: str | None = None,
+        target_frame: str | None = None,
+    ) -> LocalizationResult:
+        del camera_name, target_frame
+        try:
+            rgb, depth = self._get_live_rgbd()
+            det = self.perception.locate_object(
+                rgb,
+                depth,
+                self.intrinsics,
+                self.camera_to_base,
+                query,
+                depth_scale=self.depth_scale,
+            )
+        except Exception as exc:
+            return LocalizationResult(
+                ok=False,
+                segmentation=None,
+                error=ApiError(ErrorCode.PERCEPTION_FAILED, str(exc)),
+            )
+
+        pose = Pose(
+            position=det.center.copy(),
+            quaternion_wxyz=np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64),
+            frame=BASE_FRAME,
+        )
+        geom = ObjectGeometry(pose=pose, extents=det.size_xyz.copy(), point_count=det.point_count)
+        return LocalizationResult(
+            ok=True,
+            segmentation=None,
+            geometry=geom,
+            diagnostics=det.to_dict(),
+        )
+
+    def _interpolate_waypoints(self, start_14: np.ndarray, goal_14: np.ndarray) -> list[list[float]]:
+        max_step = max(1e-4, self.bridge.config.max_joint_step_rad * 0.85)
+        max_delta = float(np.max(np.abs(goal_14 - start_14)))
+        n_steps = max(1, int(math.ceil(max_delta / max_step)))
+        waypoints: list[list[float]] = []
+        for i in range(1, n_steps + 1):
+            frac = i / float(n_steps)
+            wp = (1.0 - frac) * start_14 + frac * goal_14
+            for idx, (val, (lo, hi)) in enumerate(zip(wp, ARM_JOINT_LIMITS_RAD)):
+                if not (lo <= float(val) <= hi):
+                    raise ValueError(f"规划航点关节 {idx}={val:.3f} 超出真机安全限位 [{lo}, {hi}]")
+            waypoints.append([float(v) for v in wp])
+        return waypoints
+
+    def move_to_pose(
+        self,
+        target_pose: Pose | dict,
+        *,
+        tolerance: float = 0.015,
+        max_steps: int = 150,
+        arm: str = "right",
+    ) -> ExecutionResult:
+        del max_steps
+        side = _normalize_arm(arm)
+        pose = _coerce_pose(target_pose)
+        ok_ik, q_goal_7, err_m = self.kinematics.solve_arm_ik(
+            side,
+            pose,
+            self.virtual_arm_q[side],
+            tolerance=tolerance,
+        )
+        if not ok_ik:
+            return ExecutionResult(
+                ok=False,
+                status=ExecutionStatus.FAILED,
+                steps_executed=0,
+                final_errors={"position_m": err_m},
+                error=ApiError(ErrorCode.IK_FAILED, f"{side} 臂真机 IK 未收敛（残差 {err_m:.4f} m）"),
+            )
+
+        start_14 = np.concatenate([self.virtual_arm_q["left"], self.virtual_arm_q["right"]])
+        goal_14 = start_14.copy()
+        if side == "left":
+            goal_14[0:7] = q_goal_7
+        else:
+            goal_14[7:14] = q_goal_7
+        waypoints = self._interpolate_waypoints(start_14, goal_14)
+
+        if self.dry_run:
+            # 显式验证默认只读互锁确实拦截下发（command_publish_count 必须保持 0）
+            probe = self.bridge.publish_arm_step(waypoints[0])
+            self.interlock_checks.append({"op": "move_to_pose", "arm": side, "ok": probe.ok, "code": probe.code})
+            self.virtual_arm_q[side] = q_goal_7
+        else:
+            res = self.bridge.execute_arm_trajectory(waypoints, require_camera=True)
+            if not res.ok:
+                return ExecutionResult(
+                    ok=False,
+                    status=ExecutionStatus.FAILED,
+                    steps_executed=res.steps_published,
+                    final_errors={"position_m": err_m},
+                    error=ApiError(ErrorCode.EXECUTION_FAILED, f"{res.code}: {res.message}"),
+                )
+            self.virtual_arm_q[side] = q_goal_7
+
+        self.planned_actions.append(
+            PlannedAction(
+                kind="move_to_pose",
+                arm=side,
+                details={
+                    "target_pos": [round(float(v), 4) for v in pose.position],
+                    "ik_error_m": round(err_m, 5),
+                    "waypoints": len(waypoints),
+                },
+            )
+        )
+        return ExecutionResult(
+            ok=True,
+            status=ExecutionStatus.SUCCESS,
+            steps_executed=len(waypoints),
+            final_errors={"position_m": err_m},
+        )
+
+    def _set_gripper(self, side: str, open_level: float) -> ExecutionResult:
+        arm_name = _normalize_arm(side)
+        phys_l = normalized_open_to_qiangnao_6(
+            open_level if arm_name == "left" else self.virtual_hand_open["left"],
+            preset="cube_grasp",
+        )
+        phys_r = normalized_open_to_qiangnao_6(
+            open_level if arm_name == "right" else self.virtual_hand_open["right"],
+            preset="cube_grasp",
+        )
+        ros_l, ros_r = physical_to_ros_hands(phys_l, phys_r, hand_profile=self.bridge.config.hand_profile)
+
+        if self.dry_run:
+            probe = self.bridge.set_gripper_open(arm_name, open_level, preset="cube_grasp")
+            self.interlock_checks.append({"op": "gripper", "arm": arm_name, "ok": probe.ok, "code": probe.code})
+            self.virtual_hand_open[arm_name] = float(open_level)
+        else:
+            res = self.bridge.set_gripper_open(arm_name, open_level, preset="cube_grasp", require_camera=True)
+            if not res.ok:
+                return ExecutionResult(
+                    ok=False,
+                    status=ExecutionStatus.FAILED,
+                    steps_executed=0,
+                    error=ApiError(ErrorCode.EXECUTION_FAILED, f"{res.code}: {res.message}"),
+                )
+            self.virtual_hand_open[arm_name] = float(open_level)
+
+        self.planned_actions.append(
+            PlannedAction(
+                kind="gripper",
+                arm=arm_name,
+                details={
+                    "open_level": float(open_level),
+                    "ros_left_6": ros_l,
+                    "ros_right_6": ros_r,
+                    "hand_profile": self.bridge.config.hand_profile,
+                },
+            )
+        )
+        return ExecutionResult(ok=True, status=ExecutionStatus.SUCCESS, steps_executed=1)
+
+    def open_gripper(self, arm: str = "right") -> ExecutionResult:
+        return self._set_gripper(arm, 1.0)
+
+    def close_gripper(self, arm: str = "right") -> ExecutionResult:
+        return self._set_gripper(arm, 0.0)
+
+    def set_gripper(self, open_level: float, *, arm: str = "right") -> ExecutionResult:
+        return self._set_gripper(arm, float(np.clip(open_level, 0.0, 1.0)))
+
+    def go_home(self, arm: str = "right") -> ExecutionResult:
+        side = _normalize_arm(arm)
+        start_14 = np.concatenate([self.virtual_arm_q["left"], self.virtual_arm_q["right"]])
+        goal_14 = start_14.copy()
+        if side == "left":
+            goal_14[0:7] = HOME_ARM_QPOS["left"]
+        else:
+            goal_14[7:14] = HOME_ARM_QPOS["right"]
+        waypoints = self._interpolate_waypoints(start_14, goal_14)
+        if self.dry_run:
+            probe = self.bridge.publish_arm_step(waypoints[0])
+            self.interlock_checks.append({"op": "go_home", "arm": side, "ok": probe.ok, "code": probe.code})
+            self.virtual_arm_q[side] = HOME_ARM_QPOS[side].copy()
+        else:
+            res = self.bridge.execute_arm_trajectory(waypoints, require_camera=False)
+            if not res.ok:
+                return ExecutionResult(
+                    ok=False,
+                    status=ExecutionStatus.FAILED,
+                    steps_executed=res.steps_published,
+                    error=ApiError(ErrorCode.EXECUTION_FAILED, res.message),
+                )
+            self.virtual_arm_q[side] = HOME_ARM_QPOS[side].copy()
+        self.planned_actions.append(PlannedAction(kind="go_home", arm=side, details={"waypoints": len(waypoints)}))
+        return ExecutionResult(ok=True, status=ExecutionStatus.SUCCESS, steps_executed=len(waypoints))
+
+    def build_registry(self) -> ToolRegistry:
+        reg = ToolRegistry()
+        reg.add("get_task_context", self.get_task_context, layer="context", capability="read", public=True)
+        reg.add("get_robot_state", self.get_robot_state, layer="state", capability="read", public=True)
+        reg.add("localize_object", self.localize_object, layer="perception", capability="read", public=True)
+        reg.add("move_to_pose", self.move_to_pose, layer="control", capability="act", public=True)
+        reg.add("open_gripper", self.open_gripper, layer="control", capability="act", public=True)
+        reg.add("close_gripper", self.close_gripper, layer="control", capability="act", public=True)
+        reg.add("set_gripper", self.set_gripper, layer="control", capability="act", public=True)
+        reg.add("go_home", self.go_home, layer="control", capability="act", public=True)
+        return reg
+
+
+class _StaticSnapshotTransport:
+    def __init__(self, snapshot: KuavoLiveSnapshot) -> None:
+        self._snapshot = snapshot
+
+    def read_snapshot(self) -> KuavoLiveSnapshot:
+        return self._snapshot
+
+    def publish_arm_deg(self, joints_14_deg: list[float]) -> None:
+        raise AssertionError("离线 Dry-Run 不应触达 publish_arm_deg")
+
+    def publish_hand_u8(self, ros_left_6: list[int], ros_right_6: list[int]) -> None:
+        raise AssertionError("离线 Dry-Run 不应触达 publish_hand_u8")
+
+
+class PrecomputedBboxSegmenter:
+    """使用离线 VLM（如 Cosmos-Reason2-2B）预先定位的 2D 框做确定性掩码细化。"""
+
+    def __init__(self, bboxes_by_kind: dict[str, list[int]]) -> None:
+        self.bboxes = dict(bboxes_by_kind)
+
+    def segment(self, rgb: np.ndarray, prompt: str) -> tuple[np.ndarray, float]:
+        from pipeline.aspire.vlm_perception_server import bbox_to_refined_mask
+
+        key = prompt.lower()
+        if any(tok in key for tok in ("orange", "foam", "block", "cube", "橙", "泡棉", "方块")):
+            bbox = self.bboxes["block"]
+        elif any(tok in key for tok in ("box", "cardboard", "bin", "纸盒", "盒")):
+            bbox = self.bboxes["box"]
+        else:
+            raise ValueError(f"未配置提示词 {prompt!r} 的离线检测框")
+        mask = bbox_to_refined_mask(rgb, bbox, prompt)
+        return mask, 0.92
+
+
+def synthesize_plane_depth(
+    intrinsics: CameraIntrinsics,
+    camera_to_base: np.ndarray,
+    *,
+    table_z_base: float = -0.02,
+    box_bbox: list[int] | None = None,
+    box_height_m: float = 0.128,
+    block_bbox: list[int] | None = None,
+    block_height_m: float = 0.056,
+) -> np.ndarray:
+    """当真实 Bag 缺少深度话题时，按桌面平面几何合成射线求交深度图用于离线 Dry-Run 验证。"""
+    h, w = intrinsics.height, intrinsics.width
+    u, v = np.meshgrid(np.arange(w, dtype=np.float64), np.arange(h, dtype=np.float64))
+    dirs_opt = np.stack([(u - intrinsics.cx) / intrinsics.fx, (v - intrinsics.cy) / intrinsics.fy, np.ones_like(u)], axis=-1)
+    r = camera_to_base[:3, :3]
+    origin_z = float(camera_to_base[2, 3])
+    dir_z = dirs_opt[..., 0] * r[2, 0] + dirs_opt[..., 1] * r[2, 1] + dirs_opt[..., 2] * r[2, 2]
+
+    def _intersect(plane_z: float) -> np.ndarray:
+        safe = np.where(dir_z < -1e-4, dir_z, -1e-4)
+        t = (plane_z - origin_z) / safe
+        return np.clip(t, 0.20, 2.50).astype(np.float32)
+
+    depth = _intersect(table_z_base)
+    if box_bbox is not None:
+        x1, y1, x2, y2 = box_bbox
+        # 纸盒占据桌面至 +box_height_m，像素中值高度取半高附近以还原中心与高度
+        ys = np.linspace(box_height_m, 0.01, max(1, y2 - y1))[:, None]
+        patch = _intersect(table_z_base + box_height_m * 0.5)
+        depth[y1:y2, x1:x2] = np.clip(patch[y1:y2, x1:x2] - (ys - box_height_m * 0.5) * 0.35, 0.25, 2.0)
+    if block_bbox is not None:
+        x1, y1, x2, y2 = block_bbox
+        depth[y1:y2, x1:x2] = _intersect(table_z_base + block_height_m * 0.5)[y1:y2, x1:x2]
+    return depth
+
+
+def dry_run_on_real_eval_clip(
+    robot_xml: Path,
+    hand_xml: Path,
+    program_path: Path,
+    frames_dir: Path,
+    cosmos_eval_json: Path,
+    clip_ids: list[str],
+) -> list[dict[str, Any]]:
+    from PIL import Image
+
+    code = program_path.read_text(encoding="utf-8")
+    eval_data = json.loads(cosmos_eval_json.read_text(encoding="utf-8"))
+    by_id = {c["id"]: c for c in eval_data["clips"]}
+    kin = KuavoKinematicsSolver(robot_xml, hand_xml)
+    intr = CameraIntrinsics(fx=605.0, fy=605.0, cx=319.5, cy=239.5, width=640, height=480)
+    # 与实机头部 D435i 大俯视视角一致（桌面中心位于机器人正前方 ~0.50 m）
+    cam_to_base = kuavo_head_camera_to_base(
+        head_yaw_rad=0.0,
+        head_pitch_rad=0.0,
+        head_mount_pos=np.array([0.16, 0.0, 0.62], dtype=np.float64),
+        cam_offset_in_head=np.array([0.04, 0.0, 0.02], dtype=np.float64),
+        base_tilt_deg=58.0,
+    )
+
+    reports = []
+    for cid in clip_ids:
+        clip = by_id[cid]
+        rgb = np.asarray(Image.open(frames_dir / f"{cid}_start.jpg").convert("RGB"))
+        blk_bb = clip["block"]["bbox_xyxy"]
+        box_bb = clip["box"]["bbox_xyxy"]
+        depth = synthesize_plane_depth(intr, cam_to_base, box_bbox=box_bb, block_bbox=blk_bb)
+
+        snap = KuavoLiveSnapshot(
+            now_s=100.0,
+            arm_state=StreamSample(99.98, np.concatenate([HOME_ARM_QPOS["left"], HOME_ARM_QPOS["right"]]).tolist()),
+            dexhand_state=StreamSample(99.98, [10, 70, 0, 0, 0, 0, 10, 70, 0, 0, 0, 0]),
+            motor_error_code=StreamSample(99.99, [0.0] * 28),
+            head_rgb=StreamSample(99.97, rgb),
+            head_depth=StreamSample(99.97, depth),
+        )
+        bridge = KuavoRealBridge(
+            _StaticSnapshotTransport(snap),
+            KuavoBridgeConfig(
+                allow_physical_motion=False,
+                camera_profile="swapped_wrists",
+                hand_profile="swapped_hands",
+            ),
+        )
+        perc = RealScenePerception(PrecomputedBboxSegmenter({"block": blk_bb, "box": box_bb}))
+        adapter = KuavoRealAspireAdapter(bridge, perc, kin, intr, cam_to_base, dry_run=True)
+        exec_res = ProgramExecutor(adapter.build_registry()).execute_program(code)
+        arms_used = sorted({a.arm for a in adapter.planned_actions})
+        expected_arm = "left" if clip["hand"] == "physical_left" else "right"
+        reports.append({
+            "clip_id": cid,
+            "expected_arm": expected_arm,
+            "arms_planned": arms_used,
+            "arm_match": arms_used == [expected_arm],
+            "program_ok": bool(exec_res.ok),
+            "program_error": exec_res.error,
+            "planned_action_count": len(adapter.planned_actions),
+            "total_waypoints": sum(a.details.get("waypoints", 0) for a in adapter.planned_actions),
+            "all_interlocks_blocked": all((not c["ok"]) and c["code"] == "safety_interlock" for c in adapter.interlock_checks),
+            "command_publish_count": bridge.command_publish_count,
+        })
+    return reports
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="用真实 Kuavo 画面与 Cosmos 定位对 ASPIRE 控制程序执行只读 Dry-Run")
+    parser.add_argument("robot_xml", type=Path)
+    parser.add_argument("--hand", type=Path, required=True)
+    parser.add_argument("--program", type=Path, required=True)
+    parser.add_argument("--frames-dir", type=Path, required=True)
+    parser.add_argument("--cosmos-eval", type=Path, required=True)
+    parser.add_argument("--clips", nargs="+", default=["A1", "A4", "B2", "C5"])
+    args = parser.parse_args()
+    reports = dry_run_on_real_eval_clip(
+        args.robot_xml.resolve(),
+        args.hand.resolve(),
+        args.program.resolve(),
+        args.frames_dir.resolve(),
+        args.cosmos_eval.resolve(),
+        args.clips,
+    )
+    print(json.dumps(reports, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

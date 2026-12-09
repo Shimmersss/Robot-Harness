@@ -204,8 +204,33 @@
         ].join("\n");
         output.hidden = false;
       }
+      if (evaluation?.metric === "foam_box_loop") {
+        const bDev = evaluation.baseline_development;
+        const bHo = evaluation.baseline_held_out;
+        const sDev = evaluation.selected_development;
+        const sHo = evaluation.selected_held_out;
+        const rows = [...(sDev?.cases || []), ...(sHo?.cases || [])].map(item => {
+          const tag = (item.split === "held_out" ? "留出 " : "开发 ") + item.case_id + " (" + item.expected_arm + ")";
+          if (!item.success) return tag + " · 失败 · " + (item.diagnoses || []).join("；");
+          return tag + " · 通过 · 抬升 " + (item.max_block_lift_m * 100).toFixed(1) +
+            " cm · 盒倾角 " + item.box_tilt_deg.toFixed(1) + "° · 撞壁 " + item.box_wall_hit_steps + " 步";
+        });
+        const ref = evaluation.real_bag_reference;
+        const refLine = ref
+          ? ("真机参照：" + ref.total_clips + " 段（左 " + ref.physical_left_count + " / 右 " + ref.physical_right_count + "，复核通过 " + ref.reviewed_success_count + "）")
+          : null;
+        output.textContent = [
+          "模式 " + evaluation.mode + " · 轮次 " + evaluation.rounds_run + " · 评测候选 " + evaluation.candidates_evaluated + " 个",
+          ...(refLine ? [refLine] : []),
+          "基线程序：开发 " + bDev.passed + "/" + bDev.total + " · 留出 " + bHo.passed + "/" + bHo.total,
+          "智能体选中（" + evaluation.selected_source + "）：开发 " + sDev.passed + "/" + sDev.total + " · 留出 " + sHo.passed + "/" + sHo.total,
+          ...rows,
+          "\n选中控制程序：\n" + (evaluation.selected_program || ""),
+        ].join("\n");
+        output.hidden = false;
+      }
       if (hasSummaryGrid && cubeGrid) {
-        cubeGrid.src = "/api/aspire/cube-grid?" + new URLSearchParams({run: selection.run});
+        cubeGrid.src = "/api/aspire/cube-grid?" + new URLSearchParams({run: selection.run, mode: selection.mode});
         cubeGrid.hidden = false;
       }
       if (hasVideo) {
@@ -251,7 +276,7 @@
   function renderTask(task) {
     const running = task.status === "running";
     taskButtons.forEach(button => {
-      button.disabled = running || ((button.dataset.aspireMode === "repair" || button.dataset.aspireMode === "cube_loop") && !modelReady);
+      button.disabled = running || ((button.dataset.aspireMode === "repair" || button.dataset.aspireMode === "cube_loop" || button.dataset.aspireMode === "box_loop") && !modelReady);
     });
     evolutionModel.disabled = running || !modelReady;
     $("aspire-task-status").textContent = {
