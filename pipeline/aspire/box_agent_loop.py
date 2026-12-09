@@ -72,7 +72,10 @@ Allowed Python sandbox rules:
   - `localize_object(query)` -> `LocalizationResult` (`res.ok`, `res.geometry.pose.position` = `[x, y, z]` in `base_link`, `res.geometry.extents` = `[dx, dy, dz]`). Query `"orange foam block"` for the block and `"cardboard box"` for the box. The box's top rim height is `box_rim_z = xc[2] + box.geometry.extents[2] * 0.5`.
   - `solve_ik(target_pose, arm="left"|"right")` -> `IKResult`
   - `move_to_pose(target_pose, tolerance=0.015, max_steps=120, arm="left"|"right")` -> `ExecutionResult`
-  - `open_gripper(arm="left"|"right")` / `close_gripper(arm="left"|"right")` / `set_gripper(position, arm="left"|"right")` (`1.0`=open, `0.0`=closed)
+  - `open_gripper(arm="left"|"right")` / `close_gripper(arm="left"|"right")` / `set_gripper(position, arm="left"|"right")` (`1.0`=open, `0.0`=closed, quick 1D wrapper)
+  - `set_hand_fingers(fingers_6, arm="left"|"right", duration_s=0.55)` -> `ExecutionResult`: **full 6-DoF per-finger Qiangnao dexterous hand control** in physical channel order `[thumb, thumb_aux, index, middle, ring, pinky]` (`0`=open, `100`=closed; also accepts a partial dict like `{"thumb": 80, "thumb_aux": 95, "index": 70}`). Custom finger posture is preserved across subsequent `move_to_pose` calls!
+  - `set_hand_preset(preset, open_level=0.0, arm="left"|"right")` -> `ExecutionResult`: named dexterous presets `"cube_grasp"`, `"bag_tripod"` (real 12-02 thumb-opposed tripod), `"pinch"` (thumb+index precision pinch), `"flat_spread"`.
+  - `get_hand_state(arm="left"|"right")` -> `dict` (`position_6`, `target_6`, `channels`, `open_level`) for closed-loop finger flexion/contact inspection.
   - `go_home(arm="left"|"right")`
 
 Embodiment & real-world failure prevention tips (base_link frame: +X forward, +Y left, +Z up):

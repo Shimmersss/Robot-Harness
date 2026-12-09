@@ -42,9 +42,13 @@ from cap_harness.contracts import (
 from cap_harness.errors import ApiError, ErrorCode
 from cap_harness.geometry import mask_to_point_cloud as cap_mask_to_point_cloud
 from cap_harness.geometry import matrix_to_pose
-from cap_harness.registry import ToolRegistry
+from cap_harness.registry import SHARED_PUBLIC_TOOL_NAMES, ToolRegistry
 from pipeline.aspire.qiangnao_mapping import (
+    HAND_PRESETS,
+    QIANGNAO_CHANNEL_NAMES,
+    coerce_qiangnao_6,
     normalized_open_to_qiangnao_6,
+    qiangnao_6_to_normalized_open,
     qiangnao_6_to_sim_10,
     sim_10_to_qiangnao_6,
 )
@@ -723,20 +727,27 @@ class KuavoBoxEnv:
             self._renderer.close()
             self._renderer = None
 
-    def _finger_targets(self, arm: str, open_level: float) -> np.ndarray:
-        cmd_6 = normalized_open_to_qiangnao_6(open_level, preset="cube_grasp")
-        self.last_qiangnao_cmd_6[arm] = cmd_6
+    def _finger_targets_from_cmd6(self, arm: str, cmd_6: list[float]) -> np.ndarray:
+        self.last_qiangnao_cmd_6[arm] = [int(round(v)) for v in cmd_6]
         return np.asarray(
             qiangnao_6_to_sim_10(cmd_6, finger_max_rad=self.finger_max[arm].tolist()),
             dtype=np.float64,
         )
 
+    def _finger_targets(self, arm: str, open_level: float, *, preset: str = "cube_grasp") -> np.ndarray:
+        cmd_6 = normalized_open_to_qiangnao_6(open_level, preset=preset)
+        return self._finger_targets_from_cmd6(arm, [float(v) for v in cmd_6])
+
     def reset(self) -> RobotState:
         mujoco.mj_resetData(self.model, self.data)
         self.gripper_open_level = {"left": 1.0, "right": 1.0}
+        self.hand_cmd_6 = {
+            "left": [float(v) for v in normalized_open_to_qiangnao_6(1.0, preset="cube_grasp")],
+            "right": [float(v) for v in normalized_open_to_qiangnao_6(1.0, preset="cube_grasp")],
+        }
         for arm in ("left", "right"):
             init_arm = np.clip(HOME_ARM_QPOS[arm], *self.arm_limits[arm])
-            init_fingers = self._finger_targets(arm, 1.0)
+            init_fingers = self._finger_targets_from_cmd6(arm, self.hand_cmd_6[arm])
             self.data.qpos[self.arm_qpos[arm]] = init_arm
             self.data.ctrl[self.arm_ctrl[arm]] = init_arm
             self.data.qpos[self.finger_qpos[arm]] = init_fingers
@@ -882,7 +893,13 @@ class KuavoBoxEnv:
                 self.table_collision_steps += 1
             elif (pair & self.box_wall_geoms) and (pair & self.all_moving_geoms):
                 self.box_wall_hit_steps += 1
-            elif (pair & self.all_moving_geoms) and pair.issubset(self.robot_geoms) and contact.dist < -0.003:
+            elif (
+                (pair & self.all_moving_geoms)
+                and pair.issubset(self.robot_geoms)
+                and not pair.issubset(self.hand_geoms["left"])
+                and not pair.issubset(self.hand_geoms["right"])
+                and contact.dist < -0.003
+            ):
                 labels = tuple(
                     sorted(
                         self.model.geom(g).name or self.model.body(self.model.geom_bodyid[g]).name
@@ -902,10 +919,10 @@ class KuavoBoxEnv:
             self._capture_recorded_frame()
             self._next_record_step = self.total_steps + self._record_stride
 
-    def _step_interpolate(self, arm: str, target_arm: np.ndarray, target_open: float, seconds: float) -> int:
+    def _step_interpolate_cmd6(self, arm: str, target_arm: np.ndarray, target_cmd_6: list[float], seconds: float) -> int:
         start_arm = self.data.ctrl[self.arm_ctrl[arm]].copy()
         start_fingers = self.data.ctrl[self.finger_ctrl[arm]].copy()
-        goal_fingers = self._finger_targets(arm, target_open)
+        goal_fingers = self._finger_targets_from_cmd6(arm, target_cmd_6)
         steps = max(1, round(seconds / self.model.opt.timestep))
         for fraction in np.linspace(0.0, 1.0, steps):
             w = fraction * fraction * (3.0 - 2.0 * fraction)
@@ -913,8 +930,13 @@ class KuavoBoxEnv:
             self.data.ctrl[self.finger_ctrl[arm]] = (1.0 - w) * start_fingers + w * goal_fingers
             mujoco.mj_step(self.model, self.data)
             self._record_step_telemetry()
-        self.gripper_open_level[arm] = float(np.clip(target_open, 0.0, 1.0))
+        self.hand_cmd_6[arm] = [float(v) for v in target_cmd_6]
+        self.gripper_open_level[arm] = float(qiangnao_6_to_normalized_open(target_cmd_6))
         return steps
+
+    def _step_interpolate(self, arm: str, target_arm: np.ndarray, target_open: float, seconds: float) -> int:
+        cmd_6 = [float(v) for v in normalized_open_to_qiangnao_6(target_open, preset="cube_grasp")]
+        return self._step_interpolate_cmd6(arm, target_arm, cmd_6, seconds)
 
     # ---- Public ASPIRE Tools (injected into ProgramExecutor) ----
 
@@ -930,6 +952,9 @@ class KuavoBoxEnv:
                 "base_frame": BASE_FRAME,
                 "camera": HEAD_CAMERA,
                 "default_grasp_quat_wxyz": list(DEFAULT_GRASP_QUAT_WXYZ),
+                "hand_channels": list(QIANGNAO_CHANNEL_NAMES),
+                "hand_range": [0, 100],
+                "hand_presets": list(HAND_PRESETS),
             },
         )
 
@@ -1190,7 +1215,7 @@ class KuavoBoxEnv:
         self.arms_moved.add(arm_key)
         delta = float(np.max(np.abs(ik.joint_positions - self.data.qpos[self.arm_qpos[arm_key]])))
         seconds = float(np.clip(0.32 + 0.55 * delta, 0.35, 1.25))
-        steps = self._step_interpolate(arm_key, ik.joint_positions, self.gripper_open_level[arm_key], seconds)
+        steps = self._step_interpolate_cmd6(arm_key, ik.joint_positions, self.hand_cmd_6[arm_key], seconds)
         target_pos_w, _ = self._base_to_world_pose(pose)
         achieved_err = float(np.linalg.norm(self.data.site(TCP_SITES[arm_key]).xpos - target_pos_w))
         ok = achieved_err <= max(tolerance, 0.018)
@@ -1250,6 +1275,86 @@ class KuavoBoxEnv:
     def close_gripper(self, *, arm: str = "right") -> ExecutionResult:
         return self.set_gripper(0.0, arm=arm)
 
+    def set_hand_fingers(
+        self,
+        fingers_6,
+        *,
+        arm: str = "right",
+        duration_s: float = 0.55,
+    ) -> ExecutionResult:
+        """6 维逐指控制强脑灵巧手：`[thumb, thumb_aux, index, middle, ring, pinky]`（0=张开, 100=闭合），也支持按手指名传字典。"""
+        try:
+            arm_key = _normalize_arm(arm)
+            cmd_6 = coerce_qiangnao_6(fingers_6, fallback=self.hand_cmd_6[arm_key])
+            dur = float(duration_s)
+            if not math.isfinite(dur) or not (0.05 <= dur <= 3.0):
+                raise ValueError("duration_s 必须在 [0.05, 3.0] 秒范围内")
+        except ValueError as exc:
+            return ExecutionResult(
+                ok=False,
+                status=ExecutionStatus.INVALID_REQUEST,
+                steps_executed=0,
+                final_errors={str(arm): 1.0},
+                error=ApiError(ErrorCode.INVALID_REQUEST, str(exc)),
+            )
+        self.arms_moved.add(arm_key)
+        hold_arm = self.data.ctrl[self.arm_ctrl[arm_key]].copy()
+        steps = self._step_interpolate_cmd6(arm_key, hold_arm, cmd_6, dur)
+        state_6 = sim_10_to_qiangnao_6(
+            self.data.qpos[self.finger_qpos[arm_key]].tolist(),
+            finger_max_rad=self.finger_max[arm_key].tolist(),
+        )
+        return ExecutionResult(
+            ok=True,
+            status=ExecutionStatus.SUCCESS,
+            steps_executed=steps,
+            final_errors={arm_key: 0.0},
+            final_observation=None,
+            diagnostics={
+                "arm": arm_key,
+                "channels": list(QIANGNAO_CHANNEL_NAMES),
+                "qiangnao_cmd_6": list(self.last_qiangnao_cmd_6[arm_key]),
+                "qiangnao_state_6": state_6,
+                "gripper_open_level": round(self.gripper_open_level[arm_key], 3),
+            },
+        )
+
+    def set_hand_preset(
+        self,
+        preset: str,
+        open_level: float = 0.0,
+        *,
+        arm: str = "right",
+        duration_s: float = 0.55,
+    ) -> ExecutionResult:
+        """按命名手型预设（cube_grasp / bag_tripod / pinch / flat_spread）设置 6 维灵巧手。"""
+        try:
+            cmd_6 = normalized_open_to_qiangnao_6(open_level, preset=str(preset))
+        except ValueError as exc:
+            return ExecutionResult(
+                ok=False,
+                status=ExecutionStatus.INVALID_REQUEST,
+                steps_executed=0,
+                final_errors={str(arm): 1.0},
+                error=ApiError(ErrorCode.INVALID_REQUEST, str(exc)),
+            )
+        return self.set_hand_fingers(cmd_6, arm=arm, duration_s=duration_s)
+
+    def get_hand_state(self, *, arm: str = "right") -> dict:
+        """读取指定物理手当前 6 维手指反馈（0..100）与目标指令。"""
+        arm_key = _normalize_arm(arm)
+        state_6 = sim_10_to_qiangnao_6(
+            self.data.qpos[self.finger_qpos[arm_key]].tolist(),
+            finger_max_rad=self.finger_max[arm_key].tolist(),
+        )
+        return {
+            "arm": arm_key,
+            "channels": list(QIANGNAO_CHANNEL_NAMES),
+            "position_6": state_6,
+            "target_6": [round(float(v), 2) for v in self.hand_cmd_6[arm_key]],
+            "open_level": round(float(self.gripper_open_level[arm_key]), 4),
+        }
+
     def go_home(self, *, arm: str = "right") -> ExecutionResult:
         try:
             arm_key = _normalize_arm(arm)
@@ -1263,7 +1368,7 @@ class KuavoBoxEnv:
             )
         self.arms_moved.add(arm_key)
         target = np.clip(HOME_ARM_QPOS[arm_key], *self.arm_limits[arm_key])
-        steps = self._step_interpolate(arm_key, target, self.gripper_open_level[arm_key], 0.75)
+        steps = self._step_interpolate_cmd6(arm_key, target, self.hand_cmd_6[arm_key], 0.75)
         err = float(np.max(np.abs(self.data.qpos[self.arm_qpos[arm_key]] - target)))
         return ExecutionResult(
             ok=True,
@@ -1275,7 +1380,9 @@ class KuavoBoxEnv:
         )
 
     def build_registry(self) -> ToolRegistry:
-        registry = ToolRegistry()
+        registry = ToolRegistry(
+            shared_public_names=SHARED_PUBLIC_TOOL_NAMES | {"set_hand_fingers", "set_hand_preset", "get_hand_state"}
+        )
         tools = (
             ("get_task_context", self.get_task_context, "shared_atomic", "context"),
             ("get_observation", self.get_observation, "shared_atomic", "observation"),
@@ -1289,6 +1396,9 @@ class KuavoBoxEnv:
             ("set_gripper", self.set_gripper, "shared_atomic", "gripper"),
             ("open_gripper", self.open_gripper, "shared_high_level", "gripper"),
             ("close_gripper", self.close_gripper, "shared_high_level", "gripper"),
+            ("set_hand_fingers", self.set_hand_fingers, "shared_atomic", "dexterous_hand"),
+            ("set_hand_preset", self.set_hand_preset, "shared_high_level", "dexterous_hand"),
+            ("get_hand_state", self.get_hand_state, "shared_atomic", "state"),
             ("go_home", self.go_home, "shared_high_level", "motion"),
         )
         for name, fn, layer, cap in tools:

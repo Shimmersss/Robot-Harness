@@ -237,7 +237,10 @@ PYTHONPATH="$PWD/.venv/aspire-runtime/lib/python3.12/site-packages:$PWD/.venv/as
 3. **统一真机 ASPIRE 适配层与 19 段真实画面只读 Dry-Run**：
    - 在 [kuavo_real_bridge.py](../pipeline/aspire/kuavo_real_bridge.py) 补齐默认只读互锁（`read_only=True`）的 `ROS1KuavoTransport`；新增 [kuavo_real_aspire.py](../pipeline/aspire/kuavo_real_aspire.py)，将与仿真完全同构的 `ToolRegistry` 接到 `RealScenePerception` + Kuavo v45 多初值有界 IK + `KuavoRealBridge`。
    - 将仿真进化出的 `selected_program.py` **不改一行代码**在全部 19 段真实画面 + `Cosmos-Reason2-2B` 检测框上执行离线 Dry-Run：**`19/19`** `program_ok=True`、**`19/19`** 选臂正确、每段规划 `92–158` 步关节限幅与单步限速航点、且 **`19/19`** 被 `safety_interlock` 拦截（`command_publish_count == 0`，零物理运动）。
-4. **仿真 GR00T v2.1 导出脚手架（预备，待纯 ASPIRE 跑明白后再混训）**：
+4. **6 维逐指灵巧手原语开放（仿真与真机适配层对齐）**：
+   - 在 [qiangnao_mapping.py](../pipeline/aspire/qiangnao_mapping.py) 新增 `coerce_qiangnao_6()`（支持 6 维列表或按手指名传字典）及 `pinch`（拇指+食指精细捏取）、`flat_spread`（五指展平）手型预设；
+   - 在 [kuavo_box_env.py](../pipeline/aspire/kuavo_box_env.py)、[kuavo_real_aspire.py](../pipeline/aspire/kuavo_real_aspire.py) 和 [box_agent_loop.py](../pipeline/aspire/box_agent_loop.py) 同步注册并暴露 `set_hand_fingers(fingers_6, arm=...)`、`set_hand_preset(preset, open_level, arm=...)` 与 `get_hand_state(arm=...)`（通过 `ToolRegistry(shared_public_names=...)` 纳入白名单），并确保后续 `move_to_pose`/`go_home` 保持自定义 6 维手势不被 1D 夹爪覆盖，同时修正仿真自碰撞判定以允许同侧手内正常拇指对掌/捏合接触。
+5. **仿真 GR00T v2.1 导出脚手架（预备，待纯 ASPIRE 跑明白后再混训）**：
    - 新增 [export_sim_lerobot.py](../pipeline/aspire/export_sim_lerobot.py)（支持多进程批量 rollout 与 `validate_dataset()` 自检），已在单测中验证导出 2 回合通过校验，并校正了仿真双腕相机朝向；目前按计划暂不在 `5090-2` 启动 GR00T 混训。
 
 当前验收限于本机 MuJoCo 仿真、`5090-2` 真实画面感知实测与离线只读 Dry-Run；真机开机后的头相机实测手眼标定、真实对齐深度噪声核验、ROS1 实机只读订阅与人工关卡实机试跑仍待现场完成。

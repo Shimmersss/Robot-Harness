@@ -25,6 +25,7 @@ from pipeline.aspire.real_perception import (
     kuavo_head_camera_to_base,
 )
 from pipeline.aspire.qiangnao_mapping import (
+    coerce_qiangnao_6,
     normalized_open_to_qiangnao_6,
     physical_to_ros_hands,
     qiangnao_6_to_normalized_open,
@@ -95,6 +96,14 @@ class QiangnaoMappingTest(unittest.TestCase):
 
         tripod_closed = normalized_open_to_qiangnao_6(0.0, preset="bag_tripod")
         self.assertEqual(tripod_closed, [83, 99, 92, 92, 92, 92])
+        pinch_closed = normalized_open_to_qiangnao_6(0.0, preset="pinch")
+        self.assertEqual(pinch_closed, [78, 95, 76, 15, 15, 15])
+        self.assertEqual(normalized_open_to_qiangnao_6(1.0, preset="flat_spread"), [0, 15, 0, 0, 0, 0])
+
+        merged = coerce_qiangnao_6({"thumb": 65, "index": 80}, fallback=[10, 70, 0, 0, 0, 0])
+        self.assertEqual(merged, [65.0, 70.0, 80.0, 0.0, 0.0, 0.0])
+        with self.assertRaises(ValueError):
+            coerce_qiangnao_6({"unknown_finger": 50})
 
     def test_physical_and_ros_hand_swap(self):
         phys_l = [0, 0, 0, 0, 0, 0]

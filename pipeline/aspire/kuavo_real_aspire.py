@@ -44,7 +44,7 @@ from cap_harness.contracts import (
 )
 from cap_harness.errors import ApiError, ErrorCode
 from cap_harness.geometry import matrix_to_pose
-from cap_harness.registry import ToolRegistry
+from cap_harness.registry import SHARED_PUBLIC_TOOL_NAMES, ToolRegistry
 from cap_harness.runtime import ProgramExecutor
 
 from pipeline.aspire.kuavo_box_env import (
@@ -67,7 +67,14 @@ from pipeline.aspire.kuavo_real_bridge import (
     KuavoTransport,
     StreamSample,
 )
-from pipeline.aspire.qiangnao_mapping import normalized_open_to_qiangnao_6, physical_to_ros_hands
+from pipeline.aspire.qiangnao_mapping import (
+    HAND_PRESETS,
+    QIANGNAO_CHANNEL_NAMES,
+    coerce_qiangnao_6,
+    normalized_open_to_qiangnao_6,
+    physical_to_ros_hands,
+    qiangnao_6_to_normalized_open,
+)
 from pipeline.aspire.real_perception import (
     CameraIntrinsics,
     ObjectSegmenter,
@@ -218,6 +225,10 @@ class KuavoRealAspireAdapter:
             "left": np.asarray(state["left_arm_rad"], dtype=np.float64),
             "right": np.asarray(state["right_arm_rad"], dtype=np.float64),
         }
+        self.virtual_hand_u8 = {
+            "left": [float(v) for v in state["left_hand_u8"]],
+            "right": [float(v) for v in state["right_hand_u8"]],
+        }
         self.virtual_hand_open = {
             "left": float(state["left_gripper_open"]),
             "right": float(state["right_gripper_open"]),
@@ -244,6 +255,9 @@ class KuavoRealAspireAdapter:
                 "base_frame": BASE_FRAME,
                 "camera": "head_cam_h",
                 "default_grasp_quat_wxyz": list(DEFAULT_GRASP_QUAT_WXYZ),
+                "hand_channels": list(QIANGNAO_CHANNEL_NAMES),
+                "hand_range": [0, 100],
+                "hand_presets": list(HAND_PRESETS),
                 "dry_run": self.dry_run,
                 "hand_profile": self.bridge.config.hand_profile,
                 "camera_profile": self.bridge.config.camera_profile,
@@ -255,6 +269,8 @@ class KuavoRealAspireAdapter:
             state = self.bridge.read_physical_state()
             self.virtual_arm_q["left"] = np.asarray(state["left_arm_rad"], dtype=np.float64)
             self.virtual_arm_q["right"] = np.asarray(state["right_arm_rad"], dtype=np.float64)
+            self.virtual_hand_u8["left"] = [float(v) for v in state["left_hand_u8"]]
+            self.virtual_hand_u8["right"] = [float(v) for v in state["right_hand_u8"]]
             self.virtual_hand_open["left"] = float(state["left_gripper_open"])
             self.virtual_hand_open["right"] = float(state["right_gripper_open"])
         ee = self.kinematics.fk_ee_poses(self.virtual_arm_q["left"], self.virtual_arm_q["right"])
@@ -400,24 +416,39 @@ class KuavoRealAspireAdapter:
             final_errors={"position_m": err_m},
         )
 
-    def _set_gripper(self, side: str, open_level: float) -> ExecutionResult:
-        arm_name = _normalize_arm(side)
-        phys_l = normalized_open_to_qiangnao_6(
-            open_level if arm_name == "left" else self.virtual_hand_open["left"],
-            preset="cube_grasp",
-        )
-        phys_r = normalized_open_to_qiangnao_6(
-            open_level if arm_name == "right" else self.virtual_hand_open["right"],
-            preset="cube_grasp",
-        )
+    def set_hand_fingers(
+        self,
+        fingers_6,
+        *,
+        arm: str = "right",
+        duration_s: float = 0.55,
+    ) -> ExecutionResult:
+        """6 维逐指控制真机强脑手：`[thumb, thumb_aux, index, middle, ring, pinky]`（0=张开, 100=闭合），也支持按手指名传字典。"""
+        del duration_s
+        try:
+            arm_name = _normalize_arm(arm)
+            cmd_6 = coerce_qiangnao_6(fingers_6, fallback=self.virtual_hand_u8[arm_name])
+        except ValueError as exc:
+            return ExecutionResult(
+                ok=False,
+                status=ExecutionStatus.INVALID_REQUEST,
+                steps_executed=0,
+                error=ApiError(ErrorCode.INVALID_REQUEST, str(exc)),
+            )
+
+        phys_l = cmd_6 if arm_name == "left" else list(self.virtual_hand_u8["left"])
+        phys_r = cmd_6 if arm_name == "right" else list(self.virtual_hand_u8["right"])
         ros_l, ros_r = physical_to_ros_hands(phys_l, phys_r, hand_profile=self.bridge.config.hand_profile)
 
         if self.dry_run:
-            probe = self.bridge.set_gripper_open(arm_name, open_level, preset="cube_grasp")
-            self.interlock_checks.append({"op": "gripper", "arm": arm_name, "ok": probe.ok, "code": probe.code})
-            self.virtual_hand_open[arm_name] = float(open_level)
+            probe = self.bridge.set_physical_hands(phys_l, phys_r)
+            self.interlock_checks.append(
+                {"op": "set_hand_fingers", "arm": arm_name, "ok": probe.ok, "code": probe.code}
+            )
+            self.virtual_hand_u8[arm_name] = list(cmd_6)
+            self.virtual_hand_open[arm_name] = qiangnao_6_to_normalized_open(cmd_6)
         else:
-            res = self.bridge.set_gripper_open(arm_name, open_level, preset="cube_grasp", require_camera=True)
+            res = self.bridge.set_physical_hands(phys_l, phys_r, require_camera=True)
             if not res.ok:
                 return ExecutionResult(
                     ok=False,
@@ -425,21 +456,74 @@ class KuavoRealAspireAdapter:
                     steps_executed=0,
                     error=ApiError(ErrorCode.EXECUTION_FAILED, f"{res.code}: {res.message}"),
                 )
-            self.virtual_hand_open[arm_name] = float(open_level)
+            self.virtual_hand_u8[arm_name] = list(cmd_6)
+            self.virtual_hand_open[arm_name] = qiangnao_6_to_normalized_open(cmd_6)
 
         self.planned_actions.append(
             PlannedAction(
-                kind="gripper",
+                kind="hand_fingers",
                 arm=arm_name,
                 details={
-                    "open_level": float(open_level),
+                    "physical_cmd_6": [int(round(v)) for v in cmd_6],
                     "ros_left_6": ros_l,
                     "ros_right_6": ros_r,
                     "hand_profile": self.bridge.config.hand_profile,
                 },
             )
         )
-        return ExecutionResult(ok=True, status=ExecutionStatus.SUCCESS, steps_executed=1)
+        return ExecutionResult(
+            ok=True,
+            status=ExecutionStatus.SUCCESS,
+            steps_executed=1,
+            diagnostics={
+                "arm": arm_name,
+                "channels": list(QIANGNAO_CHANNEL_NAMES),
+                "qiangnao_cmd_6": [int(round(v)) for v in cmd_6],
+                "ros_left_6": ros_l,
+                "ros_right_6": ros_r,
+            },
+        )
+
+    def set_hand_preset(
+        self,
+        preset: str,
+        open_level: float = 0.0,
+        *,
+        arm: str = "right",
+        duration_s: float = 0.55,
+    ) -> ExecutionResult:
+        """按命名手型预设（cube_grasp / bag_tripod / pinch / flat_spread）设置 6 维灵巧手。"""
+        try:
+            cmd_6 = normalized_open_to_qiangnao_6(open_level, preset=str(preset))
+        except ValueError as exc:
+            return ExecutionResult(
+                ok=False,
+                status=ExecutionStatus.INVALID_REQUEST,
+                steps_executed=0,
+                error=ApiError(ErrorCode.INVALID_REQUEST, str(exc)),
+            )
+        return self.set_hand_fingers(cmd_6, arm=arm, duration_s=duration_s)
+
+    def get_hand_state(self, *, arm: str = "right") -> dict:
+        """读取指定物理手当前 6 维手指状态（0..100）。"""
+        arm_name = _normalize_arm(arm)
+        if not self.dry_run:
+            state = self.bridge.read_physical_state()
+            self.virtual_hand_u8["left"] = [float(v) for v in state["left_hand_u8"]]
+            self.virtual_hand_u8["right"] = [float(v) for v in state["right_hand_u8"]]
+            self.virtual_hand_open["left"] = float(state["left_gripper_open"])
+            self.virtual_hand_open["right"] = float(state["right_gripper_open"])
+        cur = [round(float(v), 2) for v in self.virtual_hand_u8[arm_name]]
+        return {
+            "arm": arm_name,
+            "channels": list(QIANGNAO_CHANNEL_NAMES),
+            "position_6": cur,
+            "target_6": cur,
+            "open_level": round(float(self.virtual_hand_open[arm_name]), 4),
+        }
+
+    def _set_gripper(self, side: str, open_level: float) -> ExecutionResult:
+        return self.set_hand_preset("cube_grasp", open_level, arm=side)
 
     def open_gripper(self, arm: str = "right") -> ExecutionResult:
         return self._set_gripper(arm, 1.0)
@@ -477,7 +561,9 @@ class KuavoRealAspireAdapter:
         return ExecutionResult(ok=True, status=ExecutionStatus.SUCCESS, steps_executed=len(waypoints))
 
     def build_registry(self) -> ToolRegistry:
-        reg = ToolRegistry()
+        reg = ToolRegistry(
+            shared_public_names=SHARED_PUBLIC_TOOL_NAMES | {"set_hand_fingers", "set_hand_preset", "get_hand_state"}
+        )
         reg.add("get_task_context", self.get_task_context, layer="context", capability="read", public=True)
         reg.add("get_robot_state", self.get_robot_state, layer="state", capability="read", public=True)
         reg.add("localize_object", self.localize_object, layer="perception", capability="read", public=True)
@@ -485,6 +571,9 @@ class KuavoRealAspireAdapter:
         reg.add("open_gripper", self.open_gripper, layer="control", capability="act", public=True)
         reg.add("close_gripper", self.close_gripper, layer="control", capability="act", public=True)
         reg.add("set_gripper", self.set_gripper, layer="control", capability="act", public=True)
+        reg.add("set_hand_fingers", self.set_hand_fingers, layer="dexterous_hand", capability="act", public=True)
+        reg.add("set_hand_preset", self.set_hand_preset, layer="dexterous_hand", capability="act", public=True)
+        reg.add("get_hand_state", self.get_hand_state, layer="state", capability="read", public=True)
         reg.add("go_home", self.go_home, layer="control", capability="act", public=True)
         return reg
 

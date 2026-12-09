@@ -106,6 +106,25 @@ class KuavoRealAspireAdapterTest(unittest.TestCase):
         self.assertEqual(bridge.command_publish_count, 0)
         self.assertTrue(all((not c["ok"]) and c["code"] == "safety_interlock" for c in adapter.interlock_checks))
 
+        # 同步验证 6 维逐指原语在真机适配层上的 swapped_hands 路由与只读互锁
+        dex_prog = """ctx = get_task_context()
+assert ctx.metadata["hand_channels"] == ["thumb", "thumb_aux", "index", "middle", "ring", "pinky"]
+set_hand_fingers([10, 75, 0, 0, 0, 0], arm="left")
+set_hand_fingers({"thumb": 80, "index": 76}, arm="left")
+hs = get_hand_state(arm="left")
+set_hand_preset("pinch", 0.0, arm="right")
+result = {"left_target": hs["target_6"]}
+"""
+        dex_res = ProgramExecutor(adapter.build_registry()).execute_program(dex_prog)
+        self.assertTrue(dex_res.ok, f"dexterous real dry-run failed: {dex_res.error}")
+        self.assertEqual(list(dex_res.result["left_target"]), [80.0, 75.0, 76.0, 0.0, 0.0, 0.0])
+        # swapped_hands 下：物理左手 [80, 75, 76, 0, 0, 0] 应路由至 ros_right_6，物理右手 pinch 路由至 ros_left_6
+        last_hand = adapter.planned_actions[-1]
+        self.assertEqual(last_hand.kind, "hand_fingers")
+        self.assertEqual(last_hand.details["ros_left_6"], [78, 95, 76, 15, 15, 15])
+        self.assertEqual(last_hand.details["ros_right_6"], [80, 75, 76, 0, 0, 0])
+        self.assertEqual(bridge.command_publish_count, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

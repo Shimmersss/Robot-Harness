@@ -1,5 +1,15 @@
 # WORKLOG
 
+## 2026-12-10 · 开放 ASPIRE 6 维逐指灵巧手原语（仿真与真机适配层对齐）
+
+- **改动**：
+  - `pipeline/aspire/qiangnao_mapping.py`：新增 `HAND_PRESETS`、`coerce_qiangnao_6()`（支持 6 维物理通道 `[thumb, thumb_aux, index, middle, ring, pinky]` 列表或按手指名传部分字典），补充 `pinch`（精细捏取）与 `flat_spread`（五指展平）预设。
+  - `pipeline/aspire/kuavo_box_env.py`、`pipeline/aspire/kuavo_real_aspire.py`、`pipeline/aspire/box_agent_loop.py`：同步在 `ToolRegistry` 开放 `set_hand_fingers`、`set_hand_preset` 与 `get_hand_state`，同步更新 LLM 提示词；改为按每手 6 维目标持续插值，修复 `move_to_pose`/`go_home` 会覆盖自定义逐指姿态的问题；并修正仿真自碰撞过滤，不再将同侧手内正常拇指碰掌面/指尖误判为自碰撞（仍严格拦截手臂/手碰躯干与双臂互撞）。
+- **已验证**：
+  - 新增并运行 19 项 ASPIRE 单元测试全部通过（`test_box_env.py` 4/4、`test_real_aspire.py` 3/3、`test_real_bridge.py` 12/12，0 skipped）：覆盖 MuJoCo 中使用 6 维逐指字典指令抓取泡棉方块并入盒（确认 `move_to_pose` 期间自定义 6 维目标保持不变）、真机适配层 `set_hand_fingers` + `set_hand_preset("pinch")` 的 `swapped_hands` 路由与默认只读互锁（`command_publish_count == 0`）。
+- **尚未验证**：
+  - 6 维逐指原语尚未在真机强脑手上做单指低幅标定与实机捏取/叠衣测试。
+
 ## 2026-12-09 · 纯 ASPIRE 代码即策略深化：多代自进化、5090-2 Cosmos-Reason2-2B 真实画面感知与 19 段真机 Dry-Run
 
 - **纯 ASPIRE 多代自进化与随机压力测试**：

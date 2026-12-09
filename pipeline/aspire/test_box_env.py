@@ -147,6 +147,49 @@ class KuavoBoxEnvTest(unittest.TestCase):
             self.assertTrue((out_dir / "meta" / "modality.json").is_file())
             self.assertTrue((out_dir / "data" / "chunk-000" / "episode_000001.parquet").is_file())
 
+    @unittest.skipUnless(ROBOT_XML.is_file() and HAND_XML.is_file(), "缺少本机 Kuavo v45/v49 XML 资产")
+    def test_six_dof_per_finger_tool_preserves_posture_and_succeeds(self):
+        if "MUJOCO_GL" not in os.environ:
+            os.environ["MUJOCO_GL"] = "egl"
+            os.environ.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
+            os.environ.setdefault("__EGL_VENDOR_LIBRARY_FILENAMES", "/usr/share/glvnd/egl_vendor.d/50_mesa.json")
+
+        dexterous_program = """ctx = get_task_context()
+q = ctx.metadata["default_grasp_quat_wxyz"]
+frame = get_robot_state().base_frame
+blk = localize_object("orange foam block")
+box = localize_object("cardboard box")
+bc = blk.geometry.pose.position
+xc = box.geometry.pose.position
+rim_z = xc[2] + box.geometry.extents[2] * 0.5
+arm = "left" if bc[1] > xc[1] else "right"
+side = 1.0 if arm == "left" else -1.0
+
+set_hand_fingers([10, 78, 0, 0, 0, 0], arm=arm, duration_s=0.35)
+move_to_pose(Pose([bc[0] - 0.06, bc[1] + side * 0.05, bc[2] + 0.04], q, frame), arm=arm)
+move_to_pose(Pose([bc[0], bc[1], bc[2]], q, frame), arm=arm)
+set_hand_fingers({"thumb": 25, "thumb_aux": 85, "index": 92, "middle": 92, "ring": 90, "pinky": 88}, arm=arm, duration_s=0.55)
+lift_z = rim_z + 0.12
+move_to_pose(Pose([bc[0], bc[1], lift_z], q, frame), arm=arm)
+mid_hand = get_hand_state(arm=arm)
+move_to_pose(Pose([xc[0], xc[1], lift_z], q, frame), arm=arm)
+move_to_pose(Pose([xc[0], xc[1], rim_z + 0.055], q, frame), arm=arm)
+set_hand_preset("flat_spread", 1.0, arm=arm, duration_s=0.45)
+move_to_pose(Pose([xc[0], xc[1], lift_z + 0.04], q, frame), arm=arm)
+go_home(arm=arm)
+result = {"arm": arm, "mid_target_6": mid_hand["target_6"]}
+"""
+        env = kuavo_box_env.KuavoBoxEnv(ROBOT_XML, HAND_XML, kuavo_box_env.SCENES["development"][1])
+        try:
+            exec_res = ProgramExecutor(env.build_registry()).execute_program(dexterous_program)
+            ev = env.evaluate_episode()
+            self.assertTrue(exec_res.ok, f"dexterous exec failed: {exec_res.error}")
+            self.assertTrue(ev["success"], f"dexterous eval failed: {ev['diagnoses']}")
+            # 确认 move_to_pose 期间自定义 6 维手指目标未被 1D 夹爪覆盖
+            self.assertEqual(list(exec_res.result["mid_target_6"]), [25.0, 85.0, 92.0, 92.0, 90.0, 88.0])
+        finally:
+            env.close()
+
 
 if __name__ == "__main__":
     unittest.main()
