@@ -83,9 +83,8 @@ h2:first-child { margin-top: 0; }
   background: linear-gradient(transparent, #0d192b); }
 .pose-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
 .pose-stage canvas:active { cursor: grabbing; }
-.replay-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); gap: 12px; }
-.replay-layout .robot-stage { aspect-ratio: auto; min-height: 230px; border-radius: 12px; }
-.replay-layout .camera-grid { align-content: start; }
+.replay-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.7fr); gap: 12px; }
+.replay-layout .robot-stage { aspect-ratio: auto; min-height: 260px; border-radius: 12px; }
 .replay-markers { position: relative; height: 12px; margin: 8px 4px; border-radius: 4px; background: var(--line); overflow: hidden; }
 .replay-markers span { position: absolute; height: 100%; min-width: 2px; background: var(--warn); }
 .replay-markers [data-kind="motor"] { background: var(--bad); }
@@ -198,21 +197,56 @@ button:disabled { opacity: .5; cursor: default; }
 .st.failed, .st.lost { color: var(--bad); } .st.stopped { color: var(--muted); }
 svg text { fill: var(--muted); font-size: 11px; }
 .chart { border: 1px solid var(--line); border-radius: 12px; padding: 12px; background: var(--panel); }
-.recording-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 16px; align-items: start; }
-.recording-grid h2 { margin-top: 0; font-size: 17px; }
-.recording-list { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
-.recording-list button { width: 100%; text-align: left; overflow-wrap: anywhere; }
+.recording-tools { margin-bottom: 14px; padding: 0; }
+.recording-tools > summary { padding: 12px 18px; font-weight: 650; }
+.recording-tools-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; padding: 4px 18px 18px; }
+.recording-tools h3 { margin: 0 0 8px; }
+.recording-workspace { display: grid; grid-template-columns: minmax(220px, 280px) minmax(0, 1fr); gap: 14px; align-items: start; }
+.recording-sidebar { position: sticky; top: 12px; max-height: calc(100vh - 24px); display: flex; flex-direction: column; padding: 12px; }
+.recording-sidebar-head { justify-content: space-between; margin-bottom: 8px; flex-wrap: nowrap; }
+.recording-sidebar-head h3 { margin: 0; font-size: 15px; }
+.recording-sidebar-head small { color: var(--muted); font-weight: 450; }
+.recording-sidebar-head button.ghost { padding: 4px 10px; font-size: 13px; }
+.recording-list { display: grid; gap: 4px; margin: 0; padding: 0 2px 0 0; list-style: none; overflow-y: auto; min-height: 0; }
+.recording-list button { width: 100%; text-align: left; overflow-wrap: anywhere; padding: 6px 9px; font-size: 13px; line-height: 1.35; }
 .recording-list button[aria-pressed=true] { border-color: var(--accent); background: var(--soft); color: var(--accent); }
-.recording-list small { display: block; color: var(--muted); font-weight: 450; }
-.recording-player { margin-top: 16px; }
-.recording-player h2 { margin-bottom: 4px; overflow-wrap: anywhere; }
+.recording-list small { display: block; color: var(--muted); font-weight: 450; font-size: 11.5px; }
+.recording-list .outcome { font-weight: 650; }
+.recording-list .outcome[data-outcome=success] { color: var(--ok); }
+.recording-list .outcome[data-outcome=failure] { color: var(--bad); }
+.recording-list .folder { margin: 6px 0 0; color: var(--muted); font-size: 11.5px; font-weight: 650; }
+.recording-keys { margin: 8px 0 0; color: var(--muted); font-size: 11.5px; }
+.recording-player { padding: 14px 16px; }
+.recording-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 6px 16px; }
+.recording-head-text { min-width: 0; flex: 1 1 260px; }
+.recording-head h2 { margin: 0 0 2px; font-size: 18px; overflow-wrap: anywhere; }
+.recording-head p { margin: 0; font-size: 13px; color: var(--muted); }
+.recording-actions { display: grid; justify-items: end; gap: 6px; }
+.recording-nav { gap: 6px; flex-wrap: nowrap; }
+.recording-nav output { min-width: 4.5em; text-align: center; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.recording-nav button.ghost { padding: 5px 10px; font-size: 13px; }
+.recording-head .review-row { margin-top: 0; }
+.recording-head .review-row p { flex-basis: 100%; margin: 0; font-size: 12px; text-align: right; }
 .recording-source { overflow-wrap: anywhere; }
+.recording-cameras.camera-grid { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 8px; margin: 10px auto 0;
+  max-width: max(520px, calc((100vh - 140px) * 2)); }
+.recording-cameras.camera-grid figure { position: relative; border-radius: 9px; }
+.recording-cameras figure[data-camera="head_cam_h"] { grid-row: span 2; order: -1; }
+.recording-cameras figure[data-camera="head_cam_h"] .camera-image { aspect-ratio: auto; height: 100%; min-height: 0; }
+.recording-cameras figure[data-camera="head_cam_h"]:only-child .camera-image { aspect-ratio: 4/3; height: auto; }
+@media (max-width: 1180px) {
+  .recording-workspace, .recording-tools-grid { grid-template-columns: minmax(0, 1fr); }
+  .recording-sidebar { position: static; max-height: none; }
+  .recording-list { max-height: 30vh; }
+}
+.recording-cameras.camera-grid figcaption { position: absolute; top: 6px; left: 6px; padding: 2px 7px; border-radius: 6px;
+  background: #0b1220b3; color: #fff; font-size: 12px; }
 .camera-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 16px 0; }
 .camera-grid figure { margin: 0; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); }
 .camera-grid .camera-image { aspect-ratio: 4/3; background: #111b2e; overflow: hidden; }
 .camera-grid img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .camera-grid figcaption { color: var(--ink); font-size: 12px; font-weight: 600; padding: 8px 10px; }
-.playback { margin: 12px 0 18px; }
+.playback { margin: 8px 0 12px; }
 .playback input { flex: 1; min-width: 85px; accent-color: var(--accent); }
 .playback output, .live-grid output { font-variant-numeric: tabular-nums; }
 .series-panel { padding: 14px; border: 1px solid var(--line); border-radius: 11px; }
@@ -283,9 +317,13 @@ figure[data-camera="head_cam_h"] .camera-image img,
   .robot-stage { margin-top: 0; }
   nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); overflow: visible; }
   nav button { width: 100%; justify-content: center; font-size: 12px; padding: 6px 2px; }
-  .recording-grid, .overview-info { grid-template-columns: minmax(0, 1fr); }
+  .overview-info { grid-template-columns: minmax(0, 1fr); }
   .camera-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .camera-grid figure:first-child { grid-column: 1 / -1; }
+  .recording-cameras.camera-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .recording-cameras.camera-grid figure { grid-column: auto; grid-row: auto; }
+  .recording-cameras.camera-grid figure[data-camera="head_cam_h"] { grid-column: 1 / -1; }
+  .recording-cameras figure[data-camera="head_cam_h"] .camera-image { aspect-ratio: 4/3; height: auto; }
   .metrics { gap: 7px; }
   .metrics .card { padding: 11px; }
   .metrics span { font-size: 12px; }
@@ -488,12 +526,15 @@ figure[data-camera="head_cam_h"] .camera-image img,
 
   <section id="recordings" hidden>
     <h2>录制与回放</h2>
-    <div class="card live-card" style="margin-bottom:14px">
-      <div class="row" style="justify-content:space-between">
-        <h3>从下位机下载 Bag</h3>
-        <button class="ghost" type="button" data-open-tab="live">选择 SSH</button>
-      </div>
-      <p id="robot-bag-source" class="robot-message">正在读取连接…</p>
+    <details class="card recording-tools" id="recording-tools">
+      <summary>下载与导入 Bag</summary>
+      <div class="recording-tools-grid">
+        <div>
+          <div class="row" style="justify-content:space-between">
+            <h3>从下位机下载 Bag</h3>
+            <button class="ghost" type="button" data-open-tab="live">选择 SSH</button>
+          </div>
+          <p id="robot-bag-source" class="robot-message">正在读取连接…</p>
       <label>已保存的录制<select id="robot-bag" disabled></select></label>
       <div class="row">
         <button class="act" id="robot-bag-latest" type="button" disabled>下载最新 Bag</button>
@@ -501,19 +542,10 @@ figure[data-camera="head_cam_h"] .camera-image img,
         <button class="ghost" id="robot-bag-download" type="button" disabled>下载所选 Bag</button>
       </div>
       <p id="robot-bag-status" class="robot-message" role="status" hidden></p>
-    </div>
-    <div class="recording-grid">
-      <div class="card">
-        <div class="row" style="justify-content:space-between;margin-bottom:8px">
-          <h2 style="margin:0">录制列表</h2>
-          <button type="button" class="ghost" id="recording-refresh">刷新</button>
         </div>
-        <ul class="recording-list" id="recording-list"></ul>
-        <p id="recording-empty" hidden>暂无已导入的录制。</p>
-      </div>
-      <div class="card">
-        <h2>导入录制</h2>
-        <form id="bag-import">
+        <div>
+          <h3>导入录制</h3>
+          <form id="bag-import">
           <label>Bag 文件<select id="bag-file" required></select></label>
           <label>或从电脑选择 .bag<input id="bag-upload" type="file" accept=".bag"></label>
           <p id="bag-empty" hidden>可选择电脑上的 .bag 文件上传。</p>
@@ -530,18 +562,53 @@ figure[data-camera="head_cam_h"] .camera-image img,
           <div><button class="act" id="bag-submit" type="submit">导入</button></div>
         </form>
         <p id="bag-status" role="status"></p>
+        </div>
       </div>
-    </div>
+    </details>
     <p class="err" id="recording-error" role="alert" hidden></p>
-    <article class="card recording-player" id="recording-player" hidden>
-      <h2 id="recording-title"></h2>
-      <p id="recording-source" class="recording-source"></p>
-      <p id="recording-summary"></p>
-      <button type="button" class="ghost" id="export-recording" hidden>转换这段录制</button>
-      <p id="frame-status" role="status" hidden></p>
-      <div id="recording-media" hidden>
-        <div class="replay-layout">
-          <div class="robot-stage pose-stage" data-replay>
+    <div class="recording-workspace">
+      <aside class="card recording-sidebar" aria-label="录制列表">
+        <div class="row recording-sidebar-head">
+          <h3>录制列表 <small id="recording-count"></small></h3>
+          <button type="button" class="ghost" id="recording-refresh">刷新</button>
+        </div>
+        <ul class="recording-list" id="recording-list"></ul>
+        <p id="recording-empty" hidden>暂无已导入的录制，展开上方「下载与导入 Bag」导入。</p>
+        <p class="recording-keys">↑↓ 换录制 · 空格 播放 · ←→ 逐帧 · 1 成功 · 2 失败</p>
+      </aside>
+      <article class="card recording-player" id="recording-player" hidden>
+        <div class="recording-head">
+          <div class="recording-head-text">
+            <h2 id="recording-title"></h2>
+            <p id="recording-source" class="recording-source"></p>
+            <p id="recording-summary"></p>
+          </div>
+          <div class="recording-actions">
+          <div class="row recording-nav">
+            <button type="button" class="ghost" id="recording-prev">‹ 上一条</button>
+            <output id="recording-index"></output>
+            <button type="button" class="ghost" id="recording-next">下一条 ›</button>
+          </div>
+          <form id="recording-review" class="review-row">
+            <label>抓取结果<select id="recording-outcome">
+              <option value="unreviewed">待复核</option><option value="success">成功</option><option value="failure">失败</option>
+            </select></label>
+            <button class="ghost" id="save-review" type="submit">保存复核</button>
+            <button type="button" class="ghost" id="export-recording" hidden>转换这段录制</button>
+            <p id="review-status" role="status"></p>
+          </form>
+          </div>
+        </div>
+        <p id="frame-status" role="status" hidden></p>
+        <div id="recording-media" hidden>
+          <div class="camera-grid recording-cameras" id="recording-cameras"></div>
+          <div class="row playback">
+            <button class="act" id="play-recording" type="button">播放</button>
+            <input id="recording-position" type="range" min="0" step="1" value="0" aria-label="回放进度">
+            <output id="recording-time" for="recording-position"></output>
+          </div>
+          <div class="replay-layout">
+            <div class="robot-stage pose-stage" data-replay>
             <canvas aria-label="录制的三维关节姿态" hidden></canvas>
             <output class="pose-status">等待录制关节数据</output>
             <div class="pose-tools" aria-label="三维视角" hidden>
@@ -552,14 +619,7 @@ figure[data-camera="head_cam_h"] .camera-image img,
               <button type="button" data-pose-view="farther" aria-label="缩小模型">−</button>
             </div>
           </div>
-          <div class="camera-grid" id="recording-cameras"></div>
-        </div>
-        <div class="row playback">
-          <button class="act" id="play-recording" type="button">播放</button>
-          <input id="recording-position" type="range" min="0" step="1" value="0" aria-label="回放进度">
-          <output id="recording-time" for="recording-position"></output>
-        </div>
-        <div class="series-panel">
+          <div class="series-panel">
           <div class="row" style="justify-content:space-between">
             <label>关节<select id="recording-joint"></select></label>
             <div class="row legend"><span>状态反馈</span><span>动作指令</span></div>
@@ -567,8 +627,9 @@ figure[data-camera="head_cam_h"] .camera-image img,
           <canvas id="recording-chart" role="img" aria-label="状态与动作曲线"></canvas>
           <p id="recording-values"></p>
         </div>
-      </div>
-      <details id="replay-diagnostics" open hidden>
+          </div>
+        </div>
+        <details id="replay-diagnostics" open hidden>
         <summary>录制异常</summary>
         <div class="replay-markers" id="replay-markers" aria-hidden="true" hidden></div>
         <p id="replay-diagnostic-status" role="status"></p>
@@ -578,14 +639,8 @@ figure[data-camera="head_cam_h"] .camera-image img,
         <summary>话题检查</summary>
         <div class="scroll" id="recording-topics"></div>
       </details>
-      <form id="recording-review" class="review-row">
-        <label>抓取结果<select id="recording-outcome">
-          <option value="unreviewed">待复核</option><option value="success">成功</option><option value="failure">失败</option>
-        </select></label>
-        <button class="ghost" id="save-review" type="submit">保存复核</button>
-        <p id="review-status" role="status"></p>
-      </form>
-    </article>
+      </article>
+    </div>
   </section>
 
   <section id="datasets" hidden>
