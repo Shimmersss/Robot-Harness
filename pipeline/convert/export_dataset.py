@@ -17,7 +17,9 @@ from pipeline.convert.bag_episode import (
     CAMERA_KEYS,
     CAMERA_PROFILES,
     DEFAULT_CAMERA_PROFILE,
+    DEFAULT_HAND_PROFILE,
     FPS,
+    HAND_PROFILES,
     JOINT_NAMES,
 )
 
@@ -91,13 +93,24 @@ def read_episode_camera_provenance(db):
         return {
             "camera_profile": DEFAULT_CAMERA_PROFILE,
             "camera_topics": dict(CAMERA_PROFILES[DEFAULT_CAMERA_PROFILE]),
+            "hand_profile": DEFAULT_HAND_PROFILE,
+            "hand_mapping": dict(HAND_PROFILES[DEFAULT_HAND_PROFILE]),
         }
     info = json.loads(row[0])
     profile = info.get("camera_profile") or DEFAULT_CAMERA_PROFILE
     topics = info.get("camera_topics") or dict(
         CAMERA_PROFILES.get(profile, CAMERA_PROFILES[DEFAULT_CAMERA_PROFILE])
     )
-    out = {"camera_profile": profile, "camera_topics": topics}
+    h_profile = info.get("hand_profile") or DEFAULT_HAND_PROFILE
+    hand_mapping = info.get("hand_mapping") or dict(
+        HAND_PROFILES.get(h_profile, HAND_PROFILES[DEFAULT_HAND_PROFILE])
+    )
+    out = {
+        "camera_profile": profile,
+        "camera_topics": topics,
+        "hand_profile": h_profile,
+        "hand_mapping": hand_mapping,
+    }
     if info.get("bag_sha256"):
         out["bag_sha256"] = info["bag_sha256"]
     return out

@@ -53,12 +53,35 @@
 - 据此新增《方块入盒采集方案-2026-12-07》：右手从空手抓起方块放入固定纸盒，任务文本 `put the foam block in the box`，五个训练摆位 30 条，两个评测摆位 6 条；开录前先用标记样本核对腕相机和手指通道。
 - 仅做离线分析和文档，未连接机器人，未采集、训练或运行评测。摆位间距沿用抓方块清单，L 点离盒较近，可达性需现场确认。
 
+## 2026-12-07 · Quest 3 VR 三路相机改为上主下双腕无遮挡拼接与右手腕 180° 正立（本机头显实测定稿，未同步下位机）
+
+- **背景与渲染约束**：核对 Quest 3 端 `Kuavo_Hand_Track_MR` 的 `QuadHeightResizer.ResizeQuadHeight`，确认 VR 视频面板水平宽度固定、下边缘锚定，高度按 `宽 / (camera_info.width / camera_info.height)` 自动缩放；横向三列拼接在固定宽度下会把整块画面压扁，且拉大面板易造成左右大幅转眼。因此改为“主视角适度缩小 + 下排双腕居中放大并排”的无遮挡两行拼接。
+- **代码改动**：
+  - `pipeline/operate/quest_usb_video/composite.py`：默认布局改为 `tiled`（`960×800`，16 像素对齐）：上排主视角 `616×462`（居中、4:3、旋转 180°），下排物理左腕（ROS `right_wrist`）与物理右腕（ROS `left_wrist`）各 `384×288`（居中并排、零遮挡，单腕面积比原画中画 `312×234` 增大 51%）；物理右手腕增加 `rotate_180=True`（左右+上下翻转，在显示层与主视角保持同向正立、不改 ROS 话题和录制的 bag）；文字标签加黑边描边；支持通过 `KUAVO_VR_LAYOUT` 在 `tiled`、`tiled_tall`（`960×896`）、`tiled_large_head`（`960×960`）、`side_by_side`（`1552×528`）、`pip`（旧版 `960×720`）间切换。
+  - `pipeline/operate/quest_usb_video/announce.py`：改为从 `composite.get_layout()` 读取当前画布宽高写入 `KuavoVrEvents.camera_info`，保证 Quest `QuadHeightResizer` 按真实宽高比渲染无变形。
+  - `pipeline/operate/quest_usb_video/preview_frame.py`：H12 预览缩略图改为固定宽度 480 等比缩放（默认输出 `480×400`），避免非 4:3 画布被压扁。
+  - `pipeline/operate/quest_usb_video/session.sh` 与 `docs/kuavo-basic/Quest一键启动与录制.md`：更新就绪提示与文档说明。
+  - 新增 `pipeline/operate/quest_usb_video/test_composite.py`：覆盖边界、16 像素对齐、4:3 比例、零遮挡、左右腕映射、右手腕 180° 旋转及 `PreviewFrame` 等比缩放。
+- **已验证**：
+  - 单元测试：`test_composite.py` 6/6、`test_haptic.py`、`test_camera_mapping.py`、`test_real_bridge.py` 全部通过（基于最新 `main` 复测通过）；修改文件均通过 `py_compile`，`session.sh` 通过 `bash -n`，`git diff --check` 无告警。
+  - 本机 Quest 3（`2G97C5ZH4202N6`）USB 实时推流验证：通过 Gnirehtet + WebRTC 循环播放 `datasets/aspire/demonstration_20261202-151737-190199242.bag` 真实抓方块三路帧，头显日志确认收到对应 `CameraInfo` 与视频帧（0 丢包）；用户佩戴 Quest 3 现场对比了 `tiled`、`side_by_side`、`960×896` 与 `960×800`，确认定稿为 `tiled`（`960×800`，主 `616×462` + 双腕 `384×288` + 右手腕 180° 旋转）。测试完成后已清理本机临时推流与 `adb reverse`。
+- **尚未验证**：
+  - 尚未将本次改动同步部署到下位机 `~/kuavo_vla/operate/quest_usb_video/`；
+  - 尚未在真机上电后结合真实 ROS 相机话题、完整 `session.sh start` 流程及 H12 手机 Wi-Fi 预览页联调验证。
+
 ## 2026-12-06 · 复核远端 PR #5
 
 - GitHub 无开放 PR。PR #5 已于北京时间 00:13 合入远端 `main`（`59c20b5`），本次仅复核该合并提交。
 - 真机接入前需处理两项执行桥问题：离线复现非有限观测时间戳被判为有效；轨迹执行循环逐步发送，但 `control_hz` 没有用于控制发送节拍。USB 震动节点也接受 `KUAVO_HAPTIC_PORT`，会话脚本初始转发和清理却固定使用 18000。
 - 复核通过：执行桥、映射和震动的 24 项离线测试；使用一段本地真实抓黄方块 Bag 导入两种手部映射，逐帧核对 165 帧状态和动作，并验证同源哈希、独立索引及导出来源字段；19 个 Python 文件、两个 Shell 脚本和两处 JavaScript 改动的语法检查通过。`git diff --check` 标记了接口文档 3 处 Markdown 硬换行空格。
 - 验证边界：H12 补充回归有 8 项通过，另 7 项在本机缺少 ROS／OpenCV 依赖；ASPIRE 抓瓶入口缺少本地上游源码，未运行仿真。未执行正式数据集导出、Quest 端到端验收或真机验证，也未占用训练机显卡。
+
+## 2026-12-06 · 修复 PR #5 离线复核发现的三处问题
+
+- ASPIRE 执行桥拒绝非有限观测时间戳和非有限双臂反馈。轨迹执行按 `control_hz` 在航点之间等待，等待结束后重新校验急停、观测时效和单步限幅；默认只读互锁继续生效。
+- Quest 震动的建立、断线重建和停止清理使用同一个下位机本地端口，头显端仍为 18000。会话记录本地端口，停止时等震动进程退出再尝试清理，转发暂时无法清理时保留记录供重试。
+- 离线验证通过：Python 3.12 执行桥、导入映射和震动共 31 项测试，Python 3.9 重跑震动 18 项；震动文件通过 Python 3.8 语法检查，USB 会话脚本通过 Bash 语法检查，改动通过 `git diff --check`。使用替身验证无效反馈拦截、等待后触发急停以及自定义端口的启停与重连。
+- 未连接或操作机器人、Quest 和训练机。未在 ROS/Quest 真机链路验收。
 
 ## 2026-12-05 · 移除本地水瓶试录并恢复抓取的接近过程
 
@@ -105,6 +128,72 @@
 - 本地切换到 `main`，从 `6fce33e` 快进到 `b49f598`（8 个提交）。原 Quest 分支的两个本地提交已保留，原未提交的工作记录与远端现有条目逐字一致。本机继续忽略 `kuavo/`。
 - 验证本地提交与 `origin/main` 一致。同步范围内的 Python 3.8、Shell、JavaScript（含预览页内联脚本）语法及 JSON 格式检查通过。提交差异检查仅报告审查文档中的两处 Markdown 硬换行。
 - 未运行联调测试、未部署，也未连接实机或训练服务器。
+
+## 2026-12-03 · Quest 侧震动桥 APK 与接口文档入库
+
+- 将 Quest APK 侧的必要改动放入 `pipeline/operate/quest_usb_video/quest_apk/`：`haptic_bridge.c`（TCP 18000 → `ovrp_SetControllerVibration`）、NDK 构建文件、`patch_apk.sh`、`haptic_send.py`、已编译的 `libs/arm64-v8a/libhapticbridge.so`，以及 `proto/` 下的 Quest 侧 schema。
+- 新增接口文档 [`docs/kuavo-basic/Quest手柄震动接口.md`](docs/kuavo-basic/Quest手柄震动接口.md) 和构建部署文档 [`docs/kuavo-basic/Quest手柄震动APK.md`](docs/kuavo-basic/Quest手柄震动APK.md)；`docs/kuavo-basic/README.md` 与《Quest一键启动与录制》已加入入口。
+- 修改版 APK 只动 `AndroidManifest.xml` 的 `VIBRATE` 权限、`UnityPlayerActivity.onCreate()` 的 `System.loadLibrary("hapticbridge")` 和 `lib/arm64-v8a/libhapticbridge.so`；`libil2cpp.so`、`global-metadata.dat` 与原有 UDP/WebRTC 链路保持原样。
+- 已在 Quest 3 `2G97C5ZH4202N6` 安装并启动验证：设备 APK SHA-256 `b50353e79ecca387992f80532c89d9d75c82a98f0547f5e0154e674e625ce893`；日志出现 `JNI_OnLoad`、`haptic TCP server listening on 127.0.0.1:18000`、`OVRPlugin vibration API resolved`；`adb -d forward tcp:18000 tcp:18000` 已建立。
+- `session.sh` 现有的 `haptic_port=18000`、`adb forward` 和 `haptic_node.py` 后台启动逻辑与本接口一致；机器人侧继续使用 `haptic.py`/`haptic_node.py`，不改协议。
+
+## 2026-12-03 · 灵巧手接触触发 Quest 手柄震动（已部署下位机，未在头显上验收）
+
+- 按用户提供的修改版 MR App 接口（头显 `127.0.0.1:18000` TCP，20 字节 `KHPT` 帧，连续模式 250 ms 看门狗），新增 `pipeline/operate/quest_usb_video/haptic.py`。其中包括帧打包、单连接 TCP 客户端（断线节流重连，连续失败时重建 `adb forward`）、按手指的接触判定、震动策略和左右路由；脉冲模式在服务端同步阻塞，所以不使用。
+- 新增只读 ROS 节点 `haptic_node.py`：订阅 `/dexhand/state`、`/control_robot_hand_position` 和 `/kuavo_vla/arm_capture_mode`（裸手跟随时不震动），每 30 ms 一拍，SIGTERM 时先发停止帧再退出。该节点不发布任何话题，不让机器人运动。
+- `session.sh` 的 USB 启动流程新增 `adb forward tcp:18000` 和后台 `haptic` 进程（失败只告警，不影响视频）；停止流程先停 `haptic`，再移除 forward。`KUAVO_HAPTIC=0` 可关闭。
+- 新增 `replay_haptic.py`，用于 Bag 离线回放；`docs/kuavo-basic/Quest一键启动与录制.md` 补充了说明。
+- **已验证（纯离线）**：
+  - `test_haptic.py` 15/15 在 Python 3.14 和 3.8 下都通过，覆盖帧布局与截断、实测数值的接触判定与滞回、合到底不误报、开头强震、保持、单手松开、全松停止、断流停止、裸手禁用，以及用假 Quest 服务端测试心跳序号、关闭时发停止帧、断线重连和不可达时节流。
+  - `haptic_node.py` 在 Python 3.8 下 `py_compile` 通过，`session.sh` 通过 `bash -n`。
+  - 12-02 叠方块 Bag 回放：只有右手柄有接触，共 4 段，分别是 12.09–12.27、15.48–17.82、18.00–18.87、27.39–68.79 s，与已记录的三次尝试和松手时间（约 69.8 s）对得上。第 1 次尝试（记作抓空）时，食指停在 58，与指令相差 32，effort 约 400，判为接触；是碰到方块还是被拇指挡住，单看数据无法区分。
+  - 11-12 抓水瓶 Bag 回放：没有接触。手指都合到 99，effort 回落到 0，与该段未确认抓到瓶子的记录一致。
+- **同步下位机（21:39）**：
+  - 从 Linux 工作站用 `ssh -B eno1` 连接下位机（这台机器没有 `en0`）。同步前确认：下位机的 `session.sh` 与仓库修改前版本（HEAD）的 SHA-256 一致，没有 VR 相关进程在运行，18000 端口空闲，没有接 Quest。
+  - 原文件备份为 `~/kuavo_vla/operate/quest_usb_video/session.sh.bak-20261203-213904`。把 `haptic.py`、`haptic_node.py`、`session.sh`、`test_haptic.py` 经暂存目录原子替换后，与本地 SHA-256 一致。没有重启任何服务，也没有改动 `~/kuavo-ros-opensource/`。
+  - 下位机 Python 3.8.10 上 `test_haptic.py` 15/15 通过，`bash -n session.sh` 通过。在 ROS 环境中能导入 `kuavo_msgs/robotHandPosition`（`uint8[]` 的左右手字段）。
+  - 节点空跑 6 秒（当时运动控制器未启动，`/dexhand/state` 没有发布者）：`rosnode info` 显示只发布 `/rosout`，订阅了三个预期话题；连不上 18000 时只记录日志；收到 SIGTERM 后 1 秒内退出，节点也已注销。
+- **尚未验证**：
+  - 通过 `quest_session.sh start-vr --usb` 走完整启停流程（forward 的建立与移除、后台进程管理），以及控制器运行时 `/dexhand/state` 的实时输入；
+  - 修改版 APK 的 H1–H7 验收，以及接口文档中幅度 0 对单手柄的实际效果（是只停这一个手柄还是两个都停）；
+  - 现场确认左右路由；吊架人工关卡下实抓时的震动时延和体感；下位机 18000 端口是否被占用。
+
+## 2026-12-03 · 离线完成灵巧手左右通道治理、6↔10 关节映射与 ASPIRE 真机安全执行桥
+
+- **历史与最新 Bag 通道核对（纯离线）**：
+  - 复核 `datasets/aspire/` 两份真实 Bag（2026-11-12 抓水瓶与 2026-12-02 叠方块）及 `pipeline/operate/kuavo_quest_head/capture_ik.py` 第 51–52 行左右手指令互换补丁，确认该机在 11-12 与 12-02 两个时期均存在物理左右腕相机互换（`swapped_wrists`）与灵巧手通道左右互换（`swapped_hands`：`/dexhand/state[0:6]` 与 `left_hand_position` 对应物理右手，`[6:12]` 与 `right_hand_position` 对应物理左手，而双臂关节 `[12:19]` / `[19:26]` 未互换）。
+- **可追溯 `hand_profile`（不改动原始 Bag 与 ROS 话题）**：
+  - 在 `pipeline/convert/bag_episode.py`、`web/episodes.py`、`pipeline/convert/export_dataset.py`、`web/server.py`、`web/index.html`、`web/recordings.js` 全链路新增 `hand_profile`（`standard` / `swapped_hands`）与 `hand_mapping`；与 `camera_profile` 一并版本化索引键（不静默复用旧索引），历史无标记索引保持默认 `standard`，导出元数据写入 `meta/kuavo_source.json`。
+- **强脑手 6 路 ↔ v49 仿真 10 关节双向映射**：
+  - 新增 `pipeline/aspire/qiangnao_mapping.py`（标明 `calibrated_on_hardware=False`），提供 6 路 `[thumb, thumb_aux, index, middle, ring, pinky]`（0–100）与 v49 仿真 10 关节的双向映射、ASPIRE 归一化开合预设（`cube_grasp` / `bag_tripod`）及物理/ROS 通道互转，并已接入 `pipeline/aspire/kuavo_cube_env.py` 驱动 MuJoCo 仿真手。
+- **ASPIRE Kuavo 真机安全执行桥（离线替身版）**：
+  - 新增 `pipeline/aspire/kuavo_real_bridge.py` 与 `pipeline/aspire/test_real_bridge.py`：默认 `allow_physical_motion=False` 硬件运动互锁（只读查询放行、运动下发前直接拦截），集成关节/灵巧手/电机故障码/头部 RGB-D 观测时效与跨流同步检查、多步轨迹中途过期即中止并丢弃剩余航点（覆盖审查意见 06）、急停回调拦截、14 轴关节限幅、单步最大 `0.05 rad` 跳变限速及 `swapped_hands` 物理路由。同步更新[ASPIRE 落地方案](docs/ASPIRE落地方案.md)。
+- **已验证（纯离线，未操作实机）**：
+  - `python3 -m unittest pipeline/convert/test_camera_mapping.py pipeline/aspire/test_real_bridge.py` **9/9 全部通过**，覆盖 `swapped_hands` 导入/版本化索引/导出元数据、6↔10 往返映射、默认只读互锁、过期/不同步/电机故障/急停拦截、多步轨迹中途断流中止、单步限速与 `swapped_hands` 路由；`py_compile` 与 `node --check` 全部通过。
+  - 在临时目录用 `camera_profile="swapped_wrists", hand_profile="swapped_hands"` 导入真实 12-02 叠方块 Bag（1217 帧）：复核第 469 帧（物理右手捏持黄色方块）中物理左手 `[7:13]` 全 `0.0`、物理右手 `[20:26]` 为 `[0.83, 0.99, 0.58, 0.53, 0.99, 0.99]`，与物理右臂及画面完全一致。
+  - 接入 6 路强脑手映射后重跑本机 MuJoCo 小方块叠放 5 场景（使用上一轮 LLM 生成的 `selected_program.py`）：开发 `2/2`（平均进度 `0.9836`）、留出 `3/3`（平均进度 `0.9814`）全部通过。
+- **尚未验证（需机器开机并在场确认）**：
+  - 真机单指低幅标定（实测 0–100 对应实际手指弯曲角与开口毫米数，以把 `calibrated_on_hardware` 升级为实测标定值）；
+  - ROS1 实机传输层接入及吊架人工关卡空跑/实抓验收。
+
+## 2026-12-03 · 分析 NAS 最新小方块叠放 Bag 并跑通本机 MuJoCo ASPIRE 智能体闭环
+
+- **NAS 最新 Bag 离线分析（`demonstration_20261202-151737-190199242.bag`）**：
+  - 从 NAS 下载至 `datasets/aspire/`（275.23 MiB，SHA-256 `33f7383ee98e4c7af22f57e59fe8c6cd700e29ebd6b3e7cbe60684ffe90ed358`），输出完整统计、1 Hz 正运动学轨迹与三路抽帧图至 `runs/aspire/cube-bag-analysis/`。
+  - 连续性检查通过：总时长 82.479 秒、1217 个对齐帧（17 帧因相机瞬时抖动丢弃），81,728 条 `/sensor_data_motor/motor_error_code` 全程 0 故障；无深度、`CameraInfo` 与 `/tf`。
+  - 动作分段与几何特征：纸箱桌面摆放蓝、红、黄、绿四个约 5 cm 小方块，由物理右臂完成「尝试 1 抓空（11.6–12.8 s）→ 尝试 2 滑落（15.1–19.6 s）→ 尝试 3 拇指对掌+食中指成功捏起黄色方块（26.9–36.0 s，`r_palm z ≈ 0.285 → 0.38 m`）→ 左移约 10–13 cm 并在人工微调红色底座方块后对准下降（40.5–67.5 s，`r_palm z ≈ 0.318 m`）→ 松手撤离稳叠（69.8–77.4 s）」。
+  - **关键发现**：除物理左右腕相机互换（`swapped_wrists` 已验证与画面一致）外，该 Bag 中 `/dexhand/state[0:6]`（`l_thumb..l_pinky`）与 `left_hand_position` 实际对应闭合抓方块的**物理右手**，`[6:12]` 与 `right_hand_position` 对应**物理左手**（与 `/sensors_data_raw` 右臂 `[19:26]` 跨左右不一致），后续训练与真机部署须核对并显式处理。
+- **搭建本机 MuJoCo 小方块抓叠环境与 ASPIRE 智能体闭环**：
+  - 新增 `pipeline/aspire/kuavo_cube_env.py`：基于 Kuavo v45 固定底座 + v49 右手（7 轴右臂 + 10 轴手指 + `r_grasp_tcp`），搭建 4 色 5.2 cm 自由刚体方块桌面场景（2 个开发场景 + 3 个留出场景），并接入上游 `NVlabs/ASPIRE`（`fa00f0e`）的 `ToolRegistry` 与 `ProgramExecutor` 沙箱，仅暴露头部 RGB-D 公开定位与位姿/手部运动原语，不泄露仿真真值。
+  - 新增 `pipeline/aspire/cube_agent_loop.py`：实现基于真实 LLM 诊断与修订的完整 Python 策略代码 Fix Loop / Evolutionary Search，自动输出上游 `RunRecorder` 归档与 5 场景前后对比汇总图（`summary-grid.jpg`），并接入本地训练台 `web/aspire_workspace.py`、`web/server.py`、`web/aspire.js`、`web/index.html`（模式 `cube_loop`）。同步更新[ASPIRE 落地方案](docs/ASPIRE落地方案.md)。
+- **已验证**：
+  - 本地 Python 3.12 + Mesa CPU EGL 实测头部纯 RGB-D 定位误差 2.3–6.7 mm（5 场景黄/红方块）。
+  - 调用本机密钥环配置模型（`workbuddy-ai/deepseek-v4.1-flash`）跑通完整 Fix Loop（归档 `runs/aspire/cube_loop/kuavo/mujoco/00-cube-stack-loop/0000/run-20261202T161322.439995Z-d57b0e2b`，总耗时 140.8 秒）：基线程序开发 `0/2`（进度 0.132）、留出 `0/3`（进度 0.115）；智能体经 1 轮诊断修订后的控制程序通过**开发 `2/2`（进度 0.984）与独立留出 `3/3`（进度 0.981）**，5 场景抬升 12.45–13.30 cm、叠高 5.15–5.17 cm、水平偏移 0.51–1.21 cm，0.8 秒保持全程黄红接触、手完全撤离、0 碰桌、0 自碰撞、0 IK 失败，并已肉眼核验 5 场景汇总关键帧图。
+  - `py_compile`、`node --check web/aspire.js`、工作台 `aspire_workspace.catalog/trace/cube_summary_grid` 与密钥防泄露扫描均通过。
+- **尚未验证**：
+  - 未启动本地网页服务用浏览器实点「小方块叠放智能体闭环」按钮及 Evolutionary Search 多候选模式；
+  - 尚未在真机核对灵巧手左右通道互换的硬件接线/驱动根因、仿真 10 关节与真机 6 路指令映射，也未在真机或 Isaac Sim 执行小方块抓叠任务。
+
 
 ## 2026-12-02 · 修复全链路审查意见（01/02/03/05/07/08，按要求跳过 04/06/09）
 
@@ -252,6 +341,71 @@
 - 1b-2（`stance` + 项目 USB VR 运行中，经用户确认启动 `quest_session.sh start-vr --usb`）：确认三路视频收包、骨骼帧活跃（`bone_active=True`）、`/kuavo_vla/arm_capture_mode=starting`、双臂底层模式 `[1.0, 1.0]`。限时只读监听（`~/kuavo_vla/h12_1b_logs/vr_1b2_20261128-214454.log`）在骨骼帧活跃期间精确命中 9 次短按：`E左F中 + B` ×3（184.1 / 212.0 / 224.0 ms）、`E左F中 + D` ×3（216.3 / 160.0 / 200.0 ms）、`E中F左 + D` ×3（187.7 / 188.0 / 212.0 ms）。`/joy` 全程全 0，原厂无状态转换，试按后站立与电机故障码正常。
 - 现场审核后的 `stance` / 项目 VR 订阅者基线：`/h12pro_channel` 为 `/joy_node`、`/nodelet_manager`；`/joy` 为 `/humanoid_sqp_mpc`、`/humanoid_joy_control_auto_gait_with_vel`、`/nodelet_manager`（进入项目 USB VR 后无新增订阅者）。
 - 尚未验证：下位机正式安装 `pipeline/operate/h12/`、原厂私有只读状态接口 `/joy_node/capture_state`、启用 `enable_actions=true` 后的无 Mac 功能联调、Wi-Fi 预览、机身音频、断流锁臂与回退。
+
+## 2026-11-28 · 人工关卡：首次站立与反馈复查
+
+- 用户现场确认可安全站立并明确委托执行。确认现有原厂控制器仍在准备状态、28 项电机故障码为 0 后，21:10:21 发送一次小写 `o`，随后提交该终端输入。控制器就绪值仍为 0，未收到 MPC 观测。核实当前 `/nodelet_manager` 提供原厂站立服务后，21:12:12 调用一次 `/humanoid_controller/real_initial_start`，服务返回成功。
+- 21:12:23 和 21:12:34 两次复查硬件就绪值均为 1；收到持续更新的 MPC 观测，当前步态为 `stance`，28 项电机错误码均为 0。站立控制反馈通过，实体姿态由现场确认。未执行走动、Quest VR 或录制，尚未确认上一轮短路保护的根因。
+
+## 2026-11-28 · 重启后核对 H12 屈腿等待站立
+
+- 用户重启并操作 H12 后，经 MeatShell 只读复查。21:00:34 下位机开机，原厂日志出现 `initial → ready_stance → stance`。H12 原始通道有效，E 最左、F 最右；控制台已到准备姿态并明确等待小写 `o` 确认首次站立。原厂 H12 状态机的 `stance` 与实际站立反馈此时不同。
+- 关节反馈已恢复，28 项电机错误码单帧均为 0，复查时 `/hardware/is_ready=0`，未收到 MPC 观测。前一轮驱动器保护的根因未查实，当前采样不能确认已排除。未发站立确认或任何动作，未验收实体站立。
+
+## 2026-11-28 · 实机只读核对 H12 无响应
+
+- 经用户同意，本轮使用 MeatShell 的 `leju xia` 会话只读检查下位机。原厂监控运行，`/h12pro_channel` 实测 `sbus_state=1`，`/joy_node` 已订阅。原厂日志记录 20:43 从 `ready_stance` 切到 `stance`，20:51 还有 `walk` 和 `trot` 转换；这些是原厂状态机日志，未据此确认实体站立或行走。
+- 控制器控制台约 20:43 报 EtherCAT `EC_NOTIFY_CYCCMD_WKC_ERROR`，关节 10–13 报功率器件短路保护，随后硬件因严重电机错误触发软件急停并退出。复查 `/hardware/is_ready=0`，关节反馈无发布者，未收到 MPC 观测。当前无短路根因结论。
+- 下位机两个项目 H12 采集和预览 systemd 单元均为 `not-found`，采集配置未读到。未启动或重启控制器，未发按键、运动或复位命令。原厂遥控链路已核实，实机运动和项目 VR／录制适配均未验收。
+
+## 2026-11-28 · 核对 H12 助手的连接状态入口
+
+- 现场照片显示 H12 已开机并停在安卓桌面。查阅云卓手册，确认助手可查看连接状态，页面可显示 `CONNECT`。现场报告机身已上电、急停已释放。
+- 未读到现场接收机连接状态或下位机的 H12 通道与原厂状态。未操作实机。
+
+## 2026-11-28 · 核对 H12 原厂入门操作
+
+- 对照原厂面板图与本机 OCS2 按键说明，核对 H12 电源键、E/F 拨杆、A–D 面键与摇杆位置，以及原厂准备、站立和行走的状态顺序。原厂实体遥控与项目 Wi-Fi 预览分开。
+- 本次未核实现场原厂状态和遥控链路，未试按或操作实机。
+
+## 2026-11-28 · 尝试远程读取 H12 现场状态
+
+- 从当前工作环境请求下位机预览的 `/status`，未收到 HTTP 响应。本机没有项目指定的 `en0` 接口，可用的下位机保存会话为密码认证，未使用。现场可用 H12 或同一 Wi‑Fi 上的手机打开只读页面核对。
+- 未核实现场 H12 链路、采集服务是否启用或按键功能，未下发任何动作。
+
+## 2026-11-26 · 核对 H12 现场验收起点
+
+- 对照集中联调说明、安装器和监听器，确认首次安装默认关闭动作，已有配置会保留。下一道关卡是复核现场配置、原厂实时状态和 ROS 订阅者，并在站立及项目 USB VR 状态下完成只记录试按。
+- 本次仅核对本地实现与验收顺序，未连接下位机、部署、启用服务或试按。现场安装状态及 1b 结果待核实。
+
+## 2026-11-23 · 工作台播放 Isaac Sim 原生仿真录像
+
+- 获得本次共享显卡和许可确认后，在 4090-2 的 `/home/chase/LZX/kuavo_vla/aspire_isaac/bottle-grasp.VXaVXz/record-development-1.F9iALA/` 录制开发瓶位。Isaac Sim 侧视相机输出 47 帧，编码为 640×480、12 fps、3.92 秒的 H.264 MP4。运行耗时 108 秒、退出码 0，复查显卡 63 MiB、无计算进程。
+- 校验归档以及记录清单的 SHA-256 后，将录像和 12 条追踪事件导入本地 ASPIRE 工作台。抽查首帧、接近、抬升和保持画面，画面可辨认 Kuavo 左手和红瓶。实测 Chrome 进入 ASPIRE 后可播放并拖动进度，视频分段读取响应为 206。
+- 录像对应 1925 个物理步，保持阶段净空约 0 厘米，红瓶留在桌上。本次仅验证单个开发瓶位的仿真录像、播放及抓取净空。未验收抓取接触、RGB-D 或真机。
+
+## 2026-11-23 · 4090-2 单瓶位 PhysX 回放及画面接入
+
+- 获得共享显卡与 NVIDIA Omniverse 许可确认后，用 Isaac Sim 6.0.1 回放开发瓶位。核对 `base_link` 初始高度 0.98 米和全部 17 个关节名，完成五段共 1925 个物理步。保持阶段最低净空约 0 厘米，未达到 7 厘米。食指和小指 MCP 实测接近 0°，目标 60°；导入后两者的目标角仍在 USD 限位内。追踪及轨迹已归档到本地工作台。
+- 首次无许可标记的非交互启动在加载 PhysX 前退出；用户确认后仅为本次子进程注入标记。回放结果已保存，Kit 在关闭阶段以 139 退出，复查显卡回到 63 MiB、无计算进程。新版录制入口改用 Kit 的快速关闭。
+- 增加 Isaac Sim 侧视 RGB 采集和 MP4 播放，训练机已通过含侧视相机的 CPU 预检，本机通过 MP4 全量与分段读取检查。原始物理回放未录帧，现有记录可看追踪。原生画面需在下一次获准的录制中验证。未操作真机。
+
+## 2026-11-23 · 核对 H12 遥控器适配进展
+
+- 对照本地主分支、H12 实现、联调说明和 11 月 21 日记录，确认无 Mac 采集代码已合入。现场证据覆盖原厂 `initial` 状态下的四组按键、长按和一次断链重连；站立及项目 VR 状态下的按键复核、正式安装启用和无 Mac 全流程验收仍待联调。
+- 本次只核对仓库和已有实测记录，未连接下位机或重跑测试，未确认机器人当前服务状态。
+
+## 2026-11-23 · 4090-2 上的 ASPIRE Isaac Sim 抓瓶准备
+
+- 经 MeatShell 部署到 `/home/chase/LZX/kuavo_vla/aspire_isaac/bottle-grasp.VXaVXz/`，复用 `x2real` 现有 Isaac Sim 6.0.1 环境。在固定底座的 Kuavo v45 左腕装入 v49 灵巧手，打包桌面、45 克圆柱瓶、五个瓶位和探测轨迹，并复用 ASPIRE 上游 `fa00f0e` 的记录器。回放使用已知仿真瓶位。
+- 本地 MuJoCo 已知瓶位与 RGB-D 定位各复跑一遍，每遍 1 个开发、4 个留出瓶位全部通过接触和净空判定。在 4090-2 禁用 CUDA 的预检中，便携 MJCF 编译成功，17 个活动关节、42 个网格及五套轨迹核对通过。用 OpenUSD 25.11 生成并重开五份桌面与瓶子碰撞场景。预检结果位于远端 `preflight-final/`，本机工作台可读取 ASPIRE 追踪。
+- 已准备无界面 Isaac Sim 回放入口。检查时 4090 显存为 63 / 24564 MiB、利用率 0%，无计算进程。等待共享显卡使用确认。PhysX 机器人导入、动作回放、手指夹持接触、碰撞及 Isaac RGB-D 尚未验证。未操作真机。
+
+## 2026-11-23 · 同步上游主分支
+
+- 本地 `main` 从 `20e1a3c` 快进到 `580d771`，新增 6 个上游提交，包含 Quest USB 遥操控制台与 H12 无 Mac 采集。
+- 合并了工作记录中的两边新增条目，核对网页合并后保留上游内容和本地 ASPIRE 单臂仿真入口。其余本地改动及未跟踪的仿真脚本通过字节校验。
+- 已核实 `HEAD` 与 `origin/main` 一致，`git diff --check` 通过。本次未运行功能测试，未部署到机器人或训练机。
 
 ## 2026-11-21 · H12 无 Mac 迁移进度验收（Mac 侧）
 
@@ -456,6 +610,83 @@
 
 - 为 Quest Python 接收节点单独重映射原始手柄话题，项目节点过滤 B 后向原控制话题发布。一键启动检查 ROS 发布者和订阅者。独立短按屏蔽，长按 1.5 秒切换头部，X/Y 先按再按 B 的组合继续透传。更新现场手册。
 - 本地用按键序列验证短按、连续保持、两次长按、修饰键顺序及中断后的 B 屏蔽；从下位机只读获取原厂 launch，验证生成文件仅新增接收节点重映射。未同步到下位机，未启动新节点，真实手柄隔离验证、ROS 运行时路由及实机运动待验收。
+
+## 2026-11-20 · 头部多姿态验收与观测目标逆解（人工关卡）
+
+- 沿用现场头部授权，仅发小幅头部目标。偏航目标相对变化 −2.5°，实测约 −1.49°。达到稳定反馈后采样，保持偏航目标再试俯仰，实测相对提高约 2.14°。未加大动作来追偏航目标。
+- 三个静止姿态采了 35 对有效 RGB-D，逐帧按各自时间戳转换到 base_link。相对基准，彩色板中心最大变化 1.18 毫米、法向最大变化 0.77°，深度板中心最大变化 1.68 毫米。验证小角度停稳后的一致性，未验证转头过程或绝对基座精度。
+- 将真实板中心输入 v45/v49 固定底座左臂仿真逆解，现有抓瓶腕姿下未获得可行解，已知可达的仿真点通过同一检查。报告和逆解结果存于 runs/aspire/calibration/charuco-multipose-KFECiumg/。下一轮实拍轨迹空跑需要在左手前方桌面摆放实际可抓目标。
+
+## 2026-11-20 · 头部取景与 TF 复测（人工关卡）
+
+- 用户现场授权控制头部找角度。先只读核对当前 TF 偏航 −3.48°、俯仰 +13.40°，连续 5.5 秒未收到头部目标或 Quest 摇杆消息。计划只改俯仰约 2°，按反馈与新画面核验。
+- 首次发布后未见角度变化，首次检查没有区分观察节点自身连接与执行端连接。再次确认到 /nodelet_manager 的 TCPROS 连接、基座稳定和无其他输入后，重发同一目标 [−3.48°, +15.40°]。/joint_cmd 采用目标，实测反馈到 [−3.47°, +15.21°]。只发送了头部俯仰调整。
+- 停稳后采 19 对 RGB-D，全部完成全板解算和按帧 TF 转换，RGB 和深度的基座坐标三维距离差中位数 1.97 毫米，P95 3.59 毫米。完整报告见 runs/aspire/calibration/charuco-after-head-tTkEKZq4/report.json。未验证头部运动期间或同一固定参照物的完整跨姿态稳定性。
+
+## 2026-11-20 · 全板入镜后复测基座坐标
+
+- 重新采集整块 ChArUco 板入镜的 24 对 RGB-D 帧。每对均可分别按 RGB 和深度时间戳查到 base_link。标定板较远，使用多尺度检测的 ArUco 标记中心和抗异常点的单应匹配，再用相机内参求解全板位姿。24 对均解算成功，每帧接受标记数中位数 11。
+- 板中心在 base_link 下的 RGB 中位坐标为 [1.060, -0.198, 0.081] 米，深度平面为 [1.062, -0.198, 0.080] 米。逐帧三维距离差中位数 2.22 毫米、P95 4.70 毫米，平面法向夹角中位数 0.45°。记录保存在 runs/aspire/calibration/charuco-full-iynCRTuL/report.json。
+- 本轮仅验证当前静态板位的收帧、时序变换和两种感知方式的一致性。未以独立基座参考点测量绝对误差，未采转头期间数据，未进行运动控制。
+
+## 2026-11-20 · 重新采帧并验证实机 base_link 变换
+
+- 现场开始调试后采了 22 对新的 RGB-D 帧。全部按 RGB 拍摄时间取得头部光学 frame 到 base_link 的 TF。在线机身链包含两个头部关节，head_camera_link 由 head_camera_calibrated_mount 挂在 zhead_2_link 下。
+- 板的一部分出画，改用局部 ArUco 标记计算位姿。22 对图像都可在可见区域测量编号 5 的标记中心，RGB 换算到 base_link 的中位坐标为 [0.862, -0.219, 0.052] 米，配准深度为 [0.856, -0.218, 0.057] 米。
+- 本批采样中的相机姿态变化不到 0.02°。完成当前姿态的时间同步和坐标换算，未验证头部运动中的跟踪或全板、基座绝对定位精度。报告保存在 runs/aspire/calibration/charuco-current-PZYUMral/report.json。全程只读。
+
+## 2026-11-20 · 核对 v45 模型的基座和相机连杆
+
+- 在训练台 v45 模型中确认 base_link 到两个头部关节的几何定义，以及 zhead_2_link 到 camera 和 camera_base 的固定安装变换。实拍使用驱动的 head_camera_link，尚未验证它与模型连杆的对应关系和拍摄时的实际头部角度。
+- 再次只读查询在线 ROS 图，/joint_states 与 /sensors_data_raw 仍无发布者，TF 仍只有相机驱动发布。当前无法用在线头部关节反馈核对实拍时的基座坐标。
+
+## 2026-11-20 · 用 ChArUco 板复核真机 RGB-D
+
+- 用现场 7×5、DICT_5X5_50 标定板，方格 40.3 毫米、标记 29.6 毫米。收 73 帧 RGB 与 67 帧深度，筛出 22 对，21 对可解算。小标记用多尺度检测，角点换回原始像素，与 CameraInfo 一致。配对时间差中位数 13.79 毫秒。
+- 彩色 PnP 重投影 RMS 中位数 0.31 像素。板中心光轴深度约 894 毫米，独立深度平面给出约 900 毫米，逐帧差中位数 +5.73 毫米。平面法向夹角中位数 0.58°，深度回算格长中位数 40.42 毫米。该结果覆盖当前距离与姿态。
+- 原始头部画面上下颠倒。核对工作台实时、回放和 ASPIRE 复核预览使用 CSS 旋转 180°。几何计算使用原始帧、CameraInfo 与原生光学 frame。按拍摄时刻可转换到 head_camera_link，仍无 zhead_2_link 和 base_link。结果保存在 runs/aspire/calibration/charuco-tlg1fKmW/report.json。未验证全视场绝对精度、机身坐标或运动。
+
+## 2026-11-20 · 跑通 ASPIRE 单臂 MuJoCo 抓瓶
+
+- 大小臂保留 v45 几何与关节定义，复核腕部位置和关节属性后装入 v49 左手。底座、非工作关节和桌面固定，瓶子由重力、碰撞和摩擦驱动。接入头部 RGB-D 瓶位拟合、左臂逆运动学和掌面与四指接触判定。
+- 通过工作台 HTTP 入口实跑本机 CPU 仿真。开发瓶位 1/1、独立留出瓶位 4/4 均通过。保持 0.8 秒期间，各瓶位的最低瓶底离桌 120.31–120.44 毫米。模拟接触判定全程通过，未检测到手臂碰桌或超过检查阈值的自碰撞。张开手指的同轨迹对照正确判定失败。
+- 运行追踪保存 15 次感知、规划与执行调用，并留下各瓶位的轨迹和抓取前后画面。验收记录为 run-20261120T122833.499631Z-5efda873。语法、差异及本机工作台入口通过。
+- 使用固定底座、固定桌高、已知圆柱尺寸和仿真相机数据。未验证整机平衡、实机手指映射、真机基座坐标或控制。下一次真机只读几何验收需要现场摆放可测量的标记物。
+
+## 2026-11-20 · 核查下位机的灵巧手仿真资产
+
+- 只读检查 kuavo_assets。v45 的整机 URDF、Gazebo URDF 和 MJCF 没有可动手指，手部命名的网格对应腕部。v48/v49 的配置均标注 qiangnao，URDF 每侧有 10 个手指转动关节，并包含碰撞几何、惯性和可找到的手指网格。
+- 将 v49 的 XML 和网格读取到本机忽略目录 runs/aspire/hand-model-check/s49.WnrS7XSc。MuJoCo 3.3.0 在 CPU 上加载场景并步进 5 次，核验每侧有 10 个手指关节、10 个位置执行器及 10 个启用碰撞的手指几何体。
+- 未移植到 v45 或测试抓瓶。仿真每手 10 个关节与真机每手 6 路指令的对应关系，以及腕部安装坐标和接触表现仍需核对。
+
+## 2026-11-20 · 真机头部 RGB-D 与 TF 只读实测
+
+- 在下位机订阅 5 秒，收到并解码头部 RGB 74 帧、深度 75 帧，两路均为 640×480、约 14.98 Hz。70 个内部时间戳样本按最近帧配对，绝对差中位数 13.81 毫秒，P95 13.88 毫秒。深度为 16UC1，第二次抽样的有效像素比例中位数 88.75%。
+- 读取到 Orbbec 的软件配准和帧同步参数，两路图像共用彩色光学 frame。两路内参矩阵相同，彩色畸变系数非零，深度标定畸变为零。将 RGB 去畸变后，在 8 对实拍帧比较有效深度跳变与最近的彩色边缘，各帧中位距离均为 1 像素，84%–94% 的深度边缘距彩色边缘不超过 3 像素。人为横向或纵向错移 20 像素后，重合比例下降。这验证了当前场景的近似对齐，未用标定物核对绝对测距或全视场精度。
+- 在图像时间戳成功取得彩色光学 frame 到 head_camera_link 的 TF，用真实深度像素反投影并验证坐标往返一致。机身的 zhead_2_link 和 base_link 在当前 TF 树中不存在，TF 发布者仅有三台相机驱动，/joint_states 无发布者。模型里的相机连杆命名与驱动不同，需核对实装外参及头部姿态来源。未测机身坐标精度、目标定位或运动控制。
+
+## 2026-11-20 · 核对 ASPIRE 真机接入前提
+
+- 通过已配置的公钥复查下位机，确认系统 Python 3.8.10，ROS Master 可从下位机查询。手臂和手部指令话题当前均无订阅者，关节和手部反馈均无发布者。
+- ROS 图中发现头部彩色、深度、两路 CameraInfo 以及 TF 有发布者。只核对了注册信息，未验证实际收帧、深度对齐、坐标变换连通性或定位精度。
+- 核对上游真机示例和本仓库回放、仿真、模型修订边界，整理 Kuavo 只读感知、仿真抓瓶、执行适配和人工关卡的依赖。未启动控制器或执行实机动作。
+
+## 2026-11-20 · 配置下位机 SSH 公钥登录
+
+- 通过 MeatShell 既有会话将本机 ED25519 公钥追加到下位机 lab 用户的授权列表，保留原有条目。核验目录权限为 700，授权文件权限为 600，均由 lab 所有。
+- 用会话返回的主机公钥核对直连目标，将已核对的主机公钥加入本机 known_hosts。关闭密码与交互认证，成功通过本机有线网卡以公钥登录，核对账号和主机名。
+- 本次验收范围为 SSH 公钥登录。未使用 sudo 或验证 ROS 控制。
+
+## 2026-11-20 · 只读核验 ASPIRE 下位机连通性
+
+- 从 MeatShell 会话「leju xia」确认下位机地址。通过本机有线网卡 eno1 连到 SSH 端口，但本机公钥未获接受。该会话配置为密码认证，按项目约定使用公钥尝试登录。
+- 从本机直连 ROS Master 的 11311 端口，核对 getPid、getSystemState 和 getTopicTypes 返回。两次查询中，手臂和手部指令话题均有发布者但没有订阅者。/sensors_data_raw 没有发布者，/dexhand/state 未注册。
+- 本次验收范围为 SSH 连通性和 ROS 话题注册信息。未收到实时关节状态，未调用运动服务、发布指令或验证 ASPIRE 实机控制。
+
+## 2026-11-19 · 同步最新仓库
+
+- 已快进到 `20e1a3c`，HEAD 与 origin/main 一致。更新前未提交的 ASPIRE 改动保存在 `stash@{0}`。
+- 本次验证仓库同步，未运行训练、仿真或真机测试。
 
 ## 2026-11-18 · 本地实现 Quest 右手 B 独立长触
 

@@ -1,0 +1,43 @@
+syntax = "proto3";
+package protos;
+
+// Exact schema reconstructed from this APK's LejuHandPoseEvent (fields 1-6).
+message LejuHandPoseEvent {
+  int64 timestamp = 1; // Unix epoch milliseconds
+
+  message Pose {
+    message Position {
+      float x = 1;
+      float y = 2;
+      float z = 3;
+    }
+
+    message Quaternion {
+      float x = 1;
+      float y = 2;
+      float z = 3;
+      float w = 4;
+    }
+
+    Position position = 1;
+    Quaternion quaternion = 2;
+  }
+
+  repeated Pose poses = 2;
+  bool IsDataHighConfidence = 3;
+  bool IsHandTracking = 4;
+
+  message Joystick {
+    float x = 1;
+    float y = 2;
+    float trigger = 3;
+    float grip = 4;
+    bool firstButtonPressed = 5;
+    bool secondButtonPressed = 6;
+    bool firstButtonTouched = 7;
+    bool secondButtonTouched = 8;
+  }
+
+  Joystick left_joystick = 5;
+  Joystick right_joystick = 6;
+}

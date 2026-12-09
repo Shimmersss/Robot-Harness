@@ -173,6 +173,8 @@ def export_dataset(cfg, body):
                 "outcome": episode["outcome"],
                 "camera_profile": episode.get("camera_profile"),
                 "camera_topics": episode.get("camera_topics"),
+                "hand_profile": episode.get("hand_profile"),
+                "hand_mapping": episode.get("hand_mapping"),
             })
         else:
             write_groot(Path(source["path"]), pending, cfg["nvidia_converter"])
@@ -473,6 +475,45 @@ class Handler(BaseHTTPRequestHandler):
         data = json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8")
         self.send_data(data, "application/json; charset=utf-8", status)
 
+    def send_video(self, path):
+        with path.open("rb") as stream:
+            size = os.fstat(stream.fileno()).st_size
+            requested = self.headers.get("Range")
+            start, end = 0, size - 1
+            if requested:
+                match = re.fullmatch(r"bytes=(\d*)-(\d*)", requested, flags=re.ASCII)
+                if match and match[1]:
+                    start = int(match[1])
+                    if match[2]:
+                        end = min(end, int(match[2]))
+                elif match and match[2]:
+                    suffix = int(match[2])
+                    start = max(0, size - suffix)
+                else:
+                    start = size
+                if start > end:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+            length = end - start + 1
+            self.send_response(206 if requested else 200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Length", str(length))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", "no-store")
+            if requested:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.end_headers()
+            stream.seek(start)
+            while length:
+                chunk = stream.read(min(length, 65536))
+                if not chunk:
+                    return
+                self.wfile.write(chunk)
+                length -= len(chunk)
+
     def do_GET(self):
         url = urlparse(self.path)
         try:
@@ -508,6 +549,12 @@ class Handler(BaseHTTPRequestHandler):
                     ROOT / "runs/aspire/sim", query.get("run", [""])[0], query.get("view", [""])[0],
                 )
                 self.send_data(payload, mime)
+            elif url.path == "/api/aspire/isaac-video":
+                run_id = parse_qs(url.query).get("run", [""])[0]
+                self.send_video(aspire_workspace.replay_video(ROOT, run_id))
+            elif url.path == "/api/aspire/cube-grid":
+                run_id = parse_qs(url.query).get("run", [""])[0]
+                self.send_data(aspire_workspace.cube_summary_grid(ROOT, run_id), "image/jpeg")
             elif url.path == "/assets/kuavo-s45/meshes.bin":
                 asset = WEB / "assets/kuavo-s45/meshes.bin.gz"
                 self.send_data(asset.read_bytes(), "application/octet-stream", encoding="gzip")
@@ -721,6 +768,7 @@ class Handler(BaseHTTPRequestHandler):
                         body.get("file"),
                         body.get("task"),
                         camera_profile=body.get("camera_profile"),
+                        hand_profile=body.get("hand_profile"),
                     )
                 self.send_json(episode, 201 if created else 200)
             elif url.path == "/api/episodes/review":

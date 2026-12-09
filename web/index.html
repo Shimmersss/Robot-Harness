@@ -96,6 +96,7 @@ h2:first-child { margin-top: 0; }
 .aspire-grid figure { margin: 0; min-width: 0; }
 .aspire-grid img, .aspire-grid canvas { display: block; width: 100%; aspect-ratio: 4 / 3; border-radius: 8px; background: #101827; }
 .aspire-grid figcaption { margin-bottom: 8px; font-weight: 650; }
+#aspire-isaac-video { width: 100%; max-width: 640px; border-radius: 8px; background: #101827; }
 .aspire-controls { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; margin-top: 8px; }
 .aspire-controls label { flex: 1 1 110px; margin: 0; font-size: 12px; }
 .aspire-controls input { width: 100%; padding: 0; }
@@ -553,6 +554,10 @@ figure[data-camera="head_cam_h"] .camera-image img,
             <option value="standard">标准映射（/left_wrist -> 左腕，/right_wrist -> 右腕，历史默认）</option>
             <option value="swapped_wrists">左右腕互换（/right_wrist -> 左腕，/left_wrist -> 右腕，当前实机布线）</option>
           </select></label>
+          <label>灵巧手映射<select id="bag-hand-profile">
+            <option value="standard">标准映射（[0:6] -> 左手，[6:12] -> 右手，历史默认）</option>
+            <option value="swapped_hands">左右手互换（[6:12] -> 左手，[0:6] -> 右手，当前实机通道）</option>
+          </select></label>
           <p class="status-line">训练和推理时要逐字使用同一句任务描述；归属未明的历史数据默认保留标准映射。</p>
           <div><button class="act" id="bag-submit" type="submit">导入</button></div>
         </form>
@@ -670,7 +675,9 @@ figure[data-camera="head_cam_h"] .camera-image img,
     <div class="card">
       <h3>本地任务</h3>
       <div class="row">
-        <button type="button" class="act" data-aspire-mode="sim">运行 RGB-D 仿真</button>
+        <button type="button" class="act" data-aspire-mode="cube_loop" disabled>小方块叠放智能体闭环</button>
+        <button type="button" class="ghost" data-aspire-mode="sim">运行 RGB-D 仿真</button>
+        <button type="button" class="ghost" data-aspire-mode="grasp">运行单臂仿真抓瓶</button>
         <button type="button" class="ghost" data-aspire-mode="replay">生成 Bag 回放追踪</button>
         <button type="button" class="ghost" data-aspire-mode="compare">对比瓶子分割规则</button>
         <button type="button" class="ghost" data-aspire-mode="repair" disabled>智能体自动改代码</button>
@@ -737,6 +744,9 @@ figure[data-camera="head_cam_h"] .camera-image img,
       <label>运行记录<select id="aspire-runs"></select></label>
       <p id="aspire-trace-summary" role="status"></p>
       <pre id="aspire-trace-result" hidden></pre>
+      <video id="aspire-isaac-video" aria-label="Isaac Sim 抓瓶侧视回放" controls playsinline preload="metadata" hidden></video>
+      <img id="aspire-cube-grid" alt="小方块叠放关键帧汇总" style="max-width:100%;border-radius:8px;margin-top:8px" hidden>
+      <p id="aspire-isaac-video-status" role="status" hidden></p>
       <div id="aspire-trace-calls"></div>
     </div>
     <div class="card">

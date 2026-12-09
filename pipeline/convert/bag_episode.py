@@ -20,6 +20,17 @@ CAMERA_PROFILES = {
         "wrist_cam_r": CAMERAS[1],
     },
 }
+DEFAULT_HAND_PROFILE = "standard"
+HAND_PROFILES = {
+    "standard": {
+        "left_hand": "left",
+        "right_hand": "right",
+    },
+    "swapped_hands": {
+        "left_hand": "right",
+        "right_hand": "left",
+    },
+}
 FPS = 15
 CAMERA_TOLERANCE_NS = 50_000_000
 SIGNAL_TOLERANCE_NS = 100_000_000
@@ -53,8 +64,10 @@ def signal(topic, msg):
     return vector(values, 12, 0.01, 0, 100)
 
 
-def interleave(arms, hands):
-    return arms[:7] + hands[:6] + arms[7:] + hands[6:]
+def interleave(arms, hands, hand_profile=DEFAULT_HAND_PROFILE):
+    profile, _ = resolve_hand_profile(hand_profile)
+    left_hand, right_hand = (hands[6:], hands[:6]) if profile == "swapped_hands" else (hands[:6], hands[6:])
+    return arms[:7] + left_hand + arms[7:] + right_hand
 
 
 def nearest(stamps, target, tolerance):
@@ -81,11 +94,19 @@ def resolve_camera_profile(camera_profile=DEFAULT_CAMERA_PROFILE):
     return profile, dict(CAMERA_PROFILES[profile])
 
 
-def read_episode(path, db, camera_profile=DEFAULT_CAMERA_PROFILE):
+def resolve_hand_profile(hand_profile=DEFAULT_HAND_PROFILE):
+    profile = DEFAULT_HAND_PROFILE if hand_profile in (None, "") else hand_profile
+    if not isinstance(profile, str) or profile not in HAND_PROFILES:
+        raise InvalidBag(f"未知的灵巧手映射配置：{hand_profile}")
+    return profile, dict(HAND_PROFILES[profile])
+
+
+def read_episode(path, db, camera_profile=DEFAULT_CAMERA_PROFILE, hand_profile=DEFAULT_HAND_PROFILE):
     from rosbags.highlevel import AnyReader, AnyReaderError
     from rosbags.rosbag1 import ReaderError
 
     profile, camera_topics = resolve_camera_profile(camera_profile)
+    h_profile, hand_mapping = resolve_hand_profile(hand_profile)
     topic_to_camera = {topic: key for key, topic in camera_topics.items()}
     topics = CAMERAS + STATES + COMMANDS
     stats = {topic: TopicStats() for topic in topics}
@@ -163,7 +184,8 @@ def read_episode(path, db, camera_profile=DEFAULT_CAMERA_PROFILE):
         db.execute(
             "INSERT INTO frames VALUES (?, ?, ?, ?, ?, ?, ?)",
             (frame_count, stamp - start_ns, head_index, *wrists,
-             json.dumps(interleave(*state_parts)), json.dumps(interleave(*action_parts))),
+             json.dumps(interleave(*state_parts, hand_profile=h_profile)),
+             json.dumps(interleave(*action_parts, hand_profile=h_profile))),
         )
         if frame_count == 0:
             first_frame_ns = stamp
@@ -178,6 +200,8 @@ def read_episode(path, db, camera_profile=DEFAULT_CAMERA_PROFILE):
         "camera_overlap_s": overlap / 1e9,
         "camera_profile": profile,
         "camera_topics": camera_topics,
+        "hand_profile": h_profile,
+        "hand_mapping": hand_mapping,
         "fps": FPS,
         "frame_count": frame_count,
         "dropped_frames": dropped,

@@ -23,3 +23,7 @@ __pycache__/
 /web/training.local.json
 /web/*.local.tmp
 *.local.json
+
+# Quest APK 构建产物
+/build/
+*.apk

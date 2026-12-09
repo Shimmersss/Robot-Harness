@@ -14,10 +14,13 @@ from pipeline.convert.bag_episode import (
     CAMERA_KEYS,
     CAMERA_PROFILES,
     DEFAULT_CAMERA_PROFILE,
+    DEFAULT_HAND_PROFILE,
+    HAND_PROFILES,
     JOINT_NAMES,
     InvalidBag,
     read_episode,
     resolve_camera_profile,
+    resolve_hand_profile,
 )
 
 SCHEMA = """
@@ -74,11 +77,17 @@ def connect(path, mode="ro"):
     return sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True)
 
 
-def episode_key(raw_sha256, camera_profile=DEFAULT_CAMERA_PROFILE):
+def episode_key(raw_sha256, camera_profile=DEFAULT_CAMERA_PROFILE, hand_profile=DEFAULT_HAND_PROFILE):
     profile, _ = resolve_camera_profile(camera_profile)
-    if profile == DEFAULT_CAMERA_PROFILE:
+    h_profile, _ = resolve_hand_profile(hand_profile)
+    if profile == DEFAULT_CAMERA_PROFILE and h_profile == DEFAULT_HAND_PROFILE:
         return raw_sha256
-    return hashlib.sha256(f"{raw_sha256}:camera_profile={profile}".encode("utf-8")).hexdigest()
+    parts = [raw_sha256]
+    if profile != DEFAULT_CAMERA_PROFILE:
+        parts.append(f"camera_profile={profile}")
+    if h_profile != DEFAULT_HAND_PROFILE:
+        parts.append(f"hand_profile={h_profile}")
+    return hashlib.sha256(":".join(parts).encode("utf-8")).hexdigest()
 
 
 def metadata(db):
@@ -88,12 +97,18 @@ def metadata(db):
     topics = data.get("camera_topics") or dict(
         CAMERA_PROFILES.get(profile, CAMERA_PROFILES[DEFAULT_CAMERA_PROFILE])
     )
+    h_profile = data.get("hand_profile") or DEFAULT_HAND_PROFILE
+    hand_mapping = data.get("hand_mapping") or dict(
+        HAND_PROFILES.get(h_profile, HAND_PROFILES[DEFAULT_HAND_PROFILE])
+    )
     bag_sha = data.get("bag_sha256") or data.get("id")
     return {
         **data,
         "bag_sha256": bag_sha,
         "camera_profile": profile,
         "camera_topics": topics,
+        "hand_profile": h_profile,
+        "hand_mapping": hand_mapping,
         "outcome": outcome,
     }
 
@@ -156,18 +171,26 @@ def upload_bag(inbox, name, length, stream):
     return str(target.relative_to(inbox))
 
 
-def import_bag(root, inbox, name, task, camera_profile=DEFAULT_CAMERA_PROFILE):
+def import_bag(
+    root,
+    inbox,
+    name,
+    task,
+    camera_profile=DEFAULT_CAMERA_PROFILE,
+    hand_profile=DEFAULT_HAND_PROFILE,
+):
     path = source_bag(inbox, name)
     if not isinstance(task, str) or not task.strip() or len(task) > 500:
         raise InvalidBag("请输入任务描述（1 到 500 字符）")
     task = task.strip()
     profile, camera_topics = resolve_camera_profile(camera_profile)
+    h_profile, hand_mapping = resolve_hand_profile(hand_profile)
     initial = snapshot(path)
     with path.open("rb") as source:
         raw_sha256 = bag_digest(source)
     if snapshot(path) != initial:
         raise InvalidBag("bag 在读取时发生变化，请等保存完成后重试")
-    episode_id = episode_key(raw_sha256, profile)
+    episode_id = episode_key(raw_sha256, profile, h_profile)
     root.mkdir(parents=True, exist_ok=True)
     target = root / f"{episode_id}.sqlite3"
     created = False
@@ -176,7 +199,7 @@ def import_bag(root, inbox, name, task, camera_profile=DEFAULT_CAMERA_PROFILE):
             pending = Path(staging) / "episode.sqlite3"
             with closing(sqlite3.connect(pending)) as db, db:
                 db.executescript(SCHEMA)
-                entry = read_episode(path, db, camera_profile=profile)
+                entry = read_episode(path, db, camera_profile=profile, hand_profile=h_profile)
                 if snapshot(path) != initial:
                     raise InvalidBag("bag 在导入时发生变化，请重试")
                 entry.update(
@@ -184,6 +207,8 @@ def import_bag(root, inbox, name, task, camera_profile=DEFAULT_CAMERA_PROFILE):
                     bag_sha256=raw_sha256,
                     camera_profile=profile,
                     camera_topics=camera_topics,
+                    hand_profile=h_profile,
+                    hand_mapping=hand_mapping,
                     file=str(path.relative_to(inbox)),
                     bytes=initial[2],
                     task=task,
@@ -200,6 +225,10 @@ def import_bag(root, inbox, name, task, camera_profile=DEFAULT_CAMERA_PROFILE):
     if result["camera_profile"] != profile or result["camera_topics"] != camera_topics:
         raise InvalidBag(
             f"已有索引的相机映射为 {result['camera_profile']}，与请求的 {profile} 不一致"
+        )
+    if result["hand_profile"] != h_profile or result["hand_mapping"] != hand_mapping:
+        raise InvalidBag(
+            f"已有索引的灵巧手映射为 {result['hand_profile']}，与请求的 {h_profile} 不一致"
         )
     if result["task"] != task:
         raise InvalidBag("该 bag 已导入，任务描述为：" + result["task"])

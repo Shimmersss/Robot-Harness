@@ -7,7 +7,7 @@
 **本次交接故障的恢复顺序**：当前 VR 使用期间只读检查。安排维护窗口，在场人员结束遥操、保存 bag 并按正常程序使机器人下电或进入允许重启的状态。在下一次正常开机后，先让原厂自启动流程独立完成初始化；通过控制台「检查状态」验证两节点和有效 SBUS 帧，核对原厂初始化／转换日志能够连续追溯到当前状态，重查 `/joy` 的订阅者。全部成立后才继续 1b。若单独冷启动后仍缺帧或状态无法追溯，保持停测，保留日志。现场曾观察到 ROS Master 属于该监控服务的 roslaunch，运行中直接重启此服务会危及其他会话。
 
 
-控制台「进入 VR」默认使用 USB。将 Quest 3 插到下位机、保持佩戴，首次使用时在头显确认 USB 调试与 Gnirehtet 连接。Quest 地址留空时，控制台先验证乐聚 MR App 收到整体靠下的头部主画面和左右腕画中画的三路视频，然后用 USB 骨骼帧接入原厂接收器，检查 IK 和手柄路由。现场操作顺序仍为启动控制器、站立、进入 VR。关闭 VR 会先退出遥操，再释放项目的 USB 视频与骨骼中继。终端可用 `quest_session.sh start-vr --usb`。显式填写头显 IPv4 则走原 Wi-Fi 流程；终端省略参数仍使用 `quest_ipv4` 或广播发现。
+控制台「进入 VR」默认使用 USB。将 Quest 3 插到下位机、保持佩戴，首次使用时在头显确认 USB 调试与 Gnirehtet 连接。Quest 地址留空时，控制台先验证乐聚 MR App 收到上主视角（`616×462`）、下排居中放大左右腕（各 `384×288`，右手腕 180° 正立、零遮挡；画布 `960×800`，可用 `KUAVO_VR_LAYOUT` 切换其他布局或 `pip` 回退）的三路拼接视频，然后用 USB 骨骼帧接入原厂接收器，检查 IK 和手柄路由。现场操作顺序仍为启动控制器、站立、进入 VR。关闭 VR 会先退出遥操，再释放项目的 USB 视频与骨骼中继。终端可用 `quest_session.sh start-vr --usb`。显式填写头显 IPv4 则走原 Wi-Fi 流程；终端省略参数仍使用 `quest_ipv4` 或广播发现。
 
 
 USB 部署文件位于下位机的 `~/kuavo_vla/operate/quest_usb_video/`；同机 `~/kuavo_vla/quest_video/` 保存 ADB 工具、带 aiortc 的 Python 环境、Gnirehtet 和头显端骨骼读取程序。该程序可用 `GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o pose_stream pipeline/operate/quest_usb_video/pose_stream.go` 从项目根目录重新生成。
@@ -64,6 +64,17 @@ quest=~/kuavo_vla/operate/quest_session.sh
 - 组合键按原用法先按住 X 或 Y，再按 B；系统只在该修饰键持续按住时透传 B。先按 B 再补 X 或 Y 不会补发 B。X+A 及其它非 B 按键继续传递。项目的一键 VR 入口采用此站立采集映射；单独 B 切换行走的旧用法在这个入口停用。
 
 **复测方法。** 先在与实机运动控制订阅者隔离的 ROS 环境接收真实手柄帧，用 `head_gesture.py --observe` 只读观察短按、两次长按和先 X/Y 后 B 的序列。不得在旧版控制器仍接收按键时按 B 做测试。通过后同时部署项目脚本和同级 `kuavo_quest_head/` 完整目录。启动新会话后，原始手柄话题应没有发布者。接收节点 /quest_filtered_monitor 在进程内处理 B 键，再向 /quest_joystick_data 发布；控制器与 IK 都应订阅该话题。在现场确认条件下核验实际头部切换及步态保持。
+
+## 手指接触时手柄震动（USB，待现场验收）
+
+需要头显装有带震动桥的修改版乐聚 MR App（包名不变，头显 `127.0.0.1:18000` 监听 TCP；构建和接口见[Quest 手柄震动接口](Quest手柄震动接口.md)与[Quest 手柄震动 APK 构建与部署](Quest手柄震动APK.md)）。USB「进入 VR」时，[session.sh](../../pipeline/operate/quest_usb_video/session.sh) 执行 `adb -d forward tcp:18000 tcp:18000`，并在后台运行 [haptic_node.py](../../pipeline/operate/quest_usb_video/haptic_node.py)；关闭 VR 时先发停止帧，再移除 forward。没装修改版 App 时该进程只重试连接，不影响视频和遥操。设 `KUAVO_HAPTIC=0` 可关闭。`KUAVO_HAPTIC_PORT` 只设置下位机的本地转发端口，默认 18000。头显端固定为 18000。更改本地端口后须先关闭旧会话，再重新进入 VR。
+
+- **判定**：只读 `/dexhand/state` 和 `/control_robot_hand_position`。某根手指停在指令之前至少 8（0–100 量程），速度不超过 5，effort 不低于 250，持续 40 ms，算作接触。effort 降到 150 以下或手指追上指令，持续 60 ms，算作松开。阈值来自 2026-12-02 叠方块 Bag，未做实机力值标定。
+- **局限**：只能感知手指合拢时被挡住；张开的手指、掌面或手背碰到东西检测不到。
+- **震动**：刚接触时先强震 120 ms（幅度 0.8），之后每 30 ms 重发连续震动，幅度 0.25–0.6，随 effort 变化。单手松开时对该手柄发幅度 0；两手都松开、数据断流超过 0.2 秒或进入裸手跟随时，发停止帧。
+- **左右**：本机灵巧手通道左右互换，默认 `KUAVO_HAND_PROFILE=swapped_hands`，即 `/dexhand/state[0:6]` 发给右手柄。首次联调时须现场确认。
+- **排查**：日志在下位机 `~/kuavo_vla/quest_video/haptic.log`；头显侧运行 `adb -d logcat -s KuavoHapticBridge`；用 `adb -d forward --list` 核对所配置的本地端口是否转发到头显 `tcp:18000`。
+- **离线调参**：在 Mac 训练台环境里运行 `python3 pipeline/operate/quest_usb_video/replay_haptic.py <bag>`，输出各手柄的接触时段；单元测试为 `python3 -m unittest pipeline/operate/quest_usb_video/test_haptic.py`。
 
 ## 2. 连接 Quest 和录制
 

@@ -25,6 +25,18 @@ ASPIRE 的核心循环是用程序完成任务、记录感知与动作调用、�
 
 本次完成 Release 下载、离线数据质量检查和三路抽帧复核。尚未运行瓶子检测、几何定位、仿真或真机试验。
 
+## 真机头部 RGB-D 实测（2026-11-20）
+
+在下位机只读订阅头部相机，彩色与深度均实际收到 640×480 图像，约 15 Hz。最近帧时间差中位数 13.81 毫秒，P95 13.88 毫秒。驱动启用了软件深度配准，两路共用 `head_camera_color_optical_frame`。深度标定无畸变，RGB 使用非零畸变参数。对 RGB 去畸变后，8 对场景帧的深度跳变到最近 RGB 边缘的中位距离均为 1 像素。该结果适用于当前画面，尚未核对绝对测距和全视场标定精度。
+
+在图像时间戳能查询彩色光学 frame 到 `head_camera_link` 的 TF。当前 ROS 图只发布相机各自的 TF 子树，查不到 `zhead_2_link` 或 `base_link`。接入基座坐标需要确认实装的相机到头部外参，以及按拍摄时间获取头部关节角和机身运动学变换。当前观测只具备相机侧几何，不能输出已验证的基座坐标。
+
+现场 ChArUco 板复核使用 7×5、DICT_5X5_50、40.3 毫米方格和 29.6 毫米标记。22 对时序匹配帧中 21 对通过位姿和深度平面解算。在约 0.9 米处，RGB 与深度的板中心光轴距离差中位数为 5.73 毫米，两路平面法向夹角中位数为 0.58°，深度回算格长中位数为 40.42 毫米。头部预览旋转 180° 只影响显示，几何计算使用原始像素、原始 CameraInfo 和光学坐标系。
+
+现场启动机器人控制栈后重新采样，22 对 RGB-D 帧均能按彩色图拍摄时间查询 `base_link` 变换。在线 TF 将 `head_camera_link` 经 `head_camera_calibrated_mount` 接到 `zhead_2_link`。由于板局部出画，本轮仅用可见标记复核坐标换算，尚未验证持续转头时的定位稳定性和基座绝对精度。
+
+调整标定板使全板入镜后复测，24 对 RGB-D 帧都完成板中心解算和 `base_link` 变换。按各自图像时间戳变换后，两种板中心估计的三维距离差中位数 2.22 毫米，P95 4.70 毫米。此为当前静态姿态下的交叉一致性，独立基座参考下的绝对误差仍未测量。
+
 ## NVIDIA ASPIRE v1.0 接入实测
 
 用户确认微信文章所指的是 NVIDIA 官方 `NVlabs/ASPIRE`。GitHub `main` 核对到 `fa00f0ef2bc1d91d594b9aa502c22133c9f538f7`，提交标题为 `ASPIRE v1.0 release`，GitHub Releases 列表为空。 [上游提交](https://github.com/NVlabs/ASPIRE/commit/fa00f0ef2bc1d91d594b9aa502c22133c9f538f7)
@@ -68,13 +80,57 @@ PYTHONPATH="$PWD/.venv/aspire-upstream/src" \
   .venv/bin/python -m pipeline.aspire.sim_observe .venv/kuavo-assets/xml/scene.xml
 ```
 
-命令打印结果目录，其中包含 RGB 图、深度数组、掩膜、关节状态和投影误差。接下来需要取得或补建强脑手的关节和接触模型，把静态瓶换成可抓取的动态物体，再实现 Kuavo 专用的 ASPIRE 仿真执行接口。
+命令打印结果目录，其中包含 RGB 图、深度数组、掩膜、关节状态和投影误差。此脚本用于静态观测，动态瓶子、灵巧手和接触验证见下方单臂抓瓶闭环。
 
 本地训练台的 [ASPIRE 工作台](http://127.0.0.1:8765/#aspire) 展示最新完整仿真的 RGB、深度、瓶子掩膜和可旋转点云，也可启动本机 CPU 仿真或生成 Release Bag 回放追踪。任务完成后可查看上游记录器的调用输入、输出和评测结果。
 
 - Bag 复核可以切换三路相机和任意对齐帧。左腕约 0.24、45.03、57.03 秒的抽帧可见狗靠近机械手，尚未确认抓取。抽查时间与当前 Bag 的 SHA-256 绑定，原始任务描述保持为抓水瓶。
 - 「对比瓶子分割规则」在两个开发场景比较两个固定 RGB 规则，并在两个留出场景复测。相对红色阈值在留出场景的平均掩膜 IoU 为 97.1%，绝对阈值为 17.7%。这是当前 MuJoCo 红瓶场景的感知评测。每个场景的结果可以在运行追踪中打开。
 - 技能库可查看上游参考，并将当前运行的复核笔记保存为本地待验证技能。笔记关联原运行记录，保存在 `runs/aspire/skills.json`。
+
+### 下位机的强脑手仿真资产
+
+同一份乐聚资产树中的 v48、v49 均配置为 `qiangnao`。两者的 URDF 有手指碰撞和惯性，MJCF 每手有 10 个手指关节及对应的位置执行器。v49 已在本机通过 MuJoCo 3.3.0 的加载和步进检查。可取其手部子树作为 v45 抓瓶仿真的候选资产，移植时需核对腕部安装坐标，并明确实机 6 路手部指令与 10 个仿真关节的映射。后续已完成 v49 左手移植和单瓶接触测试，见下节。
+
+## 单臂 MuJoCo 抓瓶闭环
+
+在 v45 左腕装入 v49 手部，使用固定底座和固定桌高。头部仿真 RGB-D 通过颜色分割和圆柱侧面点云估计瓶位，逆运动学求出接近、抓取和提起的左臂关节目标。MuJoCo 用位置执行器步进，瓶子为受重力和接触力的自由物体。测试时四指与掌面对握，拇指维持预先检查过的姿态。
+
+验收要求保持阶段 0.8 秒内瓶底始终离桌至少 7 厘米，同时掌面和至少一处手指持续接触，瓶子没有其他支撑。执行期间还检查手臂碰桌与已建模的自碰撞。判定只适用于仿真几何、摩擦和当前单臂任务。全身平衡、实机 6 路灵巧手指令映射与真实抓取仍需分别验证。
+
+将 v49 的 `xml/` 和 `meshes/` 放在项目忽略的 `.venv/kuavo-hand-s49/` 下。安装本方案前述依赖及 SciPy 后，在工作台 ASPIRE 页选择「运行单臂仿真抓瓶」。也可用以下方式运行，解释器指向装好依赖的虚拟环境。
+
+```bash
+PYTHONPATH="$PWD/.venv/aspire-upstream/src" \
+  MUJOCO_GL=egl LIBGL_ALWAYS_SOFTWARE=1 \
+  __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json \
+  .venv/bin/python -m pipeline.aspire.sim_grasp .venv/kuavo-assets/xml/biped_s45.xml \
+  --hand .venv/kuavo-hand-s49/xml/biped_s49.xml
+```
+
+运行记录保存在 `runs/aspire/grasp/`，包含每个瓶位的定位、规划、接触统计、轨迹和抓取前后画面。加 `--target known` 可用已知瓶位独立检查执行。
+
+## Isaac Sim 抓瓶场景
+
+用 [导出脚本](../pipeline/aspire/isaac_export.py) 将固定底座的 Kuavo v45、v49 左手、网格、五个瓶位的关节轨迹及上游 ASPIRE 记录器打包。桌面高 0.95 米，红色圆柱瓶重 45 克。导出会先按已知瓶位在 MuJoCo 重跑各案例，并将基线结果写入 `task.json`。下面的命令生成一个新目录。
+
+```bash
+MUJOCO_GL=disable .venv/aspire-runtime/bin/python -m pipeline.aspire.isaac_export \
+  .venv/kuavo-assets/xml/biped_s45.xml --hand .venv/kuavo-hand-s49/xml/biped_s49.xml \
+  --upstream .venv/aspire-upstream --output runs/aspire/isaac_export/bundle
+```
+
+在 4090-2 复用 Isaac Sim 6.0.1 的 Python 环境。从已部署目录执行以下命令，`--output` 指向该项目目录下尚未创建的路径。默认走 CPU，编译便携 MJCF，检查关节和目标角度，并生成五个含刚体碰撞的 USDA 场景。获得共享显卡使用确认后，增加 `--run --case development-1` 回放开发瓶位，使用新输出目录。运行入口会导入机器人、核对 `base_link` 和关节名，并记录五段目标、实际关节与瓶底净空。
+
+```bash
+CUDA_VISIBLE_DEVICES='' MUJOCO_GL=disable PYTHONDONTWRITEBYTECODE=1 \
+  /home/chase/LZX/x2real/.venv/manaenv/bin/python -B bundle/isaac_grasp.py bundle \
+  --output preflight-next
+```
+
+启动 GPU 回放时保留 GPU 可见。加 `--record-video` 可将 Isaac Sim 侧视相机的 RGB 画面通过 FFmpeg 编码为 640×480、12 fps 的 MP4。将生成的 `kuavo/isaacsim/00-bottle-grasp/0000/run-…` 拷到本机 `runs/aspire/isaac/` 下的对应相对位置，工作台的运行追踪会读取相应结果和视频。
+
+4090-2 已用开发瓶位跑完 1925 个 PhysX 步，保持阶段瓶底仍在桌面，未达到 7 厘米净空。部分 MCP 指关节偏离目标约 60°。录制生成 47 帧原生侧视画面，已在工作台验证播放和拖动进度。Isaac Sim 内的 RGB-D 定位、接触、碰桌及自碰撞仍待测。
 
 ## 智能体修订与进化搜索
 
@@ -95,3 +151,50 @@ export KUAVO_ASPIRE_MODEL='你的模型名'
 ```
 
 模型收到的数据仅包括红瓶分割任务说明、候选代码和合成场景评分。模型响应通过表达式解释器计算，只接受 RGB 通道的数值运算、比较和布尔组合。当前验收范围为感知代码，抓取策略与真机控制尚未接入。
+
+## 小方块抓叠任务：NAS 实机 Bag 分析与本机 MuJoCo ASPIRE 闭环（2026-12-02）
+
+### 实机小方块 Bag 分析（`demonstration_20261202-151737-190199242.bag`）
+
+从 NAS `kuravo_bags/demonstration/` 拉取最新录制（275.23 MiB，SHA-256 `33f7383ee98e4c7af22f57e59fe8c6cd700e29ebd6b3e7cbe60684ffe90ed358`，存本地 `datasets/aspire/`）离线复核：
+
+- **数据完整性**：时长 82.479 秒，三路相机共同覆盖 82.357 秒（1217 对齐帧，17 帧因相机瞬时抖动丢弃，连续性检查通过）；`/sensors_data_raw` 990.9 Hz、`/dexhand/state` 189.7 Hz、`/kuavo_arm_traj` 与 `/control_robot_hand_position` 均 89.2 Hz、`/sensor_data_motor/motor_error_code` 81,728 条全程 **0 故障**。仍无深度、`CameraInfo` 与 `/tf`。
+- **场景与动作分段**：桌面为黑箱上放置的纸箱，从机器人视角左至右摆放**蓝、红、黄、绿**四个约 5 cm 彩色小方块。实际操作使用**物理右臂 + 右手**：
+  1. `0–11 s`：右臂移至黄色方块上方；
+  2. `11.6–12.8 s`（尝试 1 失败）：手闭合抓空后张开；
+  3. `15.1–19.6 s`（尝试 2 失败）：接触并带偏黄色方块后滑落；
+  4. `26.9–36.0 s`（尝试 3 抓起）：拇指对掌（`thumb_aux=99%`, `thumb=83%`）配合食指（`58%`）、中指（`53%`）捏住黄色方块（无名指/小指空握至 `99%`），由 `r_palm z ≈ 0.285 m` 抬升至 `0.37–0.38 m`；
+  5. `40.5–67.5 s`（搬运与对准）：右臂向左平移约 10–13 cm（`r_wrist y: -0.33 m → -0.23 m`），期间人工微调下方红色方块位置辅助对准，随后下降至 `r_palm z ≈ 0.318 m`（比抓取位高约 3.5–4 cm，约一个方块高度）；
+  6. `69.8–77.4 s`（松手叠放）：右手张开并撤离，黄色方块稳稳叠在红色方块上。
+- **重要硬件通道发现（待现场复核并纳入后续数据映射）**：对照三路画面、28 轴手臂正运动学与手部话题确认，除已知左右腕相机互换（`swapped_wrists`）外，本机 `/dexhand/state[0:6]`（`l_thumb..l_pinky`）与 `left_hand_position` 实际驱动并反馈**物理右手**，而 `[6:12]`（`r_thumb..r_pinky`）与 `right_hand_position` 对应**物理左手**。该差异不影响本机 MuJoCo 仿真，但接入真机训练与控制前必须显式核对映射。
+
+### 本机 MuJoCo 右臂小方块抓叠 ASPIRE 智能体闭环
+
+新增 [kuavo_cube_env.py](../pipeline/aspire/kuavo_cube_env.py) 与 [cube_agent_loop.py](../pipeline/aspire/cube_agent_loop.py)，将 ASPIRE 智能体闭环从单行 RGB 阈值升级为**完整 Python 抓取/叠放控制程序的沙箱生成、诊断与迭代修订**：
+
+- **仿真与工具适配**：固定底座 Kuavo v45 + v49 右手（7 轴右臂 + 10 轴手指 + `r_grasp_tcp` 抓取中心），桌面布置黄（待抓）、红（底座）、绿/蓝（干扰）四个 5.2 cm 自由刚体方块，划分 2 个开发场景（`dev-1`, `dev-2`）与 3 个独立留出场景（`held_out-1..3`）。通过上游 `NVlabs/ASPIRE` 的 `ToolRegistry` 和 `ProgramExecutor` 仅向生成程序暴露 `get_task_context`、`get_robot_state`、`localize_object`、`move_to_pose`、`open_gripper`、`close_gripper` 等公开工具，严禁读取仿真真值坐标或判定逻辑；头部纯 RGB-D 顶面定位误差实测 2.3–6.7 mm。
+- **独立物理验收**：程序结束后额外保持 0.8 秒物理步进，独立检查黄色方块抬升净空 ≥ 5 cm、掌指持续接触、叠放高度差与水平偏移 ≤ 3.2 cm、黄红持续接触、手完全撤离且无碰桌/自碰撞。
+- **实测结果（`run-20261202T161322.439995Z-d57b0e2b`）**：
+  - 模拟 Bag 初期失败模式的基线程序：开发 `0/2`（平均进度 `0.132`），留出 `0/3`（平均进度 `0.115`）。
+  - 调用本机密钥环模型（`workbuddy-ai/deepseek-v4.1-flash`）执行 1 轮 Fix Loop 诊断与修订后：开发 **`2/2`**（平均进度 `0.984`，XY 偏移 0.51–0.90 cm），未见过的留出场景 **`3/3`**（平均进度 `0.981`，抬升 12.45–12.65 cm，叠高 5.15–5.17 cm，XY 偏移 0.57–1.21 cm，0 碰桌、0 自碰撞、0 IK 失败）。
+
+复现命令（本机 Python 3.12 + Mesa CPU EGL）：
+
+```bash
+PYTHONPATH="$PWD/.venv/aspire-runtime/lib/python3.12/site-packages:$PWD/.venv/aspire-upstream/src:$PWD" \
+  MUJOCO_GL=egl LIBGL_ALWAYS_SOFTWARE=1 \
+  __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json \
+  uv run --python 3.12 --with pillow --with secretstorage \
+  python3 -m pipeline.aspire.cube_agent_loop \
+  .venv/kuavo-assets/xml/biped_s45.xml --hand .venv/kuavo-hand-s49/xml/biped_s49.xml \
+  --mode fix_loop --max-rounds 3
+```
+
+运行记录和关键帧汇总图（`summary-grid.jpg`）已接入本地训练台 [ASPIRE 工作台](http://127.0.0.1:8765/#aspire)（模式 `cube_loop`）。
+
+### 离线手部通道治理、6↔10 关节映射与真机安全执行桥（2026-12-03）
+
+- **历史 Bag 一致性核对**：离线比对 2026-11-12（抓瓶）与 2026-12-02（叠方块）两份真实 Bag，结合 [capture_ik.py](../pipeline/operate/kuavo_quest_head/capture_ik.py#L51-L52) 的左右手指令互换补丁，确认该台设备长期存在腕相机与灵巧手通道同时左右互换。
+- **可追溯 `hand_profile`**：在 [bag_episode.py](../pipeline/convert/bag_episode.py)、[episodes.py](../web/episodes.py)、[export_dataset.py](../pipeline/convert/export_dataset.py) 及训练台导入页新增 `hand_profile`（`standard` / `swapped_hands`），与 `camera_profile` 一并计入版本化索引键和导出元数据 `meta/kuavo_source.json`，历史无标记索引兼容默认 `standard`。
+- **强脑手 6↔10 映射**：新增 [qiangnao_mapping.py](../pipeline/aspire/qiangnao_mapping.py)，提供 6 路真机语义（`0–100`）↔ v49 仿真 10 关节（弧度）双向换算及物理/ROS 通道互转，并已接入 [kuavo_cube_env.py](../pipeline/aspire/kuavo_cube_env.py) 复测小方块叠放 5/5 场景全部通过（`calibrated_on_hardware=False`，真机开机后再做单指低幅标定）。
+- **真机安全执行桥（离线替身版）**：新增 [kuavo_real_bridge.py](../pipeline/aspire/kuavo_real_bridge.py) 与 [test_real_bridge.py](../pipeline/aspire/test_real_bridge.py)，默认 `allow_physical_motion=False` 只读互锁，内置单流新鲜度与 RGB-D 同步闸门、电机故障码拦截、急停检查、多步轨迹中途过期立即丢弃剩余航点、14 轴关节限幅与单步跳变限速、以及 `swapped_hands` 物理路由。当前验收范围为离线替身测试与本机 MuJoCo；实机开机后的单指标定、ROS1 实时传输接入与人工关卡空跑仍待现场验收。

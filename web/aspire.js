@@ -106,7 +106,20 @@
     const summary = $("aspire-trace-summary");
     const calls = $("aspire-trace-calls");
     const output = $("aspire-trace-result");
+    const video = $("aspire-isaac-video");
+    const cubeGrid = $("aspire-cube-grid");
+    const videoStatus = $("aspire-isaac-video-status");
     output.hidden = true;
+    video.hidden = true;
+    if (cubeGrid) {
+      cubeGrid.hidden = true;
+      cubeGrid.removeAttribute("src");
+    }
+    videoStatus.hidden = true;
+    if (video.hasAttribute("src")) {
+      video.removeAttribute("src");
+      video.load();
+    }
     calls.replaceChildren();
     $("aspire-save-skill").disabled = !runs.value;
     if (!runs.value) {
@@ -115,8 +128,9 @@
     }
     summary.textContent = "正在读取追踪…";
     try {
-      const {outcome, events, calls: entries, result: evaluation} = await api(
-        "/api/aspire/trace?" + new URLSearchParams(selectedRun()),
+      const selection = selectedRun();
+      const {outcome, events, calls: entries, result: evaluation, has_video: hasVideo, has_summary_grid: hasSummaryGrid} = await api(
+        "/api/aspire/trace?" + new URLSearchParams(selection),
       );
       if (request !== traceRequest) return;
       const success = {true: "成功", false: "失败"}[outcome.task_success] ?? "未评估";
@@ -141,6 +155,65 @@
           "（初始规则 " + percent(evaluation.baseline_held_out) + "）\n" +
           "选中代码\n" + evaluation.selected;
         output.hidden = false;
+      }
+      if (evaluation?.metric === "bottle_grasp") {
+        const format = (cases) => cases.filter(item => item.success).length + "/" + cases.length;
+        const development = evaluation.cases.filter(item => item.split === "development");
+        const heldOut = evaluation.cases.filter(item => item.split === "held_out");
+        const rows = evaluation.cases.map(item => {
+          const label = (item.split === "held_out" ? "留出" : "开发") + " " + item.case;
+          if (!item.success) return label + " · 失败 · " + item.failure_reasons.join("、");
+          return label + " · 最低离桌 " + (item.hold_clearance_m * 100).toFixed(1) + " cm";
+        });
+        output.textContent = [
+          "开发瓶位 " + format(development) + " · 留出瓶位 " + format(heldOut),
+          "夹持保持 " + evaluation.hold_s + " 秒",
+          ...rows,
+        ].join("\n");
+        output.hidden = false;
+      }
+      if (evaluation?.metric === "isaac_preflight") {
+        output.textContent = "CPU 场景预检 · " + evaluation.case_ids.length + " 个瓶位\n" +
+          evaluation.joint_count + " 个活动关节 · " + evaluation.mesh_count + " 个网格\n" +
+          "PhysX 抓取待验证";
+        output.hidden = false;
+      }
+      if (evaluation?.metric === "isaac_replay") {
+        output.textContent = evaluation.case_id + " · 按已知瓶位回放\n" +
+          "保持阶段最低离桌 " + (evaluation.hold_clearance_m * 100).toFixed(1) + " cm\n" +
+          (evaluation.clearance_met ? "夹持接触待验证" : "未达到抓取净空要求");
+        output.hidden = false;
+      }
+      if (evaluation?.metric === "cube_stack_loop") {
+        const bDev = evaluation.baseline_development;
+        const bHo = evaluation.baseline_held_out;
+        const sDev = evaluation.selected_development;
+        const sHo = evaluation.selected_held_out;
+        const rows = [...(sDev?.cases || []), ...(sHo?.cases || [])].map(item => {
+          const tag = (item.split === "held_out" ? "留出 " : "开发 ") + item.case_id;
+          if (!item.success) return tag + " · 失败 · " + (item.failure_reasons || []).join("、");
+          return tag + " · 通过 · 抬升 " + (item.max_yellow_lift_m * 100).toFixed(1) +
+            " cm · 叠高 " + (item.final_dz_m * 100).toFixed(1) + " cm · 偏移 " + (item.final_dxy_m * 100).toFixed(1) + " cm";
+        });
+        output.textContent = [
+          "模式 " + evaluation.mode + " · 轮次 " + evaluation.rounds_run + " · 评测候选 " + evaluation.candidates_evaluated + " 个",
+          "基线程序：开发 " + bDev.passed + "/" + bDev.total + " · 留出 " + bHo.passed + "/" + bHo.total,
+          "智能体选中（" + evaluation.selected_source + "）：开发 " + sDev.passed + "/" + sDev.total + " · 留出 " + sHo.passed + "/" + sHo.total,
+          ...rows,
+          "\n选中控制程序：\n" + (evaluation.selected_program || ""),
+        ].join("\n");
+        output.hidden = false;
+      }
+      if (hasSummaryGrid && cubeGrid) {
+        cubeGrid.src = "/api/aspire/cube-grid?" + new URLSearchParams({run: selection.run});
+        cubeGrid.hidden = false;
+      }
+      if (hasVideo) {
+        video.src = "/api/aspire/isaac-video?" + new URLSearchParams({run: selection.run});
+        video.hidden = false;
+      } else if (evaluation?.metric === "isaac_replay") {
+        videoStatus.textContent = "这次运行没有录制画面。";
+        videoStatus.hidden = false;
       }
       calls.replaceChildren(...entries.map(entry => {
         const detail = document.createElement("details");
@@ -178,7 +251,7 @@
   function renderTask(task) {
     const running = task.status === "running";
     taskButtons.forEach(button => {
-      button.disabled = running || (button.dataset.aspireMode === "repair" && !modelReady);
+      button.disabled = running || ((button.dataset.aspireMode === "repair" || button.dataset.aspireMode === "cube_loop") && !modelReady);
     });
     evolutionModel.disabled = running || !modelReady;
     $("aspire-task-status").textContent = {
