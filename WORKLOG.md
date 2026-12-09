@@ -1,5 +1,11 @@
 # WORKLOG
 
+## 2026-12-09 · 方块入盒清洗片段上传 NAS
+
+- NAS 新建 `kuravo_bags/clean/20261207-put-foam-block-in-box/`，放入 19 段第二版清洗 bag（含复核失败的 B5、C1）、`清洗清单.json` 和 `质检与清洗.md`，共 21 个文件。原包目录 `kuravo_bags/demonstration/` 未改动。
+- 12-08 经外网入口 `nas.shimmer.help:6023` 传完 A1–A6 后暂停（约 0.2 MB/s）。今天改走局域网 `192.168.2.145` 续传，其余 15 个文件约 40 秒传完。脚本先写 `.part` 再改名，NAS 上无残留。
+- 21 个文件逐个算 SHA-256，与本地一致；19 段 bag 也与清单中的 `clip_sha256` 一致。LeRobot 数据集未上传。续传脚本在 `runs/demo-clean-2026-12-07/脚本/nas_upload.sh`。
+
 ## 2026-12-07 · 按复核结果重新导出方块入盒数据集
 
 - 用户在训练台复核完 19 段第二版片段：B5、C1 失败，其余 17 段成功。按复核重新导出：左手 9 条 2,665 帧（同前），右手 6 条 1,792 帧（去掉 B5；B4、C6 仍因断帧被拒）。两套通过 `inspect_dataset.py`，`kuavo_source.json` 中每条复核均为成功。复核前的版本移到 `~/.Trash/demo-clean-20261207-v2-pre-review/`。
