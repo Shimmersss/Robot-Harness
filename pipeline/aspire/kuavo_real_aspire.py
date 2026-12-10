@@ -90,6 +90,45 @@ class PlannedAction:
     details: dict[str, Any]
 
 
+@dataclass(frozen=True)
+class TabletopSafetyZone:
+    """真机桌面与桌沿 3D 禁入区（base_link 坐标系，米）。
+
+    凡 `x > table_front_x_m - x_clearance_m` 且 `z < table_z_m + z_clearance_m`
+    均属于桌面/桌沿碰撞禁入区；过渡轨迹的指尖(TCP)、腕部、前臂中点、肘部四处均不得闯入。
+    """
+
+    table_z_m: float = 0.183
+    table_front_x_m: float = 0.24
+    z_clearance_m: float = 0.055
+    x_clearance_m: float = 0.055
+
+    def check_point(self, pt_xyz: np.ndarray, *, z_margin_override: float | None = None) -> tuple[bool, str]:
+        zm = self.z_clearance_m if z_margin_override is None else float(z_margin_override)
+        x_lim = self.table_front_x_m - self.x_clearance_m
+        z_lim = self.table_z_m + zm
+        x, y, z = float(pt_xyz[0]), float(pt_xyz[1]), float(pt_xyz[2])
+        if x > x_lim and z < z_lim:
+            return (
+                False,
+                f"闯入桌面禁入区：pos=[{x:.3f}, {y:.3f}, {z:.3f}] m（x>{x_lim:.3f} 且 z<{z_lim:.3f}）",
+            )
+        return True, ""
+
+
+# 经 FK 全连杆零碰撞验证的「先往后屈肘 -> 原地抬高越过桌面 -> 再往前伸」真机安全过渡关键帧（弧度）
+_LEFT_SAFE_TRANSIT = {
+    "tuck_back": np.array([0.85, 0.35, 1.10, -1.95, 0.0, 0.0, 0.0], dtype=np.float64),
+    "lift_behind": np.array([0.85, 1.05, 1.10, -2.15, 0.0, 0.0, 0.0], dtype=np.float64),
+    "reach_high": np.array([-0.65, 0.35, -0.20, -1.75, 0.0, 0.0, 0.0], dtype=np.float64),
+}
+_MIRROR_L_TO_R = np.array([1.0, -1.0, -1.0, 1.0, -1.0, 1.0, -1.0], dtype=np.float64)
+SAFE_TRANSIT_QPOS: dict[str, dict[str, np.ndarray]] = {
+    "left": _LEFT_SAFE_TRANSIT,
+    "right": {k: v * _MIRROR_L_TO_R for k, v in _LEFT_SAFE_TRANSIT.items()},
+}
+
+
 class KuavoKinematicsSolver:
     """基于 Kuavo v45+v49 MJCF 的纯运动学正/逆解器（无物理步进，面向真机规划与离线 Dry-Run）。"""
 
@@ -115,10 +154,13 @@ class KuavoKinematicsSolver:
             arm: np.array([self.model.joint(n).dofadr.item() for n in ARM_JOINTS[arm]])
             for arm in ("left", "right")
         }
-        self.arm_limits = {
-            arm: self.model.jnt_range[[self.model.joint(n).id for n in ARM_JOINTS[arm]]].T
-            for arm in ("left", "right")
-        }
+        self.arm_limits = {}
+        for arm, offset in (("left", 0), ("right", 7)):
+            xml_lim = self.model.jnt_range[[self.model.joint(n).id for n in ARM_JOINTS[arm]]].T
+            bridge_lo = np.array([ARM_JOINT_LIMITS_RAD[offset + i][0] for i in range(7)], dtype=np.float64)
+            bridge_hi = np.array([ARM_JOINT_LIMITS_RAD[offset + i][1] for i in range(7)], dtype=np.float64)
+            # 严格取 XML 限位与 KuavoRealBridge 安全限位的交集，避免 IK 解踩在限位边界外
+            self.arm_limits[arm] = np.vstack([np.maximum(xml_lim[0], bridge_lo), np.minimum(xml_lim[1], bridge_hi)])
 
     def _base_transform(self) -> tuple[np.ndarray, np.ndarray]:
         base = self.data.body(BASE_FRAME)
@@ -138,6 +180,67 @@ class KuavoKinematicsSolver:
             t_base[:3, 3] = br.T @ (tcp.xpos - bp)
             poses[arm] = matrix_to_pose(t_base, frame=BASE_FRAME)
         return poses
+
+    def fk_arm_check_points(self, arm: str, q_7: np.ndarray) -> dict[str, np.ndarray]:
+        """计算单臂 4 处关键连杆（指尖 TCP、腕部、前臂中点、肘部）在 base_link 下的 3D 坐标。"""
+        side = _normalize_arm(arm)
+        mujoco.mj_resetData(self.model, self.data)
+        self.data.qpos[self.arm_qpos[side]] = np.asarray(q_7, dtype=np.float64)
+        mujoco.mj_forward(self.model, self.data)
+        bp, br = self._base_transform()
+        tag = "l" if side == "left" else "r"
+        p_tcp = br.T @ (self.data.site(TCP_SITES[side]).xpos - bp)
+        p_wrist = br.T @ (self.data.body(f"zarm_{tag}7_link").xpos - bp)
+        p_elbow = br.T @ (self.data.body(f"zarm_{tag}4_link").xpos - bp)
+        p_mid = 0.5 * (p_elbow + p_wrist)
+        return {
+            "tcp": p_tcp,
+            "wrist": p_wrist,
+            "forearm_mid": p_mid,
+            "elbow": p_elbow,
+        }
+
+    def validate_arm_trajectory_clearance(
+        self,
+        arm: str,
+        waypoints_14: list[list[float]],
+        safety_zone: TabletopSafetyZone,
+        *,
+        tcp_z_margin_override: float | None = None,
+    ) -> tuple[bool, str]:
+        """对整段插值轨迹的每一步做 4 连杆 3D 桌面禁入区核验，任一步碰撞即拒绝。"""
+        side = _normalize_arm(arm)
+        sl = slice(0, 7) if side == "left" else slice(7, 14)
+        for step_idx, wp in enumerate(waypoints_14):
+            pts = self.fk_arm_check_points(side, np.asarray(wp[sl], dtype=np.float64))
+            for link_name, pt in pts.items():
+                z_ov = tcp_z_margin_override if link_name == "tcp" else None
+                ok, reason = safety_zone.check_point(pt, z_margin_override=z_ov)
+                if not ok:
+                    return False, f"第 {step_idx} 步 {side}.{link_name} {reason}"
+        return True, "全轨迹 4 连杆桌面避碰通过"
+
+    @staticmethod
+    def plan_safe_raise_keyframes(arm: str) -> list[tuple[str, np.ndarray]]:
+        """返回「先往后屈肘 -> 原地抬高越过桌面 -> 再往前伸」三段式抬臂关键帧。"""
+        side = _normalize_arm(arm)
+        t = SAFE_TRANSIT_QPOS[side]
+        return [
+            ("tuck_back", t["tuck_back"].copy()),
+            ("lift_behind", t["lift_behind"].copy()),
+            ("reach_high", t["reach_high"].copy()),
+        ]
+
+    @staticmethod
+    def plan_safe_lower_keyframes(arm: str, q_rest_7: np.ndarray) -> list[tuple[str, np.ndarray]]:
+        """返回逆序安全收臂关键帧：「先高空退至桌沿后方 -> 再后屈肘下放回自然垂臂」。"""
+        side = _normalize_arm(arm)
+        t = SAFE_TRANSIT_QPOS[side]
+        return [
+            ("lift_behind", t["lift_behind"].copy()),
+            ("tuck_back", t["tuck_back"].copy()),
+            ("rest", np.asarray(q_rest_7, dtype=np.float64).copy()),
+        ]
 
     def solve_arm_ik(
         self,
@@ -211,6 +314,7 @@ class KuavoRealAspireAdapter:
         *,
         dry_run: bool = True,
         depth_scale: float = 1.0,
+        safety_zone: TabletopSafetyZone | None = None,
     ) -> None:
         self.bridge = bridge
         self.perception = perception
@@ -219,6 +323,7 @@ class KuavoRealAspireAdapter:
         self.camera_to_base = np.asarray(camera_to_base, dtype=np.float64)
         self.dry_run = bool(dry_run)
         self.depth_scale = float(depth_scale)
+        self.safety_zone = safety_zone
 
         state = self.bridge.read_physical_state()
         self.virtual_arm_q = {
@@ -380,6 +485,22 @@ class KuavoRealAspireAdapter:
         else:
             goal_14[7:14] = q_goal_7
         waypoints = self._interpolate_waypoints(start_14, goal_14)
+        if self.safety_zone is not None:
+            # 抓取目标点允许指尖贴近桌面 +1.5cm，但腕部/前臂/肘部仍强制留足完整安全裕量
+            ok_clr, msg_clr = self.kinematics.validate_arm_trajectory_clearance(
+                side,
+                waypoints,
+                self.safety_zone,
+                tcp_z_margin_override=0.015,
+            )
+            if not ok_clr:
+                return ExecutionResult(
+                    ok=False,
+                    status=ExecutionStatus.FAILED,
+                    steps_executed=0,
+                    final_errors={"position_m": err_m},
+                    error=ApiError(ErrorCode.EXECUTION_FAILED, f"桌面禁入区碰撞拦截：{msg_clr}"),
+                )
 
         if self.dry_run:
             # 显式验证默认只读互锁确实拦截下发（command_publish_count 必须保持 0）
@@ -538,15 +659,25 @@ class KuavoRealAspireAdapter:
         side = _normalize_arm(arm)
         start_14 = np.concatenate([self.virtual_arm_q["left"], self.virtual_arm_q["right"]])
         goal_14 = start_14.copy()
+        home_q = SAFE_TRANSIT_QPOS[side]["reach_high"] if self.safety_zone is not None else HOME_ARM_QPOS[side]
         if side == "left":
-            goal_14[0:7] = HOME_ARM_QPOS["left"]
+            goal_14[0:7] = home_q
         else:
-            goal_14[7:14] = HOME_ARM_QPOS["right"]
+            goal_14[7:14] = home_q
         waypoints = self._interpolate_waypoints(start_14, goal_14)
+        if self.safety_zone is not None:
+            ok_clr, msg_clr = self.kinematics.validate_arm_trajectory_clearance(side, waypoints, self.safety_zone)
+            if not ok_clr:
+                return ExecutionResult(
+                    ok=False,
+                    status=ExecutionStatus.FAILED,
+                    steps_executed=0,
+                    error=ApiError(ErrorCode.EXECUTION_FAILED, f"桌面禁入区碰撞拦截：{msg_clr}"),
+                )
         if self.dry_run:
             probe = self.bridge.publish_arm_step(waypoints[0])
             self.interlock_checks.append({"op": "go_home", "arm": side, "ok": probe.ok, "code": probe.code})
-            self.virtual_arm_q[side] = HOME_ARM_QPOS[side].copy()
+            self.virtual_arm_q[side] = home_q.copy()
         else:
             res = self.bridge.execute_arm_trajectory(waypoints, require_camera=False)
             if not res.ok:
@@ -556,7 +687,7 @@ class KuavoRealAspireAdapter:
                     steps_executed=res.steps_published,
                     error=ApiError(ErrorCode.EXECUTION_FAILED, res.message),
                 )
-            self.virtual_arm_q[side] = HOME_ARM_QPOS[side].copy()
+            self.virtual_arm_q[side] = home_q.copy()
         self.planned_actions.append(PlannedAction(kind="go_home", arm=side, details={"waypoints": len(waypoints)}))
         return ExecutionResult(ok=True, status=ExecutionStatus.SUCCESS, steps_executed=len(waypoints))
 

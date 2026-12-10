@@ -159,6 +159,89 @@ def kuavo_head_camera_to_base(
     return t
 
 
+def align_camera_extrinsics_to_table_plane(
+    depth: np.ndarray,
+    table_mask: np.ndarray,
+    intrinsics: CameraIntrinsics | np.ndarray,
+    raw_camera_to_base: np.ndarray,
+    *,
+    depth_scale: float = 0.001,
+    min_depth_m: float = 0.25,
+    max_depth_m: float = 2.0,
+    min_points: int = 100,
+) -> tuple[np.ndarray, dict]:
+    """用水平桌面深度点云的法向量校正线上 TF 的相机俯仰/横滚偏差（不动原厂 TF 节点）。
+
+    实机（2026-12-10）核验发现线上 `/head_camera_calibrated_mount` 下俯角比真实相机少约 +45.7°；
+    本函数通过 SVD 拟合水平桌面在相机光学坐标系中的法向量，将 `raw_camera_to_base` 旋转至与
+    `base_link +Z` 严格垂直，同时保留相机原点位置与水平航向角。
+    """
+    t_raw = np.asarray(raw_camera_to_base, dtype=np.float64).copy()
+    if t_raw.shape != (4, 4) or not np.all(np.isfinite(t_raw)):
+        raise ValueError("raw_camera_to_base 必须为有限 4×4 齐次矩阵")
+
+    depth_m = np.asarray(depth, dtype=np.float64) * float(depth_scale)
+    mask = np.asarray(table_mask, dtype=bool)
+    if depth_m.ndim != 2 or mask.shape != depth_m.shape:
+        raise ValueError(f"depth {depth_m.shape} 与 table_mask {mask.shape} 尺寸不匹配")
+
+    if isinstance(intrinsics, CameraIntrinsics):
+        fx, fy, cx, cy = intrinsics.fx, intrinsics.fy, intrinsics.cx, intrinsics.cy
+    else:
+        k = np.asarray(intrinsics, dtype=np.float64)
+        fx, fy, cx, cy = float(k[0, 0]), float(k[1, 1]), float(k[0, 2]), float(k[1, 2])
+
+    valid = mask & np.isfinite(depth_m) & (depth_m >= min_depth_m) & (depth_m <= max_depth_m)
+    ys, xs = np.nonzero(valid)
+    if xs.size < min_points:
+        raise RuntimeError(f"桌面有效深度点不足：{xs.size} < {min_points}")
+
+    z = depth_m[ys, xs]
+    pts_opt = np.stack([(xs.astype(np.float64) - cx) * z / fx, (ys.astype(np.float64) - cy) * z / fy, z], axis=1)
+    mean_p = pts_opt.mean(axis=0)
+    _, _, vt = np.linalg.svd(pts_opt - mean_p, full_matrices=False)
+    n_opt = vt[-1]
+    # 桌面朝上，法向量转到 raw base_link 后应与 +Z 呈锐角
+    n_base_raw = t_raw[:3, :3] @ n_opt
+    if n_base_raw[2] < 0:
+        n_opt = -n_opt
+        n_base_raw = -n_base_raw
+    n_base_raw = n_base_raw / max(1e-12, float(np.linalg.norm(n_base_raw)))
+
+    target_z = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    axis = np.cross(n_base_raw, target_z)
+    axis_norm = float(np.linalg.norm(axis))
+    angle = math.acos(max(-1.0, min(1.0, float(np.dot(n_base_raw, target_z)))))
+    if axis_norm > 1e-8 and angle > 1e-6:
+        k_hat = axis / axis_norm
+        kx = np.array(
+            [
+                [0.0, -k_hat[2], k_hat[1]],
+                [k_hat[2], 0.0, -k_hat[0]],
+                [-k_hat[1], k_hat[0], 0.0],
+            ],
+            dtype=np.float64,
+        )
+        r_align = np.eye(3) + math.sin(angle) * kx + (1.0 - math.cos(angle)) * (kx @ kx)
+    else:
+        r_align = np.eye(3)
+
+    t_corr = t_raw.copy()
+    t_corr[:3, :3] = r_align @ t_raw[:3, :3]
+
+    plane_residuals = (pts_opt - mean_p) @ n_opt
+    pts_base_corr = pts_opt @ t_corr[:3, :3].T + t_corr[:3, 3]
+    info = {
+        "table_points": int(pts_opt.shape[0]),
+        "correction_angle_deg": round(math.degrees(angle), 2),
+        "raw_pitch_down_deg": round(math.degrees(math.asin(max(-1.0, min(1.0, float(-t_raw[2, 2]))))), 2),
+        "corrected_pitch_down_deg": round(math.degrees(math.asin(max(-1.0, min(1.0, float(-t_corr[2, 2]))))), 2),
+        "plane_rms_mm": round(float(np.sqrt(np.mean(plane_residuals**2))) * 1000.0, 2),
+        "table_z_base_m": round(float(np.median(pts_base_corr[:, 2])), 4),
+    }
+    return t_corr, info
+
+
 def load_camera_calibration(path: Path) -> tuple[CameraIntrinsics, np.ndarray]:
     """从 JSON 手眼标定文件加载相机内参与 `camera_to_base` 4×4 外参矩阵。"""
     payload = json.loads(Path(path).read_text(encoding="utf-8"))

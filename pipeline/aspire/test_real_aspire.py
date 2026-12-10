@@ -125,6 +125,44 @@ result = {"left_target": hs["target_6"]}
         self.assertEqual(last_hand.details["ros_right_6"], [80, 75, 76, 0, 0, 0])
         self.assertEqual(bridge.command_publish_count, 0)
 
+    @unittest.skipUnless(ROBOT_XML.is_file() and HAND_XML.is_file(), "缺少本机 Kuavo v45/v49 XML 资产")
+    def test_tabletop_guard_rejects_direct_sweep_and_accepts_tuck_lift_reach(self):
+        from pipeline.aspire.kuavo_real_aspire import (
+            KuavoKinematicsSolver,
+            TabletopSafetyZone,
+        )
+
+        kin = KuavoKinematicsSolver(ROBOT_XML, HAND_XML)
+        zone = TabletopSafetyZone(table_z_m=0.183, table_front_x_m=0.24, z_clearance_m=0.055, x_clearance_m=0.055)
+        q_start_l = np.array([0.1529, 0.0027, -0.0103, -0.3754, 0.0011, 0.0004, 0.0])
+        q_start_r = np.array([0.1471, 0.0042, 0.01183, -0.37041, 0.00305, 0.00114, 0.0])
+
+        # 1) 复现 2026-12-10 第 3 步 B 卡桌沿事故：直接从 ready 线性插值回 start 必须被拦截！
+        q_old_ready = np.array([-0.55, 0.22, -0.20, -1.15, 0.0, 0.0, 0.0])
+        bad_wps = [
+            ((1.0 - i / 20.0) * q_old_ready + (i / 20.0) * q_start_l).tolist() + q_start_r.tolist()
+            for i in range(21)
+        ]
+        ok_bad, msg_bad = kin.validate_arm_trajectory_clearance("left", bad_wps, zone)
+        self.assertFalse(ok_bad, "直接线性下放穿过桌沿的轨迹必须被桌面禁入区拦截")
+        self.assertIn("闯入桌面禁入区", msg_bad)
+
+        # 2) 验证「先往后屈肘 -> 原地抬高越过桌面 -> 再往前伸」及逆序下放对左右双臂均 100% 零违规
+        for arm, q_rest in (("left", q_start_l), ("right", q_start_r)):
+            raise_seq = [q_rest] + [q for _, q in kin.plan_safe_raise_keyframes(arm)]
+            lower_seq = [raise_seq[-1]] + [q for _, q in kin.plan_safe_lower_keyframes(arm, q_rest)]
+            for seq_name, seq in (("raise", raise_seq), ("lower", lower_seq)):
+                for a, b in zip(seq, seq[1:]):
+                    wps = []
+                    for i in range(25):
+                        q_arm = (1.0 - i / 24.0) * a + (i / 24.0) * b
+                        if arm == "left":
+                            wps.append(q_arm.tolist() + q_start_r.tolist())
+                        else:
+                            wps.append(q_start_l.tolist() + q_arm.tolist())
+                    ok_safe, msg_safe = kin.validate_arm_trajectory_clearance(arm, wps, zone)
+                    self.assertTrue(ok_safe, f"{arm} {seq_name} 安全三段轨迹不应违规：{msg_safe}")
+
 
 if __name__ == "__main__":
     unittest.main()

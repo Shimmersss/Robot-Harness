@@ -243,4 +243,10 @@ PYTHONPATH="$PWD/.venv/aspire-runtime/lib/python3.12/site-packages:$PWD/.venv/as
 5. **仿真 GR00T v2.1 导出脚手架（预备，待纯 ASPIRE 跑明白后再混训）**：
    - 新增 [export_sim_lerobot.py](../pipeline/aspire/export_sim_lerobot.py)（支持多进程批量 rollout 与 `validate_dataset()` 自检），已在单测中验证导出 2 回合通过校验，并校正了仿真双腕相机朝向；目前按计划暂不在 `5090-2` 启动 GR00T 混训。
 
-当前验收限于本机 MuJoCo 仿真、`5090-2` 真实画面感知实测与离线只读 Dry-Run；真机开机后的头相机实测手眼标定、真实对齐深度噪声核验、ROS1 实机只读订阅与人工关卡实机试跑仍待现场完成。
+### 实机上机联调第 1–3 步与 3D 桌面全连杆避碰护栏（2026-12-10）
+
+- **第 1 步（纯只读感知核验）**：确认实机奥比中光头部深度话题为 `/head_camera/depth/image_raw`（`16UC1` mm，RGB-D 时间差 13.78 ms，有效深度 83.38%，`fx=367.10`）；发现线上 `/head_camera_calibrated_mount` 下俯角比真实相机少 `+45.74°`，新增 [real_perception.py](../pipeline/aspire/real_perception.py) `align_camera_extrinsics_to_table_plane()` 用实时水平桌面深度法向量重力调平，在 `5090-2` `Cosmos-Reason2-2B`（抗橙色芬达易拉罐干扰）配合下准确测得实机桌面 `z = +0.183 m`、方块高 `4.9 cm`、纸盒高 `11.7 cm`。
+- **第 2 步（强脑手低幅标定，只动手不动臂）**：分阶段低幅测试反馈误差 ≤ 1%、0 故障，肉眼实机确认 `hand_profile="swapped_hands"`。
+- **第 3 步复盘与硬防护**：空桌试跑中暴露直接从垂臂 `start` 线性插值到低位 `ready` 会扫过桌沿的问题（现场手部无损，已关机停止试验）。已在 [kuavo_real_aspire.py](../pipeline/aspire/kuavo_real_aspire.py) 强制增加 `TabletopSafetyZone` 四连杆（`tcp`/`wrist`/`forearm_mid`/`elbow`）逐中间步 3D 禁入区校验，并固化左右臂镜像的三段式「**先往后屈肘 (`tuck_back`) → 桌沿后方抬高越过桌面 (`lift_behind`) → 高位前伸 (`reach_high`)**」抬臂及逆序收臂过渡轨迹，单测已复现拦截原碰撞路径并验证新轨迹零违规。
+
+当前验收限于本机 MuJoCo 仿真、实机第 1 步只读感知、第 2 步低幅手标定与离线全连杆避碰单测；新的三段式安全抬臂/收臂轨迹与第 4 步实机抓取待下次开机按人工关卡验证。

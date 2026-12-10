@@ -21,6 +21,7 @@ from pipeline.aspire.real_perception import (
     CalibratedColorSegmenter,
     CameraIntrinsics,
     RealScenePerception,
+    align_camera_extrinsics_to_table_plane,
     depth_mask_to_base_points,
     kuavo_head_camera_to_base,
 )
@@ -361,6 +362,32 @@ class ROS1TransportAndPerceptionTest(unittest.TestCase):
         pts = depth_mask_to_base_points(depth_mm, rgb[..., 0] > 200, intr, t_c2b, depth_scale=0.001)
         self.assertGreaterEqual(pts.shape[0], 500)
         self.assertAlmostEqual(float(np.median(pts[:, 0])), float(expected_center[0]), places=2)
+
+    def test_table_plane_extrinsics_alignment_recovers_large_pitch_offset(self):
+        import math
+        import numpy as np
+
+        intr = CameraIntrinsics(fx=367.0, fy=367.0, cx=320.0, cy=240.0, width=640, height=480)
+        t_true = kuavo_head_camera_to_base(base_tilt_deg=53.0, head_rotation_180=True)
+        # 模拟水平桌面 z=0.18m 在真实外参下的毫米级深度图
+        ys, xs = np.mgrid[200:340, 200:440]
+        dirs_opt = np.stack([(xs - intr.cx) / intr.fx, (ys - intr.cy) / intr.fy, np.ones_like(xs, dtype=np.float64)], axis=-1)
+        r_true = t_true[:3, :3]
+        dir_z = dirs_opt[..., 0] * r_true[2, 0] + dirs_opt[..., 1] * r_true[2, 1] + dirs_opt[..., 2] * r_true[2, 2]
+        t_ray = (0.18 - t_true[2, 3]) / dir_z
+        depth_mm = np.zeros((480, 640), dtype=np.uint16)
+        depth_mm[200:340, 200:440] = np.round(t_ray * 1000.0).astype(np.uint16)
+        mask = depth_mm > 0
+
+        # 构造同原点但偏了 45° 下俯角的“错误线上 TF”
+        t_wrong = kuavo_head_camera_to_base(base_tilt_deg=8.0, head_rotation_180=True)
+        t_wrong[:3, 3] = t_true[:3, 3]
+        t_corr, info = align_camera_extrinsics_to_table_plane(depth_mm, mask, intr, t_wrong, depth_scale=0.001)
+        self.assertAlmostEqual(info["correction_angle_deg"], 45.0, delta=0.5)
+        self.assertAlmostEqual(info["corrected_pitch_down_deg"], 53.0, delta=0.5)
+        self.assertAlmostEqual(info["table_z_base_m"], 0.18, delta=0.01)
+        self.assertLess(info["plane_rms_mm"], 2.0)
+        self.assertAlmostEqual(float(t_corr[2, 2]), float(t_true[2, 2]), places=2)
 
 
 if __name__ == "__main__":

@@ -377,7 +377,7 @@ class ROS1KuavoTransport:
         "dexhand_state": "/dexhand/state",
         "motor_error": "/sensor_data_motor/motor_error_code",
         "head_rgb": "/head_camera/color/image_raw/compressed",
-        "head_depth": "/head_camera/aligned_depth_to_color/image_raw",
+        "head_depth": "/head_camera/depth/image_raw",
         "arm_cmd": "/kuavo_arm_traj",
         "hand_cmd": "/control_robot_hand_position",
     }
