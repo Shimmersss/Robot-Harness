@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 
-from pipeline.convert.export_dataset import CAMERA_KEYS, LANGUAGE_KEY, PARTS, image_key
+from pipeline.convert.export_dataset import CAMERA_KEYS, LANGUAGE_KEY, LAYOUTS, image_key
 
 MODALITY_CONFIG = Path(__file__).with_name("leju_config.py").resolve()
 
@@ -21,10 +21,12 @@ def validate_dataset(root):
         modality = json.loads((meta / "modality.json").read_text(encoding="utf-8"))
         if info["codebase_version"] != "v2.1" or info["total_episodes"] < 1 or info["total_frames"] < 16:
             raise TrainingSetupError("请选择含至少 16 帧的 GR00T v2.1 数据集")
+        dims = {info["features"][column]["shape"][0] for column in ("observation.state", "action")}
+        parts = LAYOUTS.get(dims.pop()) if len(dims) == 1 else None
+        if parts is None:
+            raise TrainingSetupError("状态和动作必须同为 26 维，或同为手压成 1 维后的 16 维")
         for kind, column in (("state", "observation.state"), ("action", "action")):
-            if info["features"][column]["shape"] != [26]:
-                raise TrainingSetupError(f"{column} 必须是 26 维")
-            for key, (start, end) in PARTS.items():
+            for key, (start, end) in parts.items():
                 group = modality[kind][key]
                 if (group["start"], group["end"], group.get("original_key", column)) != (start, end, column):
                     raise TrainingSetupError(f"{kind}.{key} 的列或切片与 Kuavo 配置不符")

@@ -15,7 +15,11 @@ RENAME = {
     "observation.images.wrist_cam_l": "observation.images.camera2",
     "observation.images.wrist_cam_r": "observation.images.camera3",
 }
-GROUPS = {"left_arm": (0, 7), "left_hand": (7, 13), "right_arm": (13, 20), "right_hand": (20, 26)}
+# 按动作维度选分组：26 维每手 6 个手指通道，16 维每手 1 个开合量。
+LAYOUTS = {
+    26: {"left_arm": (0, 7), "left_hand": (7, 13), "right_arm": (13, 20), "right_hand": (20, 26)},
+    16: {"left_arm": (0, 7), "left_hand": (7, 8), "right_arm": (8, 15), "right_hand": (15, 16)},
+}
 
 
 def main() -> None:
@@ -31,6 +35,7 @@ def main() -> None:
     chunk = policy.config.chunk_size
     ds = LeRobotDataset("local/check", root=root, video_backend="pyav")
     actions = torch.stack([ds.hf_dataset[i]["action"] for i in range(len(ds))])
+    groups = LAYOUTS[actions.shape[1]]
     print(f"帧数 {len(ds)}，动作块长度 {chunk}，设备 {device}")
 
     for idx in (0, len(ds) // 2, len(ds) - chunk - 1):
@@ -42,7 +47,7 @@ def main() -> None:
         pred = pred.cpu()[0]
         truth = actions[idx : idx + chunk]
         err = (pred[: len(truth)] - truth).abs()
-        parts = "，".join(f"{name} {err[:, a:b].mean():.4f}" for name, (a, b) in GROUPS.items())
+        parts = "，".join(f"{name} {err[:, a:b].mean():.4f}" for name, (a, b) in groups.items())
         print(f"帧 {idx}：输出形状 {tuple(pred.shape)}，有限值 {bool(torch.isfinite(pred).all())}，平均绝对误差 {parts}")
 
 
