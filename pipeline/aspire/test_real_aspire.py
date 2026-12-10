@@ -133,7 +133,7 @@ result = {"left_target": hs["target_6"]}
         )
 
         kin = KuavoKinematicsSolver(ROBOT_XML, HAND_XML)
-        zone = TabletopSafetyZone(table_z_m=0.183, table_front_x_m=0.24, z_clearance_m=0.055, x_clearance_m=0.055)
+        zone = TabletopSafetyZone(table_z_m=0.183, table_front_x_m=0.30, z_clearance_m=0.055, x_clearance_m=0.055)
         q_start_l = np.array([0.1529, 0.0027, -0.0103, -0.3754, 0.0011, 0.0004, 0.0])
         q_start_r = np.array([0.1471, 0.0042, 0.01183, -0.37041, 0.00305, 0.00114, 0.0])
 
@@ -147,7 +147,7 @@ result = {"left_target": hs["target_6"]}
         self.assertFalse(ok_bad, "直接线性下放穿过桌沿的轨迹必须被桌面禁入区拦截")
         self.assertIn("闯入桌面禁入区", msg_bad)
 
-        # 2) 验证「先往后屈肘 -> 原地抬高越过桌面 -> 再往前伸」及逆序下放对左右双臂均 100% 零违规
+        # 2) 验证纯前后平面（无侧展 |y|<=0.36m）「往后屈肘 -> 贴身抬高 -> 前伸」及逆序下放左右双臂均 100% 零违规
         for arm, q_rest in (("left", q_start_l), ("right", q_start_r)):
             raise_seq = [q_rest] + [q for _, q in kin.plan_safe_raise_keyframes(arm)]
             lower_seq = [raise_seq[-1]] + [q for _, q in kin.plan_safe_lower_keyframes(arm, q_rest)]
@@ -156,12 +156,60 @@ result = {"left_target": hs["target_6"]}
                     wps = []
                     for i in range(25):
                         q_arm = (1.0 - i / 24.0) * a + (i / 24.0) * b
+                        pts = kin.fk_arm_check_points(arm, q_arm)
+                        for link_name, pt in pts.items():
+                            self.assertLessEqual(
+                                abs(float(pt[1])),
+                                0.36,
+                                f"{arm} {seq_name} {link_name} 侧展超限（靠墙风险）：y={pt[1]:.3f}m",
+                            )
                         if arm == "left":
                             wps.append(q_arm.tolist() + q_start_r.tolist())
                         else:
                             wps.append(q_start_l.tolist() + q_arm.tolist())
                     ok_safe, msg_safe = kin.validate_arm_trajectory_clearance(arm, wps, zone)
                     self.assertTrue(ok_safe, f"{arm} {seq_name} 安全三段轨迹不应违规：{msg_safe}")
+
+    def test_table_plane_ransac_rejects_vertical_face_and_outliers(self):
+        from pipeline.aspire.real_perception import (
+            CameraIntrinsics,
+            align_camera_extrinsics_to_table_plane,
+            kuavo_head_camera_to_base,
+        )
+
+        intr = CameraIntrinsics(fx=367.0, fy=367.0, cx=320.0, cy=240.0, width=640, height=480)
+        t_true = kuavo_head_camera_to_base(0.0, 0.0, base_tilt_deg=53.0, head_rotation_180=True)
+        t_raw = kuavo_head_camera_to_base(0.0, 0.0, base_tilt_deg=7.5, head_rotation_180=True)
+        t_raw[:3, 3] = t_true[:3, 3]
+        cam_o = t_true[:3, 3]
+
+        # 生成水平桌面 (z=0.17) + 20% 立面离群点 (x=0.35) 的合成深度图
+        depth_mm = np.zeros((480, 640), dtype=np.uint16)
+        ys, xs = np.mgrid[120:320, 180:460]
+        rays_opt = np.stack([(xs - intr.cx) / intr.fx, (ys - intr.cy) / intr.fy, np.ones_like(xs, dtype=np.float64)], axis=-1)
+        rays_base = rays_opt @ t_true[:3, :3].T
+        # 水平桌面交点
+        t_plane = (0.17 - cam_o[2]) / rays_base[..., 2]
+        valid = (t_plane > 0.3) & (t_plane < 1.8)
+        depth_mm[120:320, 180:460][valid] = np.round(t_plane[valid] * 1000.0).astype(np.uint16)
+        # 在底部 35 行注入竖直桌沿立面离群点 (x=0.65)
+        t_vert = (0.65 - cam_o[0]) / np.where(np.abs(rays_base[165:200, :, 0]) > 1e-4, rays_base[165:200, :, 0], 1.0)
+        v_ok = (t_vert > 0.3) & (t_vert < 1.8)
+        self.assertGreater(int(v_ok.sum()), 200)
+        depth_mm[285:320, 180:460][v_ok] = np.round(t_vert[v_ok] * 1000.0).astype(np.uint16)
+
+        mask_mixed = np.zeros((480, 640), dtype=bool)
+        mask_mixed[120:320, 180:460] = True
+        _, info = align_camera_extrinsics_to_table_plane(depth_mm, mask_mixed, intr, t_raw, depth_scale=0.001)
+        self.assertAlmostEqual(info["table_z_base_m"], 0.17, delta=0.01)
+        self.assertAlmostEqual(info["corrected_pitch_down_deg"], 53.0, delta=1.0)
+        self.assertLess(info["plane_rms_mm"], 3.0)
+
+        # 纯立面掩码必须被法向校正角/下俯角合理性检查直接拒绝
+        mask_vert_only = np.zeros((480, 640), dtype=bool)
+        mask_vert_only[285:320, 180:460] = True
+        with self.assertRaisesRegex(RuntimeError, "误拟合立面"):
+            align_camera_extrinsics_to_table_plane(depth_mm, mask_vert_only, intr, t_raw, depth_scale=0.001)
 
 
 if __name__ == "__main__":

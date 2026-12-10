@@ -169,12 +169,19 @@ def align_camera_extrinsics_to_table_plane(
     min_depth_m: float = 0.25,
     max_depth_m: float = 2.0,
     min_points: int = 100,
+    ransac_threshold_m: float = 0.010,
+    ransac_iters: int = 80,
+    max_plane_rms_mm: float = 15.0,
+    min_pitch_down_deg: float | None = 10.0,
+    max_pitch_down_deg: float | None = 85.0,
+    max_correction_angle_deg: float | None = 75.0,
 ) -> tuple[np.ndarray, dict]:
     """用水平桌面深度点云的法向量校正线上 TF 的相机俯仰/横滚偏差（不动原厂 TF 节点）。
 
     实机（2026-12-10）核验发现线上 `/head_camera_calibrated_mount` 下俯角比真实相机少约 +45.7°；
-    本函数通过 SVD 拟合水平桌面在相机光学坐标系中的法向量，将 `raw_camera_to_base` 旋转至与
-    `base_link +Z` 严格垂直，同时保留相机原点位置与水平航向角。
+    本函数先用确定性 RANSAC 剔除桌沿立面或桌面杂物离群点，再用内点 SVD 拟合水平桌面在相机光学
+    坐标系中的法向量，将 `raw_camera_to_base` 旋转至与 `base_link +Z` 严格垂直，同时保留相机
+    原点位置与水平航向角，并对平面残差与校正后俯角做硬性合理性检查。
     """
     t_raw = np.asarray(raw_camera_to_base, dtype=np.float64).copy()
     if t_raw.shape != (4, 4) or not np.all(np.isfinite(t_raw)):
@@ -198,14 +205,44 @@ def align_camera_extrinsics_to_table_plane(
 
     z = depth_m[ys, xs]
     pts_opt = np.stack([(xs.astype(np.float64) - cx) * z / fx, (ys.astype(np.float64) - cy) * z / fy, z], axis=1)
-    mean_p = pts_opt.mean(axis=0)
-    _, _, vt = np.linalg.svd(pts_opt - mean_p, full_matrices=False)
+
+    # 确定性 RANSAC：过滤掉意外落入 ROI 的桌沿立面或杂物离群点
+    inlier_pts = pts_opt
+    if ransac_iters > 0 and pts_opt.shape[0] >= max(min_points, 12):
+        rng = np.random.default_rng(42)
+        if pts_opt.shape[0] > 4000:
+            sub_idx = rng.choice(pts_opt.shape[0], size=4000, replace=False)
+            pts_sub = pts_opt[sub_idx]
+        else:
+            pts_sub = pts_opt
+        n_sub = pts_sub.shape[0]
+        best_count = -1
+        best_model: tuple[np.ndarray, float] | None = None
+        for _ in range(int(ransac_iters)):
+            tri = pts_sub[rng.choice(n_sub, size=3, replace=False)]
+            n_cand = np.cross(tri[1] - tri[0], tri[2] - tri[0])
+            norm = float(np.linalg.norm(n_cand))
+            if norm < 1e-6:
+                continue
+            n_cand = n_cand / norm
+            d_cand = -float(np.dot(n_cand, tri[0]))
+            cnt = int(np.count_nonzero(np.abs(pts_sub @ n_cand + d_cand) <= ransac_threshold_m))
+            if cnt > best_count:
+                best_count = cnt
+                best_model = (n_cand, d_cand)
+        if best_model is not None:
+            n_cand, d_cand = best_model
+            inlier_mask = np.abs(pts_opt @ n_cand + d_cand) <= ransac_threshold_m
+            if int(np.count_nonzero(inlier_mask)) >= min_points:
+                inlier_pts = pts_opt[inlier_mask]
+
+    mean_p = inlier_pts.mean(axis=0)
+    _, _, vt = np.linalg.svd(inlier_pts - mean_p, full_matrices=False)
     n_opt = vt[-1]
-    # 桌面朝上，法向量转到 raw base_link 后应与 +Z 呈锐角
-    n_base_raw = t_raw[:3, :3] @ n_opt
-    if n_base_raw[2] < 0:
+    # 相机只能看到水平桌面的上表面：在相机光学坐标系中，法向量必须朝向相机原点（即与视线向量 mean_p 呈钝角）
+    if float(np.dot(n_opt, mean_p)) > 0.0:
         n_opt = -n_opt
-        n_base_raw = -n_base_raw
+    n_base_raw = t_raw[:3, :3] @ n_opt
     n_base_raw = n_base_raw / max(1e-12, float(np.linalg.norm(n_base_raw)))
 
     target_z = np.array([0.0, 0.0, 1.0], dtype=np.float64)
@@ -229,14 +266,36 @@ def align_camera_extrinsics_to_table_plane(
     t_corr = t_raw.copy()
     t_corr[:3, :3] = r_align @ t_raw[:3, :3]
 
-    plane_residuals = (pts_opt - mean_p) @ n_opt
-    pts_base_corr = pts_opt @ t_corr[:3, :3].T + t_corr[:3, 3]
+    plane_residuals = (inlier_pts - mean_p) @ n_opt
+    plane_rms_mm = float(np.sqrt(np.mean(plane_residuals**2))) * 1000.0
+    correction_angle_deg = math.degrees(angle)
+    corrected_pitch_down_deg = math.degrees(math.asin(max(-1.0, min(1.0, float(-t_corr[2, 2])))))
+    if plane_rms_mm > max_plane_rms_mm:
+        raise RuntimeError(
+            f"桌面平面拟合残差过大：{plane_rms_mm:.2f} mm > {max_plane_rms_mm:.1f} mm（请检查 table_mask 是否混入立面/物体）"
+        )
+    if max_correction_angle_deg is not None and correction_angle_deg > max_correction_angle_deg:
+        raise RuntimeError(
+            f"桌面法向校正角过大：{correction_angle_deg:.2f}° > {max_correction_angle_deg:.1f}°（疑似误拟合立面而非水平桌面）"
+        )
+    if min_pitch_down_deg is not None and corrected_pitch_down_deg < min_pitch_down_deg:
+        raise RuntimeError(
+            f"校正后相机下俯角异常：{corrected_pitch_down_deg:.2f}° < {min_pitch_down_deg:.1f}°（疑似误拟合立面而非水平桌面）"
+        )
+    if max_pitch_down_deg is not None and corrected_pitch_down_deg > max_pitch_down_deg:
+        raise RuntimeError(
+            f"校正后相机下俯角异常：{corrected_pitch_down_deg:.2f}° > {max_pitch_down_deg:.1f}°"
+        )
+
+    pts_base_corr = inlier_pts @ t_corr[:3, :3].T + t_corr[:3, 3]
     info = {
-        "table_points": int(pts_opt.shape[0]),
-        "correction_angle_deg": round(math.degrees(angle), 2),
+        "table_points": int(inlier_pts.shape[0]),
+        "total_points": int(pts_opt.shape[0]),
+        "inlier_ratio": round(float(inlier_pts.shape[0]) / max(1, int(pts_opt.shape[0])), 3),
+        "correction_angle_deg": round(correction_angle_deg, 2),
         "raw_pitch_down_deg": round(math.degrees(math.asin(max(-1.0, min(1.0, float(-t_raw[2, 2]))))), 2),
-        "corrected_pitch_down_deg": round(math.degrees(math.asin(max(-1.0, min(1.0, float(-t_corr[2, 2]))))), 2),
-        "plane_rms_mm": round(float(np.sqrt(np.mean(plane_residuals**2))) * 1000.0, 2),
+        "corrected_pitch_down_deg": round(corrected_pitch_down_deg, 2),
+        "plane_rms_mm": round(plane_rms_mm, 2),
         "table_z_base_m": round(float(np.median(pts_base_corr[:, 2])), 4),
     }
     return t_corr, info

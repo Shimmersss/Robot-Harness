@@ -99,7 +99,7 @@ class TabletopSafetyZone:
     """
 
     table_z_m: float = 0.183
-    table_front_x_m: float = 0.24
+    table_front_x_m: float = 0.30
     z_clearance_m: float = 0.055
     x_clearance_m: float = 0.055
 
@@ -116,11 +116,12 @@ class TabletopSafetyZone:
         return True, ""
 
 
-# 经 FK 全连杆零碰撞验证的「先往后屈肘 -> 原地抬高越过桌面 -> 再往前伸」真机安全过渡关键帧（弧度）
+# 经 FK 全连杆零碰撞 + 零侧展（|y| <= 0.35 m，仅比肩宽多 5.6 cm，适配右侧靠墙）验证的
+# 纯前后平面「先往后深度屈肘 -> 贴身前摆抬高 -> 高空前伸」真机安全过渡关键帧（弧度）
 _LEFT_SAFE_TRANSIT = {
-    "tuck_back": np.array([0.85, 0.35, 1.10, -1.95, 0.0, 0.0, 0.0], dtype=np.float64),
-    "lift_behind": np.array([0.85, 1.05, 1.10, -2.15, 0.0, 0.0, 0.0], dtype=np.float64),
-    "reach_high": np.array([-0.65, 0.35, -0.20, -1.75, 0.0, 0.0, 0.0], dtype=np.float64),
+    "tuck_back": np.array([1.00, 0.12, 0.00, -2.40, 0.0, 0.0, 0.0], dtype=np.float64),
+    "lift_behind": np.array([-0.70, 0.20, 0.00, -2.40, 0.0, 0.0, 0.0], dtype=np.float64),
+    "reach_high": np.array([-0.65, 0.15, -0.10, -1.70, 0.0, 0.0, 0.0], dtype=np.float64),
 }
 _MIRROR_L_TO_R = np.array([1.0, -1.0, -1.0, 1.0, -1.0, 1.0, -1.0], dtype=np.float64)
 SAFE_TRANSIT_QPOS: dict[str, dict[str, np.ndarray]] = {
