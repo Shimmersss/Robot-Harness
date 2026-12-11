@@ -4,6 +4,7 @@
 
 # 数据、训练产物
 datasets/
+kuravo_bags/
 runs/
 *.bag
 *.bag.active

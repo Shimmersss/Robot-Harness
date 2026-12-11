@@ -557,8 +557,10 @@ class Handler(BaseHTTPRequestHandler):
                 run_id = parse_qs(url.query).get("run", [""])[0]
                 self.send_video(aspire_workspace.replay_video(ROOT, run_id))
             elif url.path == "/api/aspire/cube-grid":
-                run_id = parse_qs(url.query).get("run", [""])[0]
-                self.send_data(aspire_workspace.cube_summary_grid(ROOT, run_id), "image/jpeg")
+                query = parse_qs(url.query)
+                run_id = query.get("run", [""])[0]
+                mode = query.get("mode", ["cube_loop"])[0]
+                self.send_data(aspire_workspace.cube_summary_grid(ROOT, run_id, mode=mode), "image/jpeg")
             elif url.path == "/assets/kuavo-s45/meshes.bin":
                 asset = WEB / "assets/kuavo-s45/meshes.bin.gz"
                 self.send_data(asset.read_bytes(), "application/octet-stream", encoding="gzip")

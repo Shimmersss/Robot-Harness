@@ -14,8 +14,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import threading
 import time
-from typing import Callable, Protocol, Sequence
+from typing import Any, Callable, Protocol, Sequence
 
 from pipeline.aspire.qiangnao_mapping import (
     normalized_open_to_qiangnao_6,
@@ -355,3 +356,147 @@ class KuavoRealBridge:
         if side == "left":
             return self.set_physical_hands(cmd_6, phys_r, require_camera=require_camera)
         return self.set_physical_hands(phys_l, cmd_6, require_camera=require_camera)
+
+
+class ROS1KuavoTransport:
+    """Kuavo 4 Pro ROS1 传输适配器（惰性加载 rospy，默认只读互锁 `read_only=True`）。
+
+    订阅话题：
+    - `/sensors_data_raw` -> `joint_data.joint_q[12:26]` (14 维双臂弧度)
+    - `/dexhand/state` -> `position[:12]` (12 维 0–100，ROS 原始顺序)
+    - `/sensor_data_motor/motor_error_code` -> `data` (28 维电机故障码)
+    - `/head_camera/color/image_raw/compressed` & `/head_camera/aligned_depth_to_color/image_raw`
+
+    发布话题（仅在 `read_only=False` 且上层 `KuavoRealBridge` 放行时才创建和发送）：
+    - `/kuavo_arm_traj` (`sensor_msgs/JointState`, position 单位为度)
+    - `/control_robot_hand_position` (`kuavo_msgs/robotHandPosition`, uint8[6] × 2)
+    """
+
+    DEFAULT_TOPICS = {
+        "sensors": "/sensors_data_raw",
+        "dexhand_state": "/dexhand/state",
+        "motor_error": "/sensor_data_motor/motor_error_code",
+        "head_rgb": "/head_camera/color/image_raw/compressed",
+        "head_depth": "/head_camera/depth/image_raw",
+        "left_wrist_rgb": "/left_wrist_camera/color/image_raw/compressed",
+        "right_wrist_rgb": "/right_wrist_camera/color/image_raw/compressed",
+        "arm_cmd": "/kuavo_arm_traj",
+        "hand_cmd": "/control_robot_hand_position",
+    }
+
+    def __init__(
+        self,
+        *,
+        read_only: bool = True,
+        topics: dict[str, str] | None = None,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
+        self.read_only = bool(read_only)
+        self.topics = {**self.DEFAULT_TOPICS, **(topics or {})}
+        self._clock = clock or time.time
+        self._lock = threading.Lock()
+        self._arm_state: StreamSample | None = None
+        self._dexhand_state: StreamSample | None = None
+        self._motor_error: StreamSample | None = None
+        self._head_rgb: StreamSample | None = None
+        self._head_depth: StreamSample | None = None
+        self._arm_pub: Any = None
+        self._hand_pub: Any = None
+        self._arm_msg_cls: Any = None
+        self._hand_msg_cls: Any = None
+        self._subscribers: list[Any] = []
+
+    def _msg_stamp(self, msg: Any) -> float:
+        header = getattr(msg, "header", None)
+        stamp = getattr(header, "stamp", None)
+        if stamp is not None and hasattr(stamp, "to_sec"):
+            sec = float(stamp.to_sec())
+            if math.isfinite(sec) and sec > 0.0:
+                return sec
+        return float(self._clock())
+
+    def on_sensors_msg(self, msg: Any) -> None:
+        q = list(msg.joint_data.joint_q[12:26])
+        if len(q) != 14:
+            return
+        with self._lock:
+            self._arm_state = StreamSample(self._msg_stamp(msg), [float(v) for v in q])
+
+    def on_dexhand_msg(self, msg: Any) -> None:
+        pos = list(msg.position[:12])
+        if len(pos) != 12:
+            return
+        with self._lock:
+            self._dexhand_state = StreamSample(self._msg_stamp(msg), [float(v) for v in pos])
+
+    def on_motor_error_msg(self, msg: Any) -> None:
+        codes = list(getattr(msg, "data", msg))
+        with self._lock:
+            self._motor_error = StreamSample(self._msg_stamp(msg), [float(v) for v in codes])
+
+    def on_head_rgb_msg(self, msg: Any) -> None:
+        with self._lock:
+            self._head_rgb = StreamSample(self._msg_stamp(msg), msg)
+
+    def on_head_depth_msg(self, msg: Any) -> None:
+        with self._lock:
+            self._head_depth = StreamSample(self._msg_stamp(msg), msg)
+
+    def connect_ros1(self, *, subscribe_camera: bool = True) -> None:
+        """连接到本地 ROS1 Master；未安装 rospy 时抛出清晰的 RuntimeError。"""
+        try:
+            import rospy
+            from kuavo_msgs.msg import robotHandPosition, sensorsData
+            from sensor_msgs.msg import CompressedImage, Image, JointState
+            from std_msgs.msg import Float64MultiArray
+        except ImportError as exc:
+            raise RuntimeError(f"当前环境未安装 ROS1/kuavo_msgs，无法连接真机总线：{exc}") from exc
+
+        self._subscribers = [
+            rospy.Subscriber(self.topics["sensors"], sensorsData, self.on_sensors_msg, queue_size=1),
+            rospy.Subscriber(self.topics["dexhand_state"], JointState, self.on_dexhand_msg, queue_size=1),
+            rospy.Subscriber(self.topics["motor_error"], Float64MultiArray, self.on_motor_error_msg, queue_size=1),
+        ]
+        if subscribe_camera:
+            self._subscribers.extend(
+                [
+                    rospy.Subscriber(self.topics["head_rgb"], CompressedImage, self.on_head_rgb_msg, queue_size=1),
+                    rospy.Subscriber(self.topics["head_depth"], Image, self.on_head_depth_msg, queue_size=1),
+                ]
+            )
+        if not self.read_only:
+            self._arm_msg_cls = JointState
+            self._hand_msg_cls = robotHandPosition
+            self._arm_pub = rospy.Publisher(self.topics["arm_cmd"], JointState, queue_size=1)
+            self._hand_pub = rospy.Publisher(self.topics["hand_cmd"], robotHandPosition, queue_size=1)
+
+    def read_snapshot(self) -> KuavoLiveSnapshot:
+        with self._lock:
+            return KuavoLiveSnapshot(
+                now_s=float(self._clock()),
+                arm_state=self._arm_state,
+                dexhand_state=self._dexhand_state,
+                motor_error_code=self._motor_error,
+                head_rgb=self._head_rgb,
+                head_depth=self._head_depth,
+            )
+
+    def publish_arm_deg(self, joints_14_deg: list[float]) -> None:
+        if self.read_only:
+            raise PermissionError("ROS1KuavoTransport 处于只读模式（read_only=True），禁止下发手臂指令")
+        if self._arm_pub is None or self._arm_msg_cls is None:
+            raise RuntimeError("手臂发布器尚未初始化，请先调用 connect_ros1()")
+        msg = self._arm_msg_cls()
+        msg.name = [f"arm_joint_{i + 1}" for i in range(14)]
+        msg.position = [float(v) for v in joints_14_deg]
+        self._arm_pub.publish(msg)
+
+    def publish_hand_u8(self, ros_left_6: list[int], ros_right_6: list[int]) -> None:
+        if self.read_only:
+            raise PermissionError("ROS1KuavoTransport 处于只读模式（read_only=True），禁止下发灵巧手指令")
+        if self._hand_pub is None or self._hand_msg_cls is None:
+            raise RuntimeError("灵巧手发布器尚未初始化，请先调用 connect_ros1()")
+        msg = self._hand_msg_cls()
+        msg.left_hand_position = [int(v) for v in ros_left_6]
+        msg.right_hand_position = [int(v) for v in ros_right_6]
+        self._hand_pub.publish(msg)
