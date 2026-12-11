@@ -1,5 +1,26 @@
 # WORKLOG
 
+## 2026-12-11 · 双臂 6 点直腕手眼精标定、右臂靠墙侧全自主「方块入盒」及移位盲测连成！
+
+- **双臂 6 点直腕高空手眼联合标定与四项关键实机发现**：
+  - 复盘 12-10 右臂第 5 步 A–F 试跑，先后定位两项根因：（1）强脑手大拇指在 `[65, 85]` 行程过浅、需对齐同机遥操包 `A4` 下发满程闭合 `[100, 100, 100, 100, 100, 100]`，且**下降全程必须保持全张 `[0, 0, 0, 0, 0, 0]`、手臂到位停稳后再先对掌 `[0, 100, 0, 0, 0, 0]` 后捏紧**，避免掌心朝下时大拇指提前往下折；（2）12-10 单侧左手标定带入 `j6 = +0.35`（反向手腕轴）导致拟合出 `Δyaw = +14.9°` 假偏角，外推到右侧放大成 10–17 cm 误差。
+  - 经用户确认执行**双臂 6 点直腕高空标定**（先左 3 点、再右 3 点，全程 `j6 = j7 = 0`、`max |y| ≤ 0.349 m`、158 s、0 故障并自动恢复 `arm_ctrl_mode = 1`），核验左右双臂 FK 与实机 `/tf` 均吻合至 **`0.00–0.24 mm`**。
+  - **纯 2D 轮廓 6 点联合拟合 + 深度尺度发现**：采用不依赖深度数值的 6 姿态 2D 骨架轮廓联合解算，左右 6 帧肘—腕—掌骨架全部亚厘米压合中轴线，解得全局外参 `origin = [0.118, 0.000, 0.697] m`、下俯 `51.92°`、航向 `+3.54°`、滚转 `-0.18°`；再以纯 2D 几何真实距离反核 `/head_camera/depth/image_raw`，实测头部深度存在 **`depth_scale = 1.1205`** 的系统尺度偏小，补偿后整张桌面高度标准差降至 **`2.26 mm`**（`table_z = 0.0884 m`）。新标定已落盘至 `runs/aspire/calibration/head_camera_to_base_calibrated.json`。
+  - **腕相机近景自诊断揪出两项通用几何规律**：（1）深度相机只看到 5.5 cm 方块朝向镜头的前表面，需沿相机视线补 `+2.6 cm` 至块心；（2）仿真默认 `r_grasp_tcp` 位于腕部局部 `[-0.020, +0.040, -0.148]`（偏小指侧约 3.5 cm），修正为真实「拇指-食指-中指」三指对捏中心 **`[+0.015, ±0.040, -0.138]`** 并锚定 `grasp_z = table_z + 2.0 cm` 后，腕相机实拍方块严丝合缝卡在三指正中央。
+- **第 6 步与第 7 步 D（全自主右臂靠墙侧「泡棉方块入盒」两次实机成功，全程零人工报偏差！）**：
+  - **第 6 步（右侧黑叉）**：仅靠头部 RGB-D + 新双臂外参自主识别方块 `[0.515, -0.346, 0.114]` 与纸盒 `[0.582, -0.022]`，零人工报数一次流畅完成「零侧展抬臂 → 到位两段式抓块 → 高举入盒 → 安全回垂恢复 `arm_ctrl_mode = 1`」（103 s，0 故障，`min_y = -0.358 m` 安全避墙，自主视觉自检 `466 -> 0` 通过）。
+  - **第 7 步盲测（用户任意移近方块 + 纸盒被挪至桌面左侧）**：第 7 步 A/B 机器人通过自检与右腕近景相机自主诊断出近端反光与 `r_grasp_tcp` 偏小指问题，自动应用 HSV 光照鲁棒检测 + 视线面心补偿 + 真实三指对捏中心；第 7 步 D 在方块与纸盒均不在原位的情况下，**全自动重定位移位后的方块与左侧纸盒，三指死死捏中方块（反馈 `[85, 90, 73, 76, 73, 89]`）并精准投入移位后的纸盒中央**（100 s，0 故障，`min_y = -0.358 m`，自主自检 `2439 -> 337` 通过）。
+- **实机验证成果正式收口入库**：
+  - `pipeline/aspire/real_perception.py`：新增 `load_camera_calibration_full()` 支持读取 `depth_scale` / `table_z_base_m`；优化 `CalibratedColorSegmenter` 橙色方块 HSV 阈值以兼容强顶光；`RealScenePerception.locate_object()` 新增 `surface_ray_offset_m` 视线面心补偿。
+  - `pipeline/aspire/kuavo_real_aspire.py`：正式固化 `REAL_PINCH_LOCAL_OFFSET`、`REAL_HAND_OPEN` / `REAL_HAND_PRE_OPPOSE` / `REAL_HAND_CUBE_PINCH`，新增 `KuavoKinematicsSolver.fk_pinch_pose()` 与 `solve_straight_wrist_pinch_ik()`（锁死直腕 `j6=j7=0`、掌心朝下、抑制手指上翘、右臂靠墙限位 `j2 >= -0.24`）。
+  - `pipeline/aspire/kuavo_real_bridge.py`：`ROS1KuavoTransport.DEFAULT_TOPICS` 补充双腕相机彩色话题。
+  - `pipeline/aspire/test_real_aspire.py`：新增 `test_calibration_full_depth_scale_and_surface_ray_offset` 与 `test_straight_wrist_pinch_ik_bimanual_and_wall_safe`。
+- **已验证**：
+  - `test_real_bridge.py` + `test_real_aspire.py` **20/20 全部通过**，`py_compile` 与 `git diff --check` 通过；
+  - 实机验证双臂 6 点直腕手眼精标定、右臂靠墙侧全自主「泡棉方块入盒」（第 6 步）以及方块/纸盒双移位盲测入盒（第 7 步 D），全程 0 电机故障、0 碰墙/碰桌/碰盒。
+- **尚未验证**：
+  - 用 DeepSeek 在线驱动 `KuavoRealAspireAdapter` 直接执行真机多轮自进化闭环、连续 10 轮左右随机摆位成功率统计，以及后续叠衣服长程多步任务尚未实机测试。
+
 ## 2026-12-10 · 实机零侧展双臂抬放、4 点 RGB-D 手眼精标定与首次纯 ASPIRE 实机「泡棉方块入盒」成功！
 
 - **第 3 步 C/D（人工关卡 · 零侧展纯前后平面抬放双臂实测通过）**：

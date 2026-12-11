@@ -301,8 +301,8 @@ def align_camera_extrinsics_to_table_plane(
     return t_corr, info
 
 
-def load_camera_calibration(path: Path) -> tuple[CameraIntrinsics, np.ndarray]:
-    """从 JSON 手眼标定文件加载相机内参与 `camera_to_base` 4×4 外参矩阵。"""
+def load_camera_calibration_full(path: Path) -> tuple[CameraIntrinsics, np.ndarray, dict]:
+    """从 JSON 手眼标定文件加载内参、`camera_to_base` 外参及扩展元数据（如 `depth_scale`、`table_z_base_m`）。"""
     payload = json.loads(Path(path).read_text(encoding="utf-8"))
     intr = CameraIntrinsics(
         fx=float(payload["fx"]),
@@ -315,6 +315,20 @@ def load_camera_calibration(path: Path) -> tuple[CameraIntrinsics, np.ndarray]:
     ext = np.asarray(payload["camera_to_base"], dtype=np.float64)
     if ext.shape != (4, 4) or not np.all(np.isfinite(ext)):
         raise ValueError("camera_to_base 必须为有限 4×4 齐次矩阵")
+    meta = {
+        "depth_scale": float(payload.get("depth_scale", 1.0)),
+        "table_z_base_m": float(payload["table_z_base_m"]) if "table_z_base_m" in payload else None,
+        "pitch_down_deg": float(payload["pitch_down_deg"]) if "pitch_down_deg" in payload else None,
+        "yaw_deg": float(payload["yaw_deg"]) if "yaw_deg" in payload else None,
+        "roll_deg": float(payload["roll_deg"]) if "roll_deg" in payload else None,
+        "method": payload.get("method"),
+    }
+    return intr, ext, meta
+
+
+def load_camera_calibration(path: Path) -> tuple[CameraIntrinsics, np.ndarray]:
+    """从 JSON 手眼标定文件加载相机内参与 `camera_to_base` 4×4 外参矩阵。"""
+    intr, ext, _ = load_camera_calibration_full(path)
     return intr, ext
 
 
@@ -402,8 +416,8 @@ class CalibratedColorSegmenter:
         h, s, v = _rgb_to_hsv(arr)
         key = prompt.strip().lower()
         if any(tok in key for tok in ("foam", "block", "cube", "orange", "方块", "泡棉")):
-            # 高饱和橙色泡棉方块：H in [8°, 42°], S >= 0.48, V >= 0.30
-            mask = (h >= 8.0) & (h <= 42.0) & (s >= 0.48) & (v >= 0.30)
+            # 橙色泡棉方块：兼容近端强顶光泛白（S >= 0.31）与侧影暗面（V >= 0.30）
+            mask = (h >= 6.0) & (h <= 42.0) & (s >= 0.31) & (v >= 0.30)
         elif any(tok in key for tok in ("box", "cardboard", "bin", "纸盒", "盒")):
             # 浅棕瓦楞纸盒：H in [20°, 50°], 中低饱和度 S in [0.18, 0.52], V in [0.28, 0.85]
             mask = (h >= 20.0) & (h <= 50.0) & (s >= 0.18) & (s <= 0.52) & (v >= 0.28) & (v <= 0.85)
@@ -476,6 +490,7 @@ class RealScenePerception:
         prompt: str,
         *,
         depth_scale: float = 1.0,
+        surface_ray_offset_m: float = 0.0,
     ) -> DetectedObject3D:
         mask, conf = self.segmenter.segment(rgb, prompt)
         pts = depth_mask_to_base_points(
@@ -502,6 +517,12 @@ class RealScenePerception:
         bbox_min = inliers.min(axis=0)
         bbox_max = inliers.max(axis=0)
         center = np.median(inliers, axis=0)
+        if float(surface_ray_offset_m) != 0.0:
+            cam_origin = np.asarray(camera_to_base, dtype=np.float64)[:3, 3]
+            ray = center - cam_origin
+            ray_norm = float(np.linalg.norm(ray))
+            if ray_norm > 1e-6:
+                center = center + float(surface_ray_offset_m) * (ray / ray_norm)
         size_xyz = np.maximum(bbox_max - bbox_min, 1e-3)
         top_z = float(np.quantile(inliers[:, 2], 0.95))
         return DetectedObject3D(

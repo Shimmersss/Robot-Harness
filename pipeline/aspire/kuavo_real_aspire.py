@@ -129,6 +129,18 @@ SAFE_TRANSIT_QPOS: dict[str, dict[str, np.ndarray]] = {
     "right": {k: v * _MIRROR_L_TO_R for k, v in _LEFT_SAFE_TRANSIT.items()},
 }
 
+# 2026-12-11 真机腕相机实测标定的「拇指-食指-中指」真实三指对捏中心（位于 zarm_{l,r}7_link 局部坐标系）
+# 说明：仿真默认 r_grasp_tcp 为 [-0.020, +0.040, -0.148]（偏小指侧约 3.5 cm），改为 +0.015 可令三指对捏正中方块
+REAL_PINCH_LOCAL_OFFSET: dict[str, np.ndarray] = {
+    "left": np.array([0.015, -0.040, -0.138], dtype=np.float64),
+    "right": np.array([0.015, 0.040, -0.138], dtype=np.float64),
+}
+
+# 真机实测验证的两段式安全抓取手型（下降全程全张，到位后先对掌再闭合，避免掌心朝下时提前折拇指）
+REAL_HAND_OPEN: tuple[int, ...] = (0, 0, 0, 0, 0, 0)
+REAL_HAND_PRE_OPPOSE: tuple[int, ...] = (0, 100, 0, 0, 0, 0)
+REAL_HAND_CUBE_PINCH: tuple[int, ...] = (100, 100, 100, 100, 100, 100)
+
 
 class KuavoKinematicsSolver:
     """基于 Kuavo v45+v49 MJCF 的纯运动学正/逆解器（无物理步进，面向真机规划与离线 Dry-Run）。"""
@@ -300,6 +312,80 @@ class KuavoKinematicsSolver:
 
         ok = best_pos_err <= max(tolerance, 0.018) and best_rot_err <= 0.38
         return ok, best_q, best_pos_err
+
+    def fk_pinch_pose(self, arm: str, q_7: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+        """计算单臂在 `base_link` 下的真实三指对捏中心、腕部位置、腕部姿态矩阵及手指卷曲法向 Z 分量。"""
+        side = _normalize_arm(arm)
+        mujoco.mj_resetData(self.model, self.data)
+        self.data.qpos[self.arm_qpos[side]] = np.asarray(q_7, dtype=np.float64)
+        mujoco.mj_forward(self.model, self.data)
+        bp, br = self._base_transform()
+        tag = "l" if side == "left" else "r"
+        wrist_body = self.data.body(f"zarm_{tag}7_link")
+        p_wrist = br.T @ (wrist_body.xpos - bp)
+        r_wrist = br.T @ wrist_body.xmat.reshape(3, 3)
+        p_pinch = p_wrist + r_wrist @ REAL_PINCH_LOCAL_OFFSET[side]
+        # 左手手指卷曲法向为 -Y_local，右手为 +Y_local；掌心正朝下时 curl_nz ≈ -1.0
+        curl_nz = float(-r_wrist[2, 1]) if side == "left" else float(r_wrist[2, 1])
+        return p_pinch, p_wrist, r_wrist, curl_nz
+
+    def solve_straight_wrist_pinch_ik(
+        self,
+        arm: str,
+        target_xyz: np.ndarray,
+        seed_q_7: np.ndarray,
+        *,
+        wall_safe_right_j2_min: float = -0.24,
+        want_down_pitch: float = -0.10,
+        tolerance: float = 0.015,
+        max_iters: int = 120,
+    ) -> tuple[bool, np.ndarray, float, dict[str, float]]:
+        """真机验证的直腕 5-DoF（锁死 j6=j7=0）掌心朝下三指对捏逆解器。
+
+        - 锁死 j6=0、j7=0：规避真机手腕 j6 符号与 biped_s45.xml 反向导致的 ~10 cm 偏移；
+        - 强制真掌心朝下（左臂 j5<0、右臂 j5>0，curl_nz ≈ -0.98）并惩罚手指上翘；
+        - 右臂默认限制肩外展 j2 >= -0.24 rad，保证右侧靠墙安全余量（|y| <= 0.36 m）。
+        """
+        side = _normalize_arm(arm)
+        tgt = np.asarray(target_xyz, dtype=np.float64)
+        if tgt.shape != (3,) or not np.all(np.isfinite(tgt)):
+            raise ValueError("target_xyz 必须为 3 维有限坐标")
+        limits = self.arm_limits[side]
+        if side == "left":
+            lo = np.maximum(limits[0, :5], np.array([-2.2, -0.05, -1.50, -2.5, -1.45]))
+            hi = np.minimum(limits[1, :5], np.array([1.2, 0.52, 0.60, -0.15, -0.25]))
+        else:
+            lo = np.maximum(limits[0, :5], np.array([-2.2, float(wall_safe_right_j2_min), -0.60, -2.5, 0.25]))
+            hi = np.minimum(limits[1, :5], np.array([1.2, 0.20, 1.50, -0.15, 1.45]))
+        q_seed5 = np.clip(np.asarray(seed_q_7, dtype=np.float64)[:5], lo + 1e-4, hi - 1e-4)
+
+        def residual(q5: np.ndarray) -> np.ndarray:
+            q7 = np.array([q5[0], q5[1], q5[2], q5[3], q5[4], 0.0, 0.0], dtype=np.float64)
+            p_pinch, _, r_wrist, curl_nz = self.fk_pinch_pose(side, q7)
+            fing_z = float(-r_wrist[2, 2])
+            up_pen = max(0.0, fing_z) * 18.0
+            return np.concatenate(
+                [
+                    (p_pinch - tgt) * 150.0,
+                    np.array([(curl_nz - (-0.98)) * 7.0, (fing_z - float(want_down_pitch)) * 4.0, up_pen]),
+                    (q5 - q_seed5) * 0.08,
+                ]
+            )
+
+        sol = least_squares(residual, q_seed5, bounds=(lo, hi), max_nfev=max_iters)
+        q7 = np.array([*sol.x, 0.0, 0.0], dtype=np.float64)
+        p_pinch, p_wrist, r_wrist, curl_nz = self.fk_pinch_pose(side, q7)
+        pos_err = float(np.linalg.norm(p_pinch - tgt))
+        pts = self.fk_arm_check_points(side, q7)
+        max_abs_y = max(abs(float(v[1])) for v in pts.values())
+        info = {
+            "pos_err_m": pos_err,
+            "curl_nz": curl_nz,
+            "fing_z": float(-r_wrist[2, 2]),
+            "wrist_z_m": float(p_wrist[2]),
+            "max_abs_y_m": max_abs_y,
+        }
+        return pos_err <= tolerance, q7, pos_err, info
 
 
 class KuavoRealAspireAdapter:

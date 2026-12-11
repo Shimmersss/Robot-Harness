@@ -378,6 +378,8 @@ class ROS1KuavoTransport:
         "motor_error": "/sensor_data_motor/motor_error_code",
         "head_rgb": "/head_camera/color/image_raw/compressed",
         "head_depth": "/head_camera/depth/image_raw",
+        "left_wrist_rgb": "/left_wrist_camera/color/image_raw/compressed",
+        "right_wrist_rgb": "/right_wrist_camera/color/image_raw/compressed",
         "arm_cmd": "/kuavo_arm_traj",
         "hand_cmd": "/control_robot_hand_position",
     }

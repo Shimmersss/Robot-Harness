@@ -211,6 +211,102 @@ result = {"left_target": hs["target_6"]}
         with self.assertRaisesRegex(RuntimeError, "误拟合立面"):
             align_camera_extrinsics_to_table_plane(depth_mm, mask_vert_only, intr, t_raw, depth_scale=0.001)
 
+    def test_calibration_full_depth_scale_and_surface_ray_offset(self) -> None:
+        """验证双臂标定 JSON 扩展字段（depth_scale）加载与可见表面沿视线补偿至物体中心。"""
+        import json
+        import tempfile
+        from pipeline.aspire.real_perception import (
+            CameraIntrinsics,
+            RealScenePerception,
+            kuavo_head_camera_to_base,
+            load_camera_calibration_full,
+        )
+
+        intr = CameraIntrinsics(fx=367.1, fy=367.1, cx=316.4, cy=239.4, width=640, height=480)
+        cam_to_base = kuavo_head_camera_to_base(0.0, 0.0, base_tilt_deg=52.0, head_rotation_180=True)
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "cal.json"
+            p.write_text(
+                json.dumps(
+                    {
+                        "fx": intr.fx,
+                        "fy": intr.fy,
+                        "cx": intr.cx,
+                        "cy": intr.cy,
+                        "width": intr.width,
+                        "height": intr.height,
+                        "camera_to_base": cam_to_base.tolist(),
+                        "depth_scale": 1.1205,
+                        "table_z_base_m": 0.0884,
+                        "method": "bimanual_6pose_test",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            loaded_intr, loaded_ext, meta = load_camera_calibration_full(p)
+            self.assertAlmostEqual(loaded_intr.fx, 367.1, places=3)
+            self.assertAlmostEqual(meta["depth_scale"], 1.1205, places=4)
+            self.assertAlmostEqual(meta["table_z_base_m"], 0.0884, places=4)
+
+        rgb = np.full((480, 640, 3), 120, dtype=np.uint8)
+        # 模拟近端强顶光下稍浅橙色泡棉块（H≈18°, S≈0.38）
+        rgb[210:260, 290:340] = np.array([235, 165, 130], dtype=np.uint8)
+        depth = np.full((480, 640), 0.70, dtype=np.float64)
+        perc = RealScenePerception()
+        obj_raw = perc.locate_object(rgb, depth, loaded_intr, loaded_ext, "orange foam block", depth_scale=1.0)
+        obj_shifted = perc.locate_object(
+            rgb, depth, loaded_intr, loaded_ext, "orange foam block", depth_scale=1.0, surface_ray_offset_m=0.026
+        )
+        # 视线补偿应将中心沿相机射线推远约 2.6 cm（+X、-Z）
+        shift_vec = obj_shifted.center - obj_raw.center
+        self.assertAlmostEqual(float(np.linalg.norm(shift_vec)), 0.026, delta=1e-4)
+        self.assertGreater(float(shift_vec[0]), 0.01)
+        self.assertLess(float(shift_vec[2]), -0.01)
+
+    def test_straight_wrist_pinch_ik_bimanual_and_wall_safe(self) -> None:
+        """验证直腕 5-DoF（j6=j7=0）三指对捏逆解在左右双臂均精准掌心朝下且右臂靠墙安全。"""
+        from pipeline.aspire.kuavo_real_aspire import (
+            KuavoKinematicsSolver,
+            REAL_HAND_CUBE_PINCH,
+            REAL_HAND_OPEN,
+            REAL_HAND_PRE_OPPOSE,
+        )
+
+        self.assertEqual(REAL_HAND_OPEN, (0, 0, 0, 0, 0, 0))
+        self.assertEqual(REAL_HAND_PRE_OPPOSE, (0, 100, 0, 0, 0, 0))
+        self.assertEqual(REAL_HAND_CUBE_PINCH, (100, 100, 100, 100, 100, 100))
+
+        robot_xml = Path(".venv/kuavo-assets/xml/biped_s45.xml")
+        hand_xml = Path(".venv/kuavo-hand-s49/xml/biped_s49.xml")
+        if not (robot_xml.exists() and hand_xml.exists()):
+            self.skipTest("缺少本机 MuJoCo 模型资产")
+        kin = KuavoKinematicsSolver(robot_xml, hand_xml)
+
+        # 右臂靠墙侧实机目标点
+        ok_r, q_r, err_r, info_r = kin.solve_straight_wrist_pinch_ik(
+            "right",
+            np.array([0.48, -0.28, 0.11]),
+            np.array([-0.32, -0.22, 0.22, -1.50, 1.25, 0.0, 0.0]),
+        )
+        self.assertTrue(ok_r, f"右臂直腕逆解失败：err={err_r}")
+        self.assertEqual(float(q_r[5]), 0.0)
+        self.assertEqual(float(q_r[6]), 0.0)
+        self.assertLess(err_r, 0.005)
+        self.assertLess(info_r["curl_nz"], -0.90)
+        self.assertLessEqual(info_r["max_abs_y_m"], 0.365)
+
+        # 左臂镜像目标点
+        ok_l, q_l, err_l, info_l = kin.solve_straight_wrist_pinch_ik(
+            "left",
+            np.array([0.48, 0.28, 0.11]),
+            np.array([-0.32, 0.22, -0.22, -1.50, -1.25, 0.0, 0.0]),
+        )
+        self.assertTrue(ok_l, f"左臂直腕逆解失败：err={err_l}")
+        self.assertEqual(float(q_l[5]), 0.0)
+        self.assertEqual(float(q_l[6]), 0.0)
+        self.assertLess(err_l, 0.005)
+        self.assertLess(info_l["curl_nz"], -0.90)
+
 
 if __name__ == "__main__":
     unittest.main()
