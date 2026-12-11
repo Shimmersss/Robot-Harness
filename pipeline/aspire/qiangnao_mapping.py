@@ -21,6 +21,24 @@ from typing import Sequence
 from pipeline.convert.bag_episode import DEFAULT_HAND_PROFILE, resolve_hand_profile
 
 QIANGNAO_CHANNEL_NAMES = ("thumb", "thumb_aux", "index", "middle", "ring", "pinky")
+HAND_PRESETS = ("cube_grasp", "bag_tripod", "pinch", "flat_spread")
+
+
+def coerce_qiangnao_6(
+    fingers: Sequence[float] | dict[str, float],
+    *,
+    fallback: Sequence[float] | None = None,
+    name: str = "fingers_6",
+) -> list[float]:
+    """将 6 维列表或按手指名索引的字典规整为 6 路强脑手指令 `[0..100]`。"""
+    base = _validate_six(fallback, "fallback") if fallback is not None else [0.0] * 6
+    if isinstance(fingers, dict):
+        unknown = set(fingers.keys()) - set(QIANGNAO_CHANNEL_NAMES)
+        if unknown:
+            raise ValueError(f"{name} 包含未知手指通道：{sorted(unknown)}，允许 {QIANGNAO_CHANNEL_NAMES}")
+        merged = [float(fingers.get(ch, base[idx])) for idx, ch in enumerate(QIANGNAO_CHANNEL_NAMES)]
+        return _validate_six(merged, name)
+    return _validate_six(fingers, name)
 
 SIM_10_JOINTS = {
     "left": (
@@ -160,7 +178,16 @@ def normalized_open_to_qiangnao_6(open_level: float, *, preset: str = "cube_gras
         thumb = int(round(83.0 * grip))
         four = int(round(92.0 * grip))
         return [thumb, 99, four, four, four, four]
-    raise ValueError(f"未知的强脑手抓取预设：{preset}")
+    if preset == "pinch":
+        # 精细对指捏取（拇指对掌 + 食指闭合，中/无名/小指轻弯退让，适配衣角/薄件）
+        thumb = int(round(78.0 * grip))
+        index_f = int(round(76.0 * grip))
+        rest = int(round(15.0 * grip))
+        return [thumb, 95, index_f, rest, rest, rest]
+    if preset == "flat_spread":
+        # 五指展平手型（适配抚平衣物/轻推）
+        return [0, 15, 0, 0, 0, 0]
+    raise ValueError(f"未知的强脑手抓取预设：{preset}（支持 {HAND_PRESETS}）")
 
 
 def qiangnao_6_to_normalized_open(values_6: Sequence[float]) -> float:

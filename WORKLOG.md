@@ -1,5 +1,159 @@
 # WORKLOG
 
+## 2026-12-11 · 新增 Kuavo 4 Pro 专用「安全举臂至抓取准备态」脚本与使用说明
+
+- **新增文件**：
+  - `pipeline/operate/raise_arms_to_grasp.py`：单文件零第三方依赖（仅用下位机 ROS1 标准消息）专用脚本，只做「将左臂 / 右臂 / 双臂按零侧展纯前后平面轨迹举起到抓取准备态（以及按逆序安全放回自然垂臂并恢复 `arm_ctrl_mode = 1`）」；支持 `--pose pre-grasp|high`、`--arm both|left|right`、`--speed`、`--hold-seconds`、`--leave-raised`、`--action lower`、`--dry-run`（只读体检）与纯离线 `--print-poses`。
+  - `docs/手臂举起至抓取准备态使用说明.md`：中文使用手册，包含运行前检查、两种准备态说明、一键只读体检/举臂/保持/放回命令、参数表、物理安全护栏与常见问题排查。
+- **已验证**：
+  - 离线通过 `python3 -m py_compile pipeline/operate/raise_arms_to_grasp.py`、`--help` 与 `--print-poses` 检查；
+  - 在 MuJoCo 中使用实机桌面参数（`table_z = 0.0884 m`）校验左右双臂完整 `rest → tuck_back → lift_behind → reach_high → pre_grasp → reach_high → lift_behind → tuck_back → rest` 共 160 个密采样插值点：全部通过 `TabletopSafetyZone` 四连杆避碰检查，全程直腕 `j6 = j7 = 0`，最大侧展 `max |y| = 0.3563 m ≤ 0.360 m`（右侧靠墙安全）；
+  - **Kuavo 4 Pro 真机实测一次通过**（经用户现场授权，实拍存档 `runs/aspire/real_loop/raise_arms_test/raise_arms_ready_head_up.jpg`）：
+    - `--arm both --pose pre-grasp --dry-run`：只读预检 0 故障通过；
+    - `--arm both --pose pre-grasp --leave-raised`：36 s 零故障完成 4 段零侧展举臂（`max_err ≤ 0.129 rad`，全部 `settle = 0`），双臂精确镜像停在桌面上方抓取准备位（实测左臂 `[-0.265, 0.233, -0.192, -1.677, -0.503, 0, 0]`、右臂 `[-0.267, -0.229, 0.189, -1.673, 0.509, 0, 0.001]`，双灵巧手全张 `0.0`），头部实拍确认左右对称、不遮挡中央操作区、右侧距墙安全；
+    - `--action lower --arm both`：38 s 零故障按逆序 `reach_high → lift_behind → tuck_back → rest` 平稳放回自然垂臂（`max_err ≤ 0.124 rad`，全部 `settle = 0`），并自动恢复 `arm_ctrl_mode = 1`（`result=True`）。
+- **尚未验证**：
+  - `--pose high`、`--arm left` / `--arm right` 单臂模式及交互式按 `Enter` / `--hold-seconds` 保持分支未逐项单独上机复测（复用同一关键帧表与底层控制函数）。
+
+## 2026-12-11 · 多模态 DeepSeek-V4.1-Flash 驱动 Kuavo 4 Pro 真机 ASPIRE 闭环（自诊断 + 自动换臂 + 视觉终验）实机跑通！
+
+- **新增多模态真机自诊断/自标定/策略闭环模块**：
+  - `pipeline/aspire/handeye_calibration.py`：固化 `HandCalibrationParams`（持久化至 `runs/aspire/calibration/hand_tcp_calibrated.json`，内置单次/累计硬限幅：`pinch_local` 偏移限幅 `±4.5 cm`、`grasp_z_above_table_m ∈ [0.014, 0.045] m`、`surface_ray_offset_m ∈ [0.0, 0.045] m`）、`build_bimanual_calibration_plan()`（6 点直腕高空双臂手眼联合标定轨迹生成器）与 `solve_bimanual_calibration_from_dir()`（2D 轮廓联合求解 6-DoF 外参 + `depth_scale` + 桌面 RANSAC）。
+  - `pipeline/aspire/real_agent_loop.py`：实现由本机已配置的多模态 **`workbuddy-ai/deepseek-v4.1-flash`** 驱动的真机 ASPIRE 闭环 `run_multimodal_real_aspire_loop()`，涵盖：
+    - `call_multimodal_deepseek()`：直接向模型发送当前头部反投影预览图、上一轮 6 格执行过程图、腕部相机抓取瞬间特写与结构化遥测，模型自主输出 JSON 决策（`execute_grasp` / `run_bimanual_calibration` / `done`、带硬限幅的 `calibration_patch` 与策略参数/6 维手型指令）；
+    - `perceive_table_scene()`：融合双臂全局标定 `depth_scale`、光照鲁棒 HSV 与 3D 离桌高度过滤（`top_z > table_z + 0.025 m` 排除平铺棕色纸板桌沿、`rim_mask < table_z + 0.19 m` 排除白色泡棉背板）；
+    - `plan_guarded_bimanual_grasp()`：底层不可绕过的直腕 5-DoF（`j6 = j7 = 0`）掌心朝下逆解、零侧展纯前后抬放、右臂靠墙限幅（`max |y| <= 0.368 m`）及腕部离桌余量校验。
+  - `pipeline/aspire/test_real_agent_loop.py`：新增 5 项离线单元测试，覆盖限幅持久化、JSON 解析、双臂标定轨迹安全校验、3 轮多模态自修复闭环及不可达目标拦截。
+- **实机全流程 3 轮在线闭环验证（`workbuddy-ai/deepseek-v4.1-flash` 实车决策，`runs/aspire/real_loop/live_deepseek_01/`）**：
+  - **第 1 轮（右臂试抓 → 碰盒沿弹落 → DeepSeek 视觉防误判）**：DeepSeek 看图保持标定不变并输出右臂策略（`grasp_err = 0.20 mm`，`drop_err = 0.02 mm`，`max |y| = 0.356 m`），Kuavo 4 Pro 零故障完成右臂抓起与抬升（`fb = [88, 90, 67, 83, 74, 81]`），在斜放纸盒上方 `drop_above_rim = 0.105 m` 松手时方块碰左侧盒沿弹落至桌面左侧；DeepSeek 收到 6 格过程图与末帧头图后准确诊断「橙色方块仍在桌面、纸盒为空」，未误判 `done`。
+  - **第 2 轮（DeepSeek 自主换左臂并提高投递高度 → 实机精准入盒）**：机器人重启恢复 `stance` 后重拍场景（方块位于左侧 `[0.468, +0.188, 0.108]`、纸盒居中 `[0.536, -0.024]`），DeepSeek 联合第 1 轮过程图与第 2 轮实拍自主切换 **`arm = "left"`** 并将 `drop_above_rim_m` 提高至 `0.20 m`；安全护栏规划直腕左臂轨迹（`grasp_err = 0.00 mm`，`drop_err = 0.93 mm`，`wrist_above_table = 7.05 cm`，越盒最低指尖 `0.397 m`），真机零故障执行（99 s，左腕特写显示三指严密正中捏住，阻滞反馈 `[81, 84, 57, 84, 78, 97]`），橙色泡棉方块稳稳落入纸盒内部并安全回垂恢复 `arm_ctrl_mode = 1`。
+  - **第 3 轮（DeepSeek 视觉终验主动收官）**：复拍头部 RGB-D（`block_area_px = 0`，桌外目标清空），将第 3 轮实拍图与第 2 轮 6 格图、左腕特写送交 DeepSeek-V4.1-Flash，模型视觉确认盒内橙色方块落位且原桌面为空，自主返回 **`"action": "done"`** 结束闭环。
+- **已验证**：
+  - `py_compile` 及 `test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py` **25/25 全部通过**（6.61 s）；
+  - 实机端到端验证了由多模态 `deepseek-v4.1-flash` 驱动的 3 轮真机闭环（右臂抓起碰盒沿弹落 → 拒绝误判 → 自主换左臂调高投放精准入盒 → 视觉确认 `done`），全程 0 电机故障、0 碰墙/碰桌/碰盒。
+- **尚未验证**：
+  - 在真机上人为注入手眼或 `pinch_local` 偏置后，由 DeepSeek 在线触发 `run_bimanual_calibration` 或 `calibration_patch` 自修复的实机破坏性回归尚未实跑（已在 `test_real_agent_loop.py` 中离线单测覆盖）；
+  - 连续多轮（如 10 轮）随机摆位成功率统计、以及叠衣服等长程柔性体操作任务尚未实机测试。
+
+## 2026-12-11 · 双臂 6 点直腕手眼精标定、右臂靠墙侧全自主「方块入盒」及移位盲测连成！
+
+- **双臂 6 点直腕高空手眼联合标定与四项关键实机发现**：
+  - 复盘 12-10 右臂第 5 步 A–F 试跑，先后定位两项根因：（1）强脑手大拇指在 `[65, 85]` 行程过浅、需对齐同机遥操包 `A4` 下发满程闭合 `[100, 100, 100, 100, 100, 100]`，且**下降全程必须保持全张 `[0, 0, 0, 0, 0, 0]`、手臂到位停稳后再先对掌 `[0, 100, 0, 0, 0, 0]` 后捏紧**，避免掌心朝下时大拇指提前往下折；（2）12-10 单侧左手标定带入 `j6 = +0.35`（反向手腕轴）导致拟合出 `Δyaw = +14.9°` 假偏角，外推到右侧放大成 10–17 cm 误差。
+  - 经用户确认执行**双臂 6 点直腕高空标定**（先左 3 点、再右 3 点，全程 `j6 = j7 = 0`、`max |y| ≤ 0.349 m`、158 s、0 故障并自动恢复 `arm_ctrl_mode = 1`），核验左右双臂 FK 与实机 `/tf` 均吻合至 **`0.00–0.24 mm`**。
+  - **纯 2D 轮廓 6 点联合拟合 + 深度尺度发现**：采用不依赖深度数值的 6 姿态 2D 骨架轮廓联合解算，左右 6 帧肘—腕—掌骨架全部亚厘米压合中轴线，解得全局外参 `origin = [0.118, 0.000, 0.697] m`、下俯 `51.92°`、航向 `+3.54°`、滚转 `-0.18°`；再以纯 2D 几何真实距离反核 `/head_camera/depth/image_raw`，实测头部深度存在 **`depth_scale = 1.1205`** 的系统尺度偏小，补偿后整张桌面高度标准差降至 **`2.26 mm`**（`table_z = 0.0884 m`）。新标定已落盘至 `runs/aspire/calibration/head_camera_to_base_calibrated.json`。
+  - **腕相机近景自诊断揪出两项通用几何规律**：（1）深度相机只看到 5.5 cm 方块朝向镜头的前表面，需沿相机视线补 `+2.6 cm` 至块心；（2）仿真默认 `r_grasp_tcp` 位于腕部局部 `[-0.020, +0.040, -0.148]`（偏小指侧约 3.5 cm），修正为真实「拇指-食指-中指」三指对捏中心 **`[+0.015, ±0.040, -0.138]`** 并锚定 `grasp_z = table_z + 2.0 cm` 后，腕相机实拍方块严丝合缝卡在三指正中央。
+- **第 6 步与第 7 步 D（全自主右臂靠墙侧「泡棉方块入盒」两次实机成功，全程零人工报偏差！）**：
+  - **第 6 步（右侧黑叉）**：仅靠头部 RGB-D + 新双臂外参自主识别方块 `[0.515, -0.346, 0.114]` 与纸盒 `[0.582, -0.022]`，零人工报数一次流畅完成「零侧展抬臂 → 到位两段式抓块 → 高举入盒 → 安全回垂恢复 `arm_ctrl_mode = 1`」（103 s，0 故障，`min_y = -0.358 m` 安全避墙，自主视觉自检 `466 -> 0` 通过）。
+  - **第 7 步盲测（用户任意移近方块 + 纸盒被挪至桌面左侧）**：第 7 步 A/B 机器人通过自检与右腕近景相机自主诊断出近端反光与 `r_grasp_tcp` 偏小指问题，自动应用 HSV 光照鲁棒检测 + 视线面心补偿 + 真实三指对捏中心；第 7 步 D 在方块与纸盒均不在原位的情况下，**全自动重定位移位后的方块与左侧纸盒，三指死死捏中方块（反馈 `[85, 90, 73, 76, 73, 89]`）并精准投入移位后的纸盒中央**（100 s，0 故障，`min_y = -0.358 m`，自主自检 `2439 -> 337` 通过）。
+- **实机验证成果正式收口入库**：
+  - `pipeline/aspire/real_perception.py`：新增 `load_camera_calibration_full()` 支持读取 `depth_scale` / `table_z_base_m`；优化 `CalibratedColorSegmenter` 橙色方块 HSV 阈值以兼容强顶光；`RealScenePerception.locate_object()` 新增 `surface_ray_offset_m` 视线面心补偿。
+  - `pipeline/aspire/kuavo_real_aspire.py`：正式固化 `REAL_PINCH_LOCAL_OFFSET`、`REAL_HAND_OPEN` / `REAL_HAND_PRE_OPPOSE` / `REAL_HAND_CUBE_PINCH`，新增 `KuavoKinematicsSolver.fk_pinch_pose()` 与 `solve_straight_wrist_pinch_ik()`（锁死直腕 `j6=j7=0`、掌心朝下、抑制手指上翘、右臂靠墙限位 `j2 >= -0.24`）。
+  - `pipeline/aspire/kuavo_real_bridge.py`：`ROS1KuavoTransport.DEFAULT_TOPICS` 补充双腕相机彩色话题。
+  - `pipeline/aspire/test_real_aspire.py`：新增 `test_calibration_full_depth_scale_and_surface_ray_offset` 与 `test_straight_wrist_pinch_ik_bimanual_and_wall_safe`。
+- **已验证**：
+  - `test_real_bridge.py` + `test_real_aspire.py` **20/20 全部通过**，`py_compile` 与 `git diff --check` 通过；
+  - 实机验证双臂 6 点直腕手眼精标定、右臂靠墙侧全自主「泡棉方块入盒」（第 6 步）以及方块/纸盒双移位盲测入盒（第 7 步 D），全程 0 电机故障、0 碰墙/碰桌/碰盒。
+- **尚未验证**：
+  - 用 DeepSeek 在线驱动 `KuavoRealAspireAdapter` 直接执行真机多轮自进化闭环、连续 10 轮左右随机摆位成功率统计，以及后续叠衣服长程多步任务尚未实机测试。
+
+## 2026-12-10 · 实机零侧展双臂抬放、4 点 RGB-D 手眼精标定与首次纯 ASPIRE 实机「泡棉方块入盒」成功！
+
+- **第 3 步 C/D（人工关卡 · 零侧展纯前后平面抬放双臂实测通过）**：
+  - 加固 `pipeline/aspire/real_perception.py::align_camera_extrinsics_to_table_plane()`：增加确定性 RANSAC 离群点剔除、朝向相机的法向定向及 `max_plane_rms_mm` / `max_correction_angle_deg` / `min_pitch_down_deg` 硬拦截（新增单测 `test_table_plane_ransac_rejects_vertical_face_and_outliers`）。
+  - 第 3 步 C 先验证左臂三段式抬放（53.6 s，0 故障、`max_err = 0.137 rad`）；针对现场指出右侧靠墙无法 68 cm 侧展的问题，将 `pipeline/aspire/kuavo_real_aspire.py::SAFE_TRANSIT_QPOS` 重构为**纯前后平面零侧展「先往后深度屈肘 `tuck_back=[1.00, 0.12, 0, -2.40]` → 贴身抬高 `lift_behind=[-0.70, 0.20, 0, -2.40]` → 高空前伸 `reach_high=[-0.65, 0.15, -0.10, -1.70]`」**（左右镜像对称，最大侧展 `|y| ≤ 0.349 m`，仅比肩宽多 5.6 cm，新增单测硬约束 `|y| ≤ 0.36 m`）。
+  - 第 3 步 D **双臂同步实机实测一次通过**（62.4 s，14 轴 0 故障、`settle = 0`、`max_err ≤ 0.149 rad`、高空稳态 `0.026 rad`，双臂安全回垂后恢复 `arm_ctrl_mode = 1`）。
+- **4 点高空 RGB-D 手眼精标定与三项关键实机硬件发现**：
+  - 第 4 步 A 在 `5090-2` 单次调用 `Cosmos-Reason2-2B`（2.5 s、峰值显存 4651 MiB，用完即退）精准框出左侧橙色泡棉方块与中央纸盒并忽略右侧芬达易拉罐干扰物；第 4 步 B 实机首跑全程零故障跑通但抓空（现场目测短 15 cm、偏右 5 cm、偏上 1–2 cm）。
+  - 经用户确认执行**高空 4 点 RGB-D 手眼精标定**（全部点高于桌面 `15–27 cm`、0 故障），用深度背景差分 + 4 帧实测 `q_actual`（验证 `actual_tf_wrist == fk_wrist` 至 `0.0 mm`）刚体配准解出精确 6-DoF 外参并持久化至 `runs/aspire/calibration/head_camera_to_base_calibrated.json`（相机原点 `[+0.190, +0.024, +0.640] m`、下俯 `48.32°`、航向 `+14.9°`），在 4 标定帧与留出的第 4 步 B 实拍图上均达到亚厘米级像素重合。
+  - **三项实机 Sim2Real 关键发现**：（1）线上 `/head_camera_calibrated_mount` 除缺 `+48°` 俯仰外，相机原点也有 `Δx = +15.7 cm, Δy = +4.6 cm, Δz = -7.4 cm` 偏差；（2）实机抓矮方块需真正**掌心朝下内旋（`j5 < 0`，验证手指卷曲法向 `n_palm_z = -0.93 ~ -0.99`）**，第 4 步 D 曾误用 `j5 > 0` 翻成掌心朝天；（3）第 4 步 E 实拍证实实机左手腕 `j6` 方向与 `biped_s45.xml` 相反（`j6 = -0.35` 反将手掌抬高偏移约 10 cm），**锁死直腕 `j6 = 0, j7 = 0`（5-DoF `j1..j5`）** 后彻底消除手腕方向误差，IK 误差 `0.4–1.0 mm`。
+- **第 4 步 F/G（人工关卡 · 首次纯 ASPIRE 实机「泡棉方块入盒」全流程成功！）**：
+  - 换电池重启后重拍自动重新定位（自动补偿站位偏移 `+5.0 cm`），第 4 步 F 采用「零侧展贴身抬臂 + 直腕锁死掌心朝下 + `swapped_hands` 强脑手 `cube_grasp`」**首次实机抓起并高举泡棉方块**（强脑手反馈 `[44, 79, 72, 83, 75, 91]` 实测触块阻滞，落盒偏左约 4 cm 落于盒外壁旁）。
+  - 第 4 步 G 将拇指闭合微调至 `[65, 85, 92, 92, 92, 92]`、投盒点右移 `4.7 cm` 对准盒底中央（误差 `0.6 mm`）：**实机一次流畅完成「后屈肘抬臂 → 掌心朝下抓起泡棉方块（触块反馈 `[64, 84, 83, 79, 77, 83]`）→ 高举越过盒沿 → 盒口正上方松手释放 → 橙色泡棉方块稳稳落入纸盒内部 → 逆序安全收臂回垂并恢复 `arm_ctrl_mode = 1`」**，总耗时约 89 s，28 电机 **0 故障**、**0 碰桌/碰盒**，右侧芬达易拉罐干扰物原封不动。
+- **已验证**：
+  - `test_real_bridge.py` + `test_real_aspire.py` **18/18 通过**；
+  - 实机验证零侧展双臂同步抬放（第 3 步 D）、4 点 RGB-D 手眼精标定、直腕掌心朝下左臂抓取并成功将泡棉方块投入纸盒（第 4 步 G，1/1 成功）。
+- **尚未验证**：
+  - 右臂靠墙侧实机抓方块入盒、连续多轮随机摆位重复抓取成功率，以及后续叠衣服长程多步任务尚未实机测试。
+
+## 2026-12-10 · 实机上机联调第 1–3 步、卡桌沿事故复盘与 3D 桌面全连杆避碰硬护栏
+
+- **第 1 步（纯只读感知与坐标核验，零运动）**：
+  - 实机站立后核对全部 6 路只读流在线：`/sensors_data_raw`（9.2 ms，28 轴）、`/dexhand/state`（8.7 ms）、`/sensor_data_motor/motor_error_code`（6.5 ms，28 电机 0 故障）、头部彩色 `/head_camera/color/image_raw/compressed` 与配准深度 **`/head_camera/depth/image_raw`**（`640×480`、`16UC1` mm、有效深度 83.38%、RGB-D 时间差 13.78 ms、实机内参 `fx=367.10, fy=367.15`）；修正 `pipeline/aspire/kuavo_real_bridge.py` 默认深度话题名及 `KuavoKinematicsSolver` 与 `ARM_JOINT_LIMITS_RAD` 的 7 号腕关节限位交集。
+  - 经用户同意在 `5090-2` 单次加载 `Cosmos-Reason2-2B`（用完即退出，零常驻显存），面对右侧橙色芬达易拉罐干扰物与背景红椅仍精准框出左侧泡棉方块 `[202, 197, 244, 243]` 与中央纸盒 `[286, 167, 429, 296]`。
+  - **关键实机外参发现**：线上 `/head_camera_calibrated_mount`（`192.168.26.12`）给出的相机下俯角仅为 `7.48°`，而用当前帧 13,299 个水平桌面深度点拟合平面法向量测得真实下俯角为 **`53.21°`**（缺 **`+45.74°`** 俯仰）。新增 `pipeline/aspire/real_perception.py::align_camera_extrinsics_to_table_plane()` 按实时桌面法向量重力调平后，实测桌面 `z = +0.183 m`，方块中心 `(0.432, +0.156, +0.228) m`（相对桌面高 4.9 cm）、纸盒中心 `(0.440, -0.077, +0.251) m`（盒沿高 11.7 cm），经现场目测吻合。
+- **第 2 步（人工关卡 · 强脑手单指低幅标定，只动手不动臂）**：
+  - 经现场确认，分阶段向 ROS `left_hand_position` / `right_hand_position` 发送低幅测试并回零，反馈跟踪误差 ≤ 1%、0 故障；现场肉眼确认**先动物理右手、再动物理左手**，实机证实 `hand_profile="swapped_hands"`。
+- **第 3 步（人工关卡 · 空桌左臂轨迹空跑）与卡桌沿事故复盘**：
+  - 3A 首轮在 `0.40 rad/s` + 腕部 `j6/j7=0.69` 条件下触发 `0.40 rad` 跟踪滞后保护并自动切回模式 `1`；确认下位机 `/arm_move_spd_half_up_body = 0.15` 且 `j7` 实机软限位约 `±0.28 rad`。
+  - 3B 复测降速至 `0.16 rad/s`、腕部收紧至 `±0.35 rad`，虽无电机故障，但**在 `start ↔ ready` 关节空间直接线性插值时，左手卡到桌沿**（现场确认手部未损坏，已关机停止试验）。
+  - **事故根因（FK 精算确认）**：（1）沿用了仿真 `ready=[-0.55, 0.22, -0.20, -1.15]`，未按实机桌高 `z = +0.183 m` 重算，该姿态手心 `TCP=[0.546, 0.288, +0.186]` 仅高于桌面 3 mm；（2）从垂臂 `start`（`TCP=[0.009, 0.253, -0.260]`）直接向 `ready` 做关节插值，中间步前臂与手在 `z = -0.065 ~ +0.055 m` 穿过桌沿正面（`x = 0.25–0.50 m`），`return_start` 阶段 `j4` 卡死在 `-1.007 rad` 才触发跟踪中止。
+- **已落地的离线硬防护改动**：
+  - 在 `pipeline/aspire/kuavo_real_aspire.py` 新增 `TabletopSafetyZone`、`fk_arm_check_points()`（同步核验 `tcp`、`wrist`、`forearm_mid`、`elbow` 4 连杆）、`validate_arm_trajectory_clearance()`，在 `move_to_pose` / `go_home` 出口对**每一个中间插值点**强制做 3D 桌面禁入区校验，任一步闯入即拦截下发。
+  - 按现场要求新增「**先往后屈肘 (`tuck_back`) → 原地抬高越过桌面 (`lift_behind`) → 再往前伸 (`reach_high`)**」三段式抬臂及逆序收臂关键帧（`SAFE_TRANSIT_QPOS`、`plan_safe_raise_keyframes`、`plan_safe_lower_keyframes`），左右臂镜像对称。
+- **已验证**：
+  - `test_real_aspire.py` + `test_real_bridge.py` **17/17 通过**：新增 `test_tabletop_guard_rejects_direct_sweep_and_accepts_tuck_lift_reach` 复现本次 `ready -> start` 直接线性插值并验证其被桌面禁入区拦截，同时验证左右双臂三段式抬臂与逆序收臂全部中间步（含 4 连杆）均零违规；`test_table_plane_extrinsics_alignment_recovers_large_pitch_offset` 验证 `+45°` 俯仰偏差自动校正。
+- **尚未验证**：
+  - 机器人已关机，新的三段式「先往后屈肘抬起再前伸」轨迹与 `TabletopSafetyZone` 尚未在真机实测，也尚未进行第 4 步实机抓取。
+
+## 2026-12-10 · 新增项目全景图
+
+- 新增 `docs/项目全景图.html`（单文件网页，无外部资源），按计划书、README、模块文档和 WORKLOG（11-09 至 12-10）整理：两条路线的关卡进度、设备与数据流向图、路线 A 12 步与 ASPIRE 11 步的状态与证据、H12 无 Mac 采集按键、数据家底、计划书 10 个任务进度、时间线、安全防护层、已知问题、后续工作与建议顺序、名词解释。
+- 已在内置浏览器 1440 宽下逐段查看，修正设备图中的文字重叠。只读本地文件，未连接机器人、训练机或 NAS。
+- 整理时发现的文档差异：README 写 SmolVLA 第 10 步 loss 为 1.357，11-16 的 WORKLOG 记为 1.843；计划书和 README 的现状仍停在 11-16（抓水瓶）。均未修改。
+
+## 2026-12-10 · 开放 ASPIRE 6 维逐指灵巧手原语（仿真与真机适配层对齐）
+
+- **改动**：
+  - `pipeline/aspire/qiangnao_mapping.py`：新增 `HAND_PRESETS`、`coerce_qiangnao_6()`（支持 6 维物理通道 `[thumb, thumb_aux, index, middle, ring, pinky]` 列表或按手指名传部分字典），补充 `pinch`（精细捏取）与 `flat_spread`（五指展平）预设。
+  - `pipeline/aspire/kuavo_box_env.py`、`pipeline/aspire/kuavo_real_aspire.py`、`pipeline/aspire/box_agent_loop.py`：同步在 `ToolRegistry` 开放 `set_hand_fingers`、`set_hand_preset` 与 `get_hand_state`，同步更新 LLM 提示词；改为按每手 6 维目标持续插值，修复 `move_to_pose`/`go_home` 会覆盖自定义逐指姿态的问题；并修正仿真自碰撞过滤，不再将同侧手内正常拇指碰掌面/指尖误判为自碰撞（仍严格拦截手臂/手碰躯干与双臂互撞）。
+- **已验证**：
+  - 新增并运行 19 项 ASPIRE 单元测试全部通过（`test_box_env.py` 4/4、`test_real_aspire.py` 3/3、`test_real_bridge.py` 12/12，0 skipped）：覆盖 MuJoCo 中使用 6 维逐指字典指令抓取泡棉方块并入盒（确认 `move_to_pose` 期间自定义 6 维目标保持不变）、真机适配层 `set_hand_fingers` + `set_hand_preset("pinch")` 的 `swapped_hands` 路由与默认只读互锁（`command_publish_count == 0`）。
+- **尚未验证**：
+  - 6 维逐指原语尚未在真机强脑手上做单指低幅标定与实机捏取/叠衣测试。
+
+## 2026-12-09 · 纯 ASPIRE 代码即策略深化：多代自进化、5090-2 Cosmos-Reason2-2B 真实画面感知与 19 段真机 Dry-Run
+
+- **纯 ASPIRE 多代自进化与随机压力测试**：
+  - 升级 `pipeline/aspire/kuavo_box_env.py` 与 `pipeline/aspire/box_agent_loop.py`：新增 6 场景困难基准 `hard_eval`（含旋转方块、变高/偏置纸盒、蓝绿干扰物、不同头角及浅俯角滑脱边界）、域随机化采样器 `sample_randomized_case()`、校正后的 3 路仿真相机 15 Hz 轨迹录制与综合 `fitness_score`；新增 20 场景双臂随机压测入口 `pipeline/aspire/stress_test_box.py` 与可选 GR00T v2.1 导出脚手架 `pipeline/aspire/export_sim_lerobot.py`（按用户决定先专注纯 ASPIRE，暂不启动 GR00T 混训）。
+  - 第 2 代困难进化（`run-20261209T141330.458702Z-b9214638`，4 场景 `hard_eval`）：基线 `0/4`（fitness `0.0566`）→ Gen 1 `model_r1_1`/`1_2` `4/4`（`1.0457`/`1.0498`）→ Gen 2 `model_r2_2` **`4/4`**（fitness **`1.0531`**），留出集 **`4/4`**（`1.0469`）；20 场景随机压测 `18/20`（90.0%，暴露 `seed=104`/`109` 浅俯角抓握滑脱）。
+  - 第 3 代定向进化（`run-20261209T144010.258865Z-a67a0c84`，扩展 6 场景 `hard_eval`）：模型在 `model_r2_1` 自主演化出**抓取后视觉复检 + 滑脱重定位多偏航重试（`yaw_retry`）**策略，扩展 `hard_eval` 由 `5/6` 升至 **`6/6`（100%，fitness `1.0391`）**，留出集 **`4/4`（100%）**，20 场景随机压测提升至 **`19/20`（95.0%，左 `9/10`、右 `10/10`，平均 fitness `1.0204`，最大盒倾角 `0.03°`，0 撞壁）**。
+- **开放词汇真机感知与统一真机 ASPIRE 适配层**：
+  - 新增 `pipeline/aspire/real_perception.py`（RealSense RGB-D 掩码反投影、Kuavo 头部 FK/手眼外参、颜色/HTTP 开放词汇分割接口）和 `pipeline/aspire/vlm_perception_server.py`（基于 `Cosmos-Reason2-2B` 的 `/segment` 与 `/verify` HTTP 服务及批量评测脚本）。
+  - 在 `5090-2`（工作目录隔离在 `/data/ljy/kuavo_vla/`，只读复用 `/home/c518/lzx/GR00T/models/Cosmos-Reason2-2B`）对全部 **19 段真实 2026-12-07 Kuavo 头部相机帧（A1–C7）**实测：在红椅、瓦楞纸桌面及机械手半遮挡干扰下，泡棉方块与纸盒定位均为 **`19/19`（100%）**，推导的左右操作臂 **`19/19`（100%）** 与真实记录一致；同时记录 2B 零样本问答验收漏判了 `B5`/`C1`（17/19），真机闭环需以几何核验为主。
+  - 在 `pipeline/aspire/kuavo_real_bridge.py` 补齐默认只读互锁（`read_only=True`）的 `ROS1KuavoTransport`；新增 `pipeline/aspire/kuavo_real_aspire.py` 与单测 `pipeline/aspire/test_real_aspire.py`，支持将仿真进化出的 `selected_program.py` 不改代码接入真机感知、多初值有界 IK 与安全执行桥。
+- **已验证**：
+  - 19 段真实 Kuavo 画面 + `Cosmos-Reason2-2B` 定位的端到端离线只读 Dry-Run：`selected_program.py` **`19/19` `program_ok=True`**、**`19/19` 选臂正确**、每段规划 `92–158` 步安全限幅航点，且 **`19/19` 被默认只读互锁拦截（`command_publish_count == 0`）**；Gen-3 `yaw_retry` 程序同样完成真实画面 Dry-Run 验证。
+  - 单元测试全部通过（0 skipped）：`test_box_env.py` 3/3、`test_real_bridge.py` 12/12、`test_real_aspire.py` 3/3、`test_camera_mapping.py` 3/3、`test_composite.py` 6/6（合计 **27/27**）；`py_compile` 与 `node --check web/aspire.js` 通过。
+- **尚未验证**：
+  - 机器人当前关机，尚未做实机头相机手眼标定、实机对齐深度图上的 3D 定位误差复核、ROS1 实机只读订阅接入、强脑手单指标定与人工关卡真机执行；也尚未在 `5090-2` 启动 GR00T 混训。
+  - 此前误操作到 `5090-3` 的临时目录 `/data1/kuavo_vla` 已彻底清理且确认零残留进程。
+
+## 2026-12-09 · 基于 19 段「方块入盒」真机清洗数据升级本机双臂 MuJoCo ASPIRE 仿真与闭环
+
+- **真机清洗数据离线分析（`kuravo_bags/clean/20261207-put-foam-block-in-box/`）**：
+  - 读取 `清洗清单.json`、`质检与清洗.md` 及全部 19 段 `put the foam block in the box` 清洗 bag（物理左手 10 段 A1–A3/B1–B3/C1–C4，物理右手 9 段 A4–A6/B4–B6/C5–C7，复核通过 17 段、B5/C1 失败），用 Kuavo v45 MuJoCo 模型逐段计算抓握/最高抬升/释放时刻双臂 TCP 正运动学与头角，并抽帧复核失败根因：B5 因右臂抬升偏低（`peakZ=0.352 m`、`relZ=0.334 m`）撞倒/推偏纸盒；C1 因左臂释放偏高偏后（`rel=[0.507, -0.003, 0.500]`）导致方块落到盒后；同时已将 `kuravo_bags/` 加入 `.gitignore` 防止大包误入 git。
+- **双臂 MuJoCo 环境与 ASPIRE 闭环改动**：
+  - 新增 `pipeline/aspire/kuavo_box_env.py`：固定底座 Kuavo v45 + v49 **左右双手**（14 轴双臂 + 20 轴双灵巧手 + `l/r_grasp_tcp`），中央为可倾倒自由刚体纸盒（`freejoint`），左右摆位点放置橙色泡棉方块；仅通过上游 `ToolRegistry` 暴露公开头部 RGB-D 定位（`"orange foam block"`、`"cardboard box"`）与 `arm="left"|"right"` 运动/手部原语；独立物理验收覆盖同侧臂选择、夹持、越过盒沿、盒内落点、纸盒直立未移位（捕捉 B5）、松手撤离（捕捉 C1）与碰撞检测。
+  - 新增 `pipeline/aspire/box_agent_loop.py`：支持 Fix Loop / Evolutionary Search，自动关联 19 段真机清单摘要，输出上游 `RunRecorder` 证据与留出 4 场景关键帧汇总图 `summary-grid.jpg`。
+  - 工作台接入：`web/aspire_workspace.py`、`web/server.py`、`web/aspire.js`、`web/index.html` 新增 `box_loop`（「双臂方块入盒智能体闭环」）模式与关键帧拼图接口；新增单测 `pipeline/aspire/test_box_env.py` 并更新 `docs/ASPIRE落地方案.md`。
+- **已验证**：
+  - 真实 LLM 闭环实测（`runs/aspire/box_loop/kuavo/mujoco/01-foam-box-loop/0000/run-20261209T102717.019740Z-b9dc7a0d`，`workbuddy-ai/deepseek-v4.1-flash`，Fix Loop）：模拟单臂写死 + B5 低抬升 + C1 偏心释放的基线程序在开发 `0/4`（平均进度 `0.2619`）、留出 `0/4`（`0.1758`）；经 1 轮 LLM 诊断修订（`model_r1_1`）后，开发 **`4/4`**（平均进度 `0.9850`），独立留出 **`4/4`**（平均进度 `0.9878`，离桌抬升 21.5–21.7 cm、纸盒倾角 0.00°–0.01°、0 次撞壁、0 自碰撞），并人工复核 `summary-grid.jpg` 确认 4 个左右手留出场景均干净入盒。
+  - 单元测试：全量回归 **39/39 通过**（含 `test_box_env.py` 2/2、`test_real_bridge.py`、`test_camera_mapping.py`、`test_composite.py`、`test_haptic.py`）；工作台 `aspire_workspace.runs` / `trace` / `cube_summary_grid(..., mode="box_loop")` 验证正常；`py_compile`、`node --check web/aspire.js` 与 `git diff --check` 通过。
+- **尚未验证**：
+  - 本次生成策略尚未在真机或真机安全执行桥 ROS1 实时链路上试跑，也尚未做真机灵巧手单指标定与共享训练机 GPU 策略训练。
+
+## 2026-12-09 · 下位机部署 VR 三路相机新拼接布局并验证实机三路预览
+
+- **下位机部署（`192.168.31.235`，`~/kuavo_vla/operate/quest_usb_video/`）**：
+  - 确认当前无 VR 会话和录制进程运行；原文件备份至 `/home/lab/kuavo_vla/operate/quest_usb_video-bak-20261209-154250`。
+  - 经暂存目录原子同步 8 个文件（`composite.py`、`announce.py`、`preview_frame.py`、`test_composite.py`、`session.sh`、`haptic.py`、`haptic_node.py`、`test_haptic.py`，与仓库 `main` SHA-256 逐一核对一致）；未动 `~/kuavo-ros-opensource/` 与原厂控制器。
+  - 重启只读预览服务 `kuavo-h12-preview.service`（此前 2026-12-07 已将下位机 `~/kuavo_vla/operate/h12_capture.json` 的 `preview_address` 从 `192.168.31.237` 更新为 `192.168.31.235`，备份为 `h12_capture.json.bak-20261207-170042`）。
+- **已验证**：
+  - 下位机 Python 3.8.10 运行 `test_composite.py` + `test_haptic.py` 共 **24/24 通过**，`py_compile` 与 `bash -n session.sh` 通过；系统 Python 3.8 与 `quest_video/env/bin/python` 均可导入新布局（`960×800`），`announce.camera_event(17988, 960, 800)` 正常生成 16 字节 protobuf 载荷。
+  - 实机三路 ROS 相机实时预览验证：`kuavo-h12-preview.service` 为 `active`，`GET http://192.168.31.235:8765/` 返回 HTTP 200，`GET /frame.jpg` 返回 HTTP 200、`X-Fresh-Cameras: head,right_wrist,left_wrist`，解码尺寸为 **`480×400`**（对应 `960×800` 新布局的 0.5× 等比缩放）。
+- **尚未验证**：
+  - 尚未在连接下位机 USB 的 Quest 3 上走完整 `session.sh start` / 「进入 VR」并现场核对实机三路画面与手柄震动。
+
 ## 2026-12-09 · 方块入盒清洗片段上传 NAS
 
 - NAS 新建 `kuravo_bags/clean/20261207-put-foam-block-in-box/`，放入 19 段第二版清洗 bag（含复核失败的 B5、C1）、`清洗清单.json` 和 `质检与清洗.md`，共 21 个文件。原包目录 `kuravo_bags/demonstration/` 未改动。
