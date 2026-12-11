@@ -1,5 +1,25 @@
 # WORKLOG
 
+## 2026-12-11 · 多模态 DeepSeek-V4.1-Flash 驱动 Kuavo 4 Pro 真机 ASPIRE 闭环（自诊断 + 自动换臂 + 视觉终验）实机跑通！
+
+- **新增多模态真机自诊断/自标定/策略闭环模块**：
+  - `pipeline/aspire/handeye_calibration.py`：固化 `HandCalibrationParams`（持久化至 `runs/aspire/calibration/hand_tcp_calibrated.json`，内置单次/累计硬限幅：`pinch_local` 偏移限幅 `±4.5 cm`、`grasp_z_above_table_m ∈ [0.014, 0.045] m`、`surface_ray_offset_m ∈ [0.0, 0.045] m`）、`build_bimanual_calibration_plan()`（6 点直腕高空双臂手眼联合标定轨迹生成器）与 `solve_bimanual_calibration_from_dir()`（2D 轮廓联合求解 6-DoF 外参 + `depth_scale` + 桌面 RANSAC）。
+  - `pipeline/aspire/real_agent_loop.py`：实现由本机已配置的多模态 **`workbuddy-ai/deepseek-v4.1-flash`** 驱动的真机 ASPIRE 闭环 `run_multimodal_real_aspire_loop()`，涵盖：
+    - `call_multimodal_deepseek()`：直接向模型发送当前头部反投影预览图、上一轮 6 格执行过程图、腕部相机抓取瞬间特写与结构化遥测，模型自主输出 JSON 决策（`execute_grasp` / `run_bimanual_calibration` / `done`、带硬限幅的 `calibration_patch` 与策略参数/6 维手型指令）；
+    - `perceive_table_scene()`：融合双臂全局标定 `depth_scale`、光照鲁棒 HSV 与 3D 离桌高度过滤（`top_z > table_z + 0.025 m` 排除平铺棕色纸板桌沿、`rim_mask < table_z + 0.19 m` 排除白色泡棉背板）；
+    - `plan_guarded_bimanual_grasp()`：底层不可绕过的直腕 5-DoF（`j6 = j7 = 0`）掌心朝下逆解、零侧展纯前后抬放、右臂靠墙限幅（`max |y| <= 0.368 m`）及腕部离桌余量校验。
+  - `pipeline/aspire/test_real_agent_loop.py`：新增 5 项离线单元测试，覆盖限幅持久化、JSON 解析、双臂标定轨迹安全校验、3 轮多模态自修复闭环及不可达目标拦截。
+- **实机全流程 3 轮在线闭环验证（`workbuddy-ai/deepseek-v4.1-flash` 实车决策，`runs/aspire/real_loop/live_deepseek_01/`）**：
+  - **第 1 轮（右臂试抓 → 碰盒沿弹落 → DeepSeek 视觉防误判）**：DeepSeek 看图保持标定不变并输出右臂策略（`grasp_err = 0.20 mm`，`drop_err = 0.02 mm`，`max |y| = 0.356 m`），Kuavo 4 Pro 零故障完成右臂抓起与抬升（`fb = [88, 90, 67, 83, 74, 81]`），在斜放纸盒上方 `drop_above_rim = 0.105 m` 松手时方块碰左侧盒沿弹落至桌面左侧；DeepSeek 收到 6 格过程图与末帧头图后准确诊断「橙色方块仍在桌面、纸盒为空」，未误判 `done`。
+  - **第 2 轮（DeepSeek 自主换左臂并提高投递高度 → 实机精准入盒）**：机器人重启恢复 `stance` 后重拍场景（方块位于左侧 `[0.468, +0.188, 0.108]`、纸盒居中 `[0.536, -0.024]`），DeepSeek 联合第 1 轮过程图与第 2 轮实拍自主切换 **`arm = "left"`** 并将 `drop_above_rim_m` 提高至 `0.20 m`；安全护栏规划直腕左臂轨迹（`grasp_err = 0.00 mm`，`drop_err = 0.93 mm`，`wrist_above_table = 7.05 cm`，越盒最低指尖 `0.397 m`），真机零故障执行（99 s，左腕特写显示三指严密正中捏住，阻滞反馈 `[81, 84, 57, 84, 78, 97]`），橙色泡棉方块稳稳落入纸盒内部并安全回垂恢复 `arm_ctrl_mode = 1`。
+  - **第 3 轮（DeepSeek 视觉终验主动收官）**：复拍头部 RGB-D（`block_area_px = 0`，桌外目标清空），将第 3 轮实拍图与第 2 轮 6 格图、左腕特写送交 DeepSeek-V4.1-Flash，模型视觉确认盒内橙色方块落位且原桌面为空，自主返回 **`"action": "done"`** 结束闭环。
+- **已验证**：
+  - `py_compile` 及 `test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py` **25/25 全部通过**（6.61 s）；
+  - 实机端到端验证了由多模态 `deepseek-v4.1-flash` 驱动的 3 轮真机闭环（右臂抓起碰盒沿弹落 → 拒绝误判 → 自主换左臂调高投放精准入盒 → 视觉确认 `done`），全程 0 电机故障、0 碰墙/碰桌/碰盒。
+- **尚未验证**：
+  - 在真机上人为注入手眼或 `pinch_local` 偏置后，由 DeepSeek 在线触发 `run_bimanual_calibration` 或 `calibration_patch` 自修复的实机破坏性回归尚未实跑（已在 `test_real_agent_loop.py` 中离线单测覆盖）；
+  - 连续多轮（如 10 轮）随机摆位成功率统计、以及叠衣服等长程柔性体操作任务尚未实机测试。
+
 ## 2026-12-11 · 双臂 6 点直腕手眼精标定、右臂靠墙侧全自主「方块入盒」及移位盲测连成！
 
 - **双臂 6 点直腕高空手眼联合标定与四项关键实机发现**：
