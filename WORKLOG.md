@@ -1,5 +1,20 @@
 # WORKLOG
 
+## 2026-12-11 · 新增 Kuavo 4 Pro 专用「安全举臂至抓取准备态」脚本与使用说明
+
+- **新增文件**：
+  - `pipeline/operate/raise_arms_to_grasp.py`：单文件零第三方依赖（仅用下位机 ROS1 标准消息）专用脚本，只做「将左臂 / 右臂 / 双臂按零侧展纯前后平面轨迹举起到抓取准备态（以及按逆序安全放回自然垂臂并恢复 `arm_ctrl_mode = 1`）」；支持 `--pose pre-grasp|high`、`--arm both|left|right`、`--speed`、`--hold-seconds`、`--leave-raised`、`--action lower`、`--dry-run`（只读体检）与纯离线 `--print-poses`。
+  - `docs/手臂举起至抓取准备态使用说明.md`：中文使用手册，包含运行前检查、两种准备态说明、一键只读体检/举臂/保持/放回命令、参数表、物理安全护栏与常见问题排查。
+- **已验证**：
+  - 离线通过 `python3 -m py_compile pipeline/operate/raise_arms_to_grasp.py`、`--help` 与 `--print-poses` 检查；
+  - 在 MuJoCo 中使用实机桌面参数（`table_z = 0.0884 m`）校验左右双臂完整 `rest → tuck_back → lift_behind → reach_high → pre_grasp → reach_high → lift_behind → tuck_back → rest` 共 160 个密采样插值点：全部通过 `TabletopSafetyZone` 四连杆避碰检查，全程直腕 `j6 = j7 = 0`，最大侧展 `max |y| = 0.3563 m ≤ 0.360 m`（右侧靠墙安全）；
+  - **Kuavo 4 Pro 真机实测一次通过**（经用户现场授权，实拍存档 `runs/aspire/real_loop/raise_arms_test/raise_arms_ready_head_up.jpg`）：
+    - `--arm both --pose pre-grasp --dry-run`：只读预检 0 故障通过；
+    - `--arm both --pose pre-grasp --leave-raised`：36 s 零故障完成 4 段零侧展举臂（`max_err ≤ 0.129 rad`，全部 `settle = 0`），双臂精确镜像停在桌面上方抓取准备位（实测左臂 `[-0.265, 0.233, -0.192, -1.677, -0.503, 0, 0]`、右臂 `[-0.267, -0.229, 0.189, -1.673, 0.509, 0, 0.001]`，双灵巧手全张 `0.0`），头部实拍确认左右对称、不遮挡中央操作区、右侧距墙安全；
+    - `--action lower --arm both`：38 s 零故障按逆序 `reach_high → lift_behind → tuck_back → rest` 平稳放回自然垂臂（`max_err ≤ 0.124 rad`，全部 `settle = 0`），并自动恢复 `arm_ctrl_mode = 1`（`result=True`）。
+- **尚未验证**：
+  - `--pose high`、`--arm left` / `--arm right` 单臂模式及交互式按 `Enter` / `--hold-seconds` 保持分支未逐项单独上机复测（复用同一关键帧表与底层控制函数）。
+
 ## 2026-12-11 · 多模态 DeepSeek-V4.1-Flash 驱动 Kuavo 4 Pro 真机 ASPIRE 闭环（自诊断 + 自动换臂 + 视觉终验）实机跑通！
 
 - **新增多模态真机自诊断/自标定/策略闭环模块**：
