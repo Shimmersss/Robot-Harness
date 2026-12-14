@@ -40,34 +40,16 @@ def register_modality(path: str) -> None:
     spec.loader.exec_module(mod)
 
 
-def enable_linear_vision_patch(policy) -> None:
-    """Project each complete vision patch with the existing convolution weights."""
-    import torch
-    import torch.nn.functional as F
-
-    projection = policy.model.backbone.model.visual.patch_embed.proj
-    if not isinstance(projection, torch.nn.Conv3d):
-        raise ValueError("图像块投影需要 Conv3d")
-    if (projection.groups != 1 or projection.padding != (0, 0, 0)
-            or projection.dilation != (1, 1, 1) or projection.stride != projection.kernel_size):
-        raise ValueError("图像块投影需要无填充、不重叠的卷积")
-
-    original = projection.forward
-    weight = projection.weight.detach().flatten(1).contiguous()
-
-    def project(patches):
-        if patches.ndim != 5 or tuple(patches.shape[2:]) != projection.kernel_size:
-            return original(patches)
-        features = F.linear(patches.flatten(1), weight, projection.bias)
-        return features[:, :, None, None, None]
-
-    projection.forward = project
-
-
 class Server:
     def __init__(self, args):
         self.args = args
+        self.map = map   # 逐张解码；parallel_decode 换成线程池
         self.profile = M.DeployProfile.load(args.profile)
+        opt = lambda name: getattr(args, name, None)  # noqa: E731  # 测试脚本可以只给一部分参数
+        from pipeline.deploy.groot import accel
+
+        if opt("threads"):
+            accel.limit_threads(args.threads)
         register_modality(args.modality_config_path)
         from gr00t.data.embodiment_tags import EmbodimentTag
         from gr00t.policy.gr00t_policy import Gr00tPolicy
@@ -76,22 +58,49 @@ class Server:
         self.policy = Gr00tPolicy(embodiment_tag=EmbodimentTag.NEW_EMBODIMENT,
                                   model_path=args.model_path, device=args.device)
         self.policy.model.action_head.num_inference_timesteps = args.denoising_steps
-        if getattr(args, "linear_vision_patch", False):
-            enable_linear_vision_patch(self.policy)
-            print("[OK] 已启用图像块线性投影", flush=True)
+        if opt("linear_vision_patch"):
+            accel.linear_vision_patch(self.policy)
+        backend = "cudagraphs" if opt("compile") else None
+        if opt("batch_vision"):
+            accel.batch_vision(self.policy, backend)
+        if opt("cache_dit"):
+            accel.cache_dit(self.policy, backend)
+        if opt("fast_language"):
+            accel.fast_backbone(self.policy, backend)
+        if opt("decode_threads"):
+            self.parallel_decode(args.decode_threads)
         print("[OK] 模型加载 %.1f s：%s" % (time.time() - t0, args.model_path), flush=True)
+        if opt("warmup"):
+            self.warmup(args.warmup)
         self.calls = 0
         self.running = True
+
+    def parallel_decode(self, threads: int) -> None:
+        """多线程解码 JPEG。PIL 解码时不占 Python 全局锁。"""
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.map = ThreadPoolExecutor(max_workers=threads).map
+
+    def warmup(self, n: int) -> None:
+        """用假数据跑几次，把首次请求的开销（含编译）放在接真实请求之前。"""
+        images = {k: np.zeros((480, 640, 3), np.uint8) for k in M.CAMERA_KEYS}
+        obs = M.build_observation(images, np.zeros(26, np.float32), self.profile.task)
+        for _ in range(n):
+            t0 = time.time()
+            self.policy.get_action(obs)
+            print("[warmup] %.0f ms" % ((time.time() - t0) * 1000), flush=True)
 
     def observation(self, data: dict) -> dict:
         if "video_jpeg" in data:
             jpeg = data["video_jpeg"]
-            images = {}
             for key in M.CAMERA_KEYS:
-                topic = self.profile.topic_for(key)
-                if topic not in jpeg:
-                    raise M.MappingError("缺少相机话题 %s" % topic)
-                images[key] = M.model_image(key, M.decode_jpeg(jpeg[topic]), self.profile)
+                if self.profile.topic_for(key) not in jpeg:
+                    raise M.MappingError("缺少相机话题 %s" % self.profile.topic_for(key))
+
+            def load(key):
+                return M.model_image(key, M.decode_jpeg(jpeg[self.profile.topic_for(key)]), self.profile)
+
+            images = dict(zip(M.CAMERA_KEYS, self.map(load, M.CAMERA_KEYS)))
             state = data["state26"]
             task = data.get("task", self.profile.task)
             if task != self.profile.task:
@@ -163,8 +172,15 @@ def main():
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=5555)
     ap.add_argument("--denoising-steps", type=int, default=4)
-    ap.add_argument("--linear-vision-patch", action="store_true",
-                    help="用同一组权重对完整图像块做线性投影，适用于已验证的 Orin 环境")
+    # 加速开关，默认全关，见 accel.py
+    ap.add_argument("--linear-vision-patch", action="store_true", help="图像块用线性投影代替 Conv3d")
+    ap.add_argument("--threads", type=int, default=0, help="CPU 线程数，0 为不限制")
+    ap.add_argument("--batch-vision", action="store_true", help="多路相机合批做视觉编码")
+    ap.add_argument("--cache-dit", action="store_true", help="动作头缓存 K/V 和时间步参数")
+    ap.add_argument("--fast-language", action="store_true", help="语言侧缓存位置编码，不算词表层和生成缓存")
+    ap.add_argument("--compile", action="store_true", help="用 cudagraphs 编译上面三项中已启用的；要配合 --warmup")
+    ap.add_argument("--decode-threads", type=int, default=0, help="JPEG 解码线程数，0 为逐张解码")
+    ap.add_argument("--warmup", type=int, default=0, help="接请求前用假数据预热几次")
     Server(ap.parse_args()).run()
 
 

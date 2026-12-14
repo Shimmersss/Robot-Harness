@@ -49,6 +49,8 @@ eval/eval_groot.sh <检查点目录（绝对路径）> <输出目录> <标签> [
 | `mapping.py` | 都用 | 话题 ↔ 26 维状态/动作、三路图像处理、动作 → `/kuavo_arm_traj` 与灵巧手字段。只依赖 numpy，兼容 Python 3.8 |
 | `profiles/*.json` | 都用 | 一套数据的映射：任务描述、三路相机话题、头部旋转、左右手通道、训练数据里手臂动作的范围。由数据集 `kuavo_source.json` 生成 |
 | `policy_server.py` | 训练机 | 加载检查点，接收上位机发来的 JPEG 原图，按 profile 解码和旋转后推理。默认只监听本机 |
+| `accel.py` | 上位机 | 推理加速，由 `policy_server.py` 的参数启用，默认全关。用法和实测见[推理优化计划](../docs/GR00T-N1.7-推理优化计划.md) |
+| `bench.py`、`orin_bench.sh` | 上位机 | 在断网容器里比较各加速方案的耗时和精度，或连续请求推理服务，不连机器人 |
 | `client.py` | 上位机 | ZMQ + pickle 客户端，只依赖 pyzmq |
 | `upper_node.py` | 上位机 | 订阅相机、`/groot/state/arm`、`/dexhand/state`，请求推理，按步发布 `/groot/cmd/arm`（弧度绝对角）、`/groot/cmd/dex_hand`（ROS 字段顺序 0–100）和心跳。默认停下等推理，加 `--async-inference` 边执行边推理 |
 | `lower_node.py` | 下位机 | 转发 `/groot/state/arm`；检查 H12 急停锁、急停话题、心跳、数据时效、关节范围、目标与实测差距，按最大角速度限速后才下发。**默认只记日志不下发**，加 `--execute` 才控制机器人 |
