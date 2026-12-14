@@ -28,7 +28,7 @@ from urllib.request import Request, build_opener
 
 import mujoco
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 from scipy.optimize import least_squares
 
 from pipeline.aspire.agent_api import NoRedirect, model_settings
@@ -377,13 +377,14 @@ def plan_guarded_bimanual_grasp(
 
         def _res(q5: np.ndarray) -> np.ndarray:
             q7 = np.array([*q5, 0.0, 0.0], dtype=np.float64)
-            pinch, _, r_mat, curl_nz, _ = _fk(q7)
+            pinch, _, r_mat, curl_nz, my = _fk(q7)
             fing_z = float(-r_mat[2, 2])
             up_pen = max(0.0, fing_z) * 18.0
+            wall_pen = max(0.0, my - 0.352) * 140.0 if arm == "right" else 0.0
             return np.concatenate(
                 [
                     (pinch - tgt) * 150.0,
-                    np.array([(curl_nz - (-0.98)) * 7.0, (fing_z - want_down) * 4.0, up_pen]),
+                    np.array([(curl_nz - (-0.98)) * 7.0, (fing_z - want_down) * 4.0, up_pen, wall_pen]),
                     (q5 - q0) * 0.08,
                 ]
             )
@@ -485,8 +486,11 @@ def call_multimodal_deepseek(
     *,
     settings: tuple[str, str, str] | None = None,
     timeout_s: int = 60,
-) -> dict[str, Any]:
-    """调用多模态 Chat Completions 接口（默认本机密钥环配置的 `deepseek-v4.1-flash`）。"""
+    system_prompt: str = REAL_MULTIMODAL_SYSTEM_PROMPT,
+    max_tokens: int = 1400,
+    raw_text: bool = False,
+) -> Any:
+    """调用多模态 Chat Completions 接口（默认本机配置的模型）。"""
     endpoint, model, key = settings or model_settings()
     content_parts: list[dict[str, Any]] = [
         {"type": "text", "text": json.dumps(payload_dict, ensure_ascii=False, indent=2)}
@@ -498,22 +502,24 @@ def call_multimodal_deepseek(
             content_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
 
     messages = [
-        {"role": "system", "content": REAL_MULTIMODAL_SYSTEM_PROMPT},
+        {"role": "system", "content": system_prompt},
         {"role": "user", "content": content_parts},
     ]
     opener = build_opener(NoRedirect())
     for attempt in range(2):
         req = Request(
             endpoint,
-            json.dumps({"model": model, "messages": messages, "temperature": 0.15, "max_tokens": 900}).encode("utf-8"),
+            json.dumps({"model": model, "messages": messages, "temperature": 0.15, "max_tokens": int(max_tokens)}).encode("utf-8"),
             {"Content-Type": "application/json"},
         )
         if key:
             req.add_header("Authorization", "Bearer " + key)
         try:
             with opener.open(req, timeout=timeout_s) as resp:
-                raw = resp.read(512 * 1024).decode("utf-8")
+                raw = resp.read(1024 * 1024).decode("utf-8")
             reply = json.loads(raw)["choices"][0]["message"]["content"]
+            if raw_text:
+                return reply
             return _parse_json_response(reply)
         except HTTPError as exc:
             exc.close()
@@ -670,3 +676,969 @@ def run_multimodal_real_aspire_loop(
     }
     (run_dir / "run_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     return summary
+
+
+# ---------------------------------------------------------------------------
+# 通用任意任务 / 叠衣服多模态真机 ASPIRE 进化引擎（零 Cosmos、零 GPU）
+# ---------------------------------------------------------------------------
+
+GENERAL_TASK_PRESETS: dict[str, dict[str, Any]] = {
+    "fold_clothes": {
+        "id": "fold_clothes",
+        "title": "双臂叠衣服（多步长程）",
+        "summary": "先捏起左/右衣袖或衣角向中心翻折，再进行底边对折并抚平，每步由 DeepSeek 视觉复核。",
+        "prompt": "将桌面上铺开的衣物按步骤折叠整齐：优先使用 pinch_and_fold 原语依次将左侧衣袖/衣边和右侧衣袖/衣边向中心折回，再将下摆向上对折，必要时用 smooth_press 轻压抚平，确认叠放整齐后输出 done。",
+        "default_arm": "auto",
+        "default_max_rounds": 5,
+    },
+    "block_in_box": {
+        "id": "block_in_box",
+        "title": "橙色泡棉方块入盒（已实机验证）",
+        "summary": "定位桌面橙色泡棉方块与敞口纸盒，同侧选臂直腕抓取并稳妥投入盒内，视觉终验。",
+        "prompt": "把桌面上的橙色泡棉方块抓起并稳妥放入桌面上的敞口瓦楞纸盒中；如果投递落偏或弹落，根据最新实拍自动切换合适手臂重试，亲眼确认方块已落在盒内且桌面已空后输出 done。",
+        "default_arm": "auto",
+        "default_max_rounds": 3,
+    },
+    "custom_pick_place": {
+        "id": "custom_pick_place",
+        "title": "任意物体抓取与整理",
+        "summary": "纯靠 DeepSeek-V4.1-Flash 多模态视觉定位任意目标物体与放置区域，结合标定深度 3D 反投影执行。",
+        "prompt": "根据头部实拍识别桌面上的目标物体，用 pick_and_place 原语抓取并平稳放置到指定目标区域，完成后通过下一轮头部实拍视觉验收。",
+        "default_arm": "auto",
+        "default_max_rounds": 3,
+    },
+}
+
+GENERAL_MULTIMODAL_SYSTEM_PROMPT = """你是 Kuavo 4 Pro 真机人形机器人的通用多模态 ASPIRE 智能体，负责完成用户指定的**任意桌面操作任务（包括双臂叠衣服、抓取整理、方块入盒等）**，并具备视觉自诊断、硬件标定微调与多步自进化能力。
+
+你会收到：
+1. 当前**带 0–1000 归一化坐标网格的转正头部实拍图**（横向 u∈[0,1000] 从左到右，纵向 v∈[0,1000] 从上到下，每 100 格画有浅色辅助线和刻度数字）；
+2. 上一轮执行后的 6 格过程图、**腕部相机抓取瞬间近景特写**（若有）以及标定验证图（若有）；
+3. 结构化遥测：用户自然语言任务 `task_prompt`、当前标定参数、可选的颜色辅助感知（仅当任务涉及橙色方块与纸盒时可参考，其他任务请直接看图选点！）、上一轮执行报告与 `/dexhand/state` 阻滞值。
+
+坐标系与动作原语规范：
+- 图像 `[u_1000, v_1000]`：
+  - `u_1000` 越小越靠画面左侧（对应机器人左臂 `+Y` 侧），越大越靠画面右侧（对应机器人右臂 `-Y` 侧，右侧靠墙！）；
+  - `v_1000` 越小越靠桌面远端（`+X` 增大），越大越靠机器人胸前近端（`+X` 减小）。
+- 支持的底层安全原语（全部自动走直腕 `j6=j7=0`、零侧展避墙、桌面避碰硬护栏）：
+  1. `"pick_and_place"`：适合刚性/半刚性物体搬运与入盒（抓起 → 高举 → 移至目标上方 → 松手释放）。
+  2. `"pinch_and_fold"`：**适合叠衣服/布料柔性操作**（五指张开停于衣角/袖口上方 → 下探贴近桌面 1.6–2.4 cm 捏住布料 → 低弧线微抬 `lift_above_table_m` 约 `0.10–0.16 m` → 平滑牵引翻折至 `place_px_1000` → 贴近桌面 `place_above_table_m` 约 `0.03–0.05 m` 轻放松手 → 抬离）。
+  3. `"smooth_press"`：适合抚平衣物折痕（手掌保持张开在起点上方 → 轻降贴近表面 → 平滑推抚到终点 → 抬离）。
+- 6 维强脑手推荐（0=全张，100=全闭）：
+  - 抓取方块/刚性物：`hand_open=[0,0,0,0,0,0]`, `hand_oppose=[0,100,0,0,0,0]`, `hand_pinch=[100,100,100,100,100,100]`
+  - 捏起衣物布料边角：`hand_open=[0,0,0,0,0,0]`, `hand_oppose=[0,100,0,0,0,0]`, `hand_pinch=[92,100,95,95,60,60]`
+  - 抚平衣物：`hand_open=[0,0,0,0,0,0]`, `hand_oppose=[0,0,0,0,0,0]`, `hand_pinch=[0,0,0,0,0,0]`
+- 选臂建议：画面左半侧（`u_1000 < 500`）优先 `"left"`，右半侧优先 `"right"`，或设为 `"auto"` 由 3D `y > 0` 自动选左臂。
+- **严格循证与真正自进化原则**：
+  - 只有在亲眼从最新头部图确认用户任务已经完整达成时，才输出 `"action": "done"`；
+  - 同侧选臂硬约束（绝不跨胸前抓取！）：方块/目标在画面右侧（`u_1000 > 540` 或 `y < -0.05`）**必须用 `"right"`**（左臂够不到右侧！）；在画面左侧（`u_1000 < 460` 或 `y > +0.05`）**必须用 `"left"`**（右臂够不到左侧！）；
+  - 当系统在 `previous_rounds` 里提示 `grasp_status: "SLIPPED_OR_EMPTY"`（空捏或抬升滑脱）时，务必**同时对照「上一轮带绿/青十字的3D落点预览图」和「上一轮腕部相机抓取特写」**找出真实横向偏差（例如绿十字偏在物体左上、或腕部图里物体偏在拇指外侧），下一轮通过调整 `pick_px_1000` 或显式设置 **`grasp_xy_offset_m: [dx, dy]`**（单位米，`+dx` 朝前远端、`-dx` 朝近端、`+dy` 朝左、`-dy` 朝右，限幅 `±0.05 m`）把抓取中心真正移回物体正心，而不是盲目压低高度！
+  - 没有明确系统硬件偏差证据时，不要盲目修改 `calibration_patch`（留 `null` 或 `[0,0,0]`）；
+  - 多步长程任务（如叠衣服）每次只输出当前最清晰安全的**一步**动作，执行完拍新图看真实形变后再决策下一步（视觉闭环！）。
+
+请严格只返回一个合法 JSON 对象（不要输出额外散文）：
+{
+  "task_stage": "当前任务进度简述，例如：步骤 1/3 折叠左侧衣袖向中心",
+  "diagnosis": "基于当前带网格头部图、上一轮绿/青十字落点预览图与腕部特写图的简洁中文分析（若上一轮滑脱，必须明确指出横向/纵向偏差方向与本轮修正策略）",
+  "action": "execute_primitive" | "run_bimanual_calibration" | "done",
+  "calibration_patch": {
+    "pinch_delta_local_m": [0.0, 0.0, 0.0],
+    "surface_ray_offset_m": null,
+    "grasp_z_above_table_m": null,
+    "reason": ""
+  },
+  "primitive_plan": {
+    "primitive": "pick_and_place" | "pinch_and_fold" | "smooth_press",
+    "arm": "auto" | "left" | "right",
+    "pick_label": "抓取/起点语义名称（如：左衣袖角 / 黄色方块）",
+    "place_label": "放置/折叠落点语义名称（如：衣物中心 / 纸盒中央）",
+    "pick_px_1000": [320, 620],
+    "place_px_1000": [520, 560],
+    "grasp_xy_offset_m": [0.0, 0.0],
+    "place_xy_offset_m": [0.0, 0.0],
+    "use_color_block_hint": false,
+    "pre_grasp_dz_m": 0.12,
+    "lift_above_table_m": 0.24,
+    "place_above_table_m": 0.18,
+    "grasp_z_above_table_m": 0.020,
+    "hand_open": [0, 0, 0, 0, 0, 0],
+    "hand_oppose": [0, 100, 0, 0, 0, 0],
+    "hand_pinch": [100, 100, 100, 100, 100, 100]
+  },
+  "stop_reason": ""
+}"""
+
+
+def _load_ui_font(size: int = 14) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    for cand in (
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+        "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+    ):
+        if Path(cand).is_file():
+            try:
+                return ImageFont.truetype(cand, size=size)
+            except OSError:
+                continue
+    return ImageFont.load_default()
+
+
+def refine_pick_object_3d(
+    u_1000: float,
+    v_1000: float,
+    depth_m: np.ndarray,
+    *,
+    intr: Any,
+    t_c2b: np.ndarray,
+    depth_scale: float,
+    table_z_m: float,
+    surface_ray_offset_m: float = 0.024,
+    target_z_above_table_m: float = 0.020,
+) -> tuple[np.ndarray | None, dict[str, Any]]:
+    """颜色无关 3D 局部高度精对齐：在 VLM 粗选点 ±65 px 内自动吸附到最近实体凸起物体的几何中心。"""
+    import cv2
+
+    h_img, w_img = depth_m.shape
+    u_up = float(np.clip(u_1000, 0.0, 1000.0)) / 1000.0 * (w_img - 1)
+    v_up = float(np.clip(v_1000, 0.0, 1000.0)) / 1000.0 * (h_img - 1)
+    u_raw = int(round((w_img - 1) - u_up))
+    v_raw = int(round((h_img - 1) - v_up))
+
+    rad = 65
+    x0, x1 = max(0, u_raw - rad), min(w_img, u_raw + rad + 1)
+    y0, y1 = max(0, v_raw - rad), min(h_img, v_raw + rad + 1)
+    sub_d = depth_m[y0:y1, x0:x1] * float(depth_scale)
+    ys, xs = np.mgrid[y0:y1, x0:x1]
+    r_c2b, t_vec = t_c2b[:3, :3], t_c2b[:3, 3]
+    valid = (sub_d > 0.25) & (sub_d < 1.25)
+    pts_c = np.stack([(xs - intr.cx) * sub_d / intr.fx, (ys - intr.cy) * sub_d / intr.fy, sub_d], axis=-1)
+    pts_b = pts_c @ r_c2b.T + t_vec
+    obj_mask = (
+        valid
+        & (pts_b[..., 2] > table_z_m + 0.016)
+        & (pts_b[..., 2] < table_z_m + 0.135)
+        & (pts_b[..., 0] > 0.24)
+        & (pts_b[..., 0] < 0.72)
+        & (np.abs(pts_b[..., 1]) < 0.44)
+    )
+    n_lbl, labels, stats, centroids = cv2.connectedComponentsWithStats(obj_mask.astype(np.uint8), connectivity=8)
+    best = None
+    cx0, cy0 = float(u_raw - x0), float(v_raw - y0)
+    for cid in range(1, n_lbl):
+        area = int(stats[cid, cv2.CC_STAT_AREA])
+        if area < 75:
+            continue
+        dist = float(np.hypot(centroids[cid][0] - cx0, centroids[cid][1] - cy0))
+        if best is None or dist < best[0]:
+            best = (dist, cid, area)
+    if best is None:
+        return None, {"refined": False, "reason": "局部窗口内未检测到高于桌面 1.6 cm 的立体凸起"}
+
+    dist_px, cid, area = best
+    sel = pts_b[labels == cid]
+    p_surf = np.median(sel, axis=0)
+    ray = p_surf - t_vec
+    ray_u = ray / max(1e-6, float(np.linalg.norm(ray)))
+    p_ray = p_surf + float(surface_ray_offset_m) * ray_u
+    pick_xyz = np.array([float(p_ray[0]), float(p_ray[1]), float(table_z_m + target_z_above_table_m)], dtype=np.float64)
+    return pick_xyz, {
+        "refined": True,
+        "area_px": area,
+        "snap_dist_px": round(dist_px, 1),
+        "top_z_m": round(float(np.percentile(sel[:, 2], 95)), 4),
+    }
+
+
+def refine_container_place_3d(
+    u_1000: float,
+    v_1000: float,
+    raw_rgb_path: Path,
+    depth_m: np.ndarray,
+    *,
+    intr: Any,
+    t_c2b: np.ndarray,
+    depth_scale: float,
+    table_z_m: float,
+) -> tuple[np.ndarray | None, float | None, dict[str, Any]]:
+    """当落点在敞口纸盒/容器附近时，自动按容器上沿 3D 包围盒中心定位，避免穿透盒口读到后壁/白板深度。"""
+    h_img, w_img = depth_m.shape
+    u_up = float(np.clip(u_1000, 0.0, 1000.0)) / 1000.0 * (w_img - 1)
+    v_up = float(np.clip(v_1000, 0.0, 1000.0)) / 1000.0 * (h_img - 1)
+    u_raw = int(round((w_img - 1) - u_up))
+    v_raw = int(round((h_img - 1) - v_up))
+
+    rad = 115
+    x0, x1 = max(0, u_raw - rad), min(w_img, u_raw + rad + 1)
+    y0, y1 = max(0, v_raw - rad), min(h_img, v_raw + rad + 1)
+    rgb_raw = np.asarray(Image.open(raw_rgb_path).convert("RGB"))
+    sub_g = rgb_raw[y0:y1, x0:x1].mean(axis=2)
+    sub_d = depth_m[y0:y1, x0:x1] * float(depth_scale)
+    ys, xs = np.mgrid[y0:y1, x0:x1]
+    r_c2b, t_vec = t_c2b[:3, :3], t_c2b[:3, 3]
+    valid = (sub_d > 0.30) & (sub_d < 1.15) & (sub_g < 185)
+    pts_c = np.stack([(xs - intr.cx) * sub_d / intr.fx, (ys - intr.cy) * sub_d / intr.fy, sub_d], axis=-1)
+    pts_b = pts_c @ r_c2b.T + t_vec
+    rim = (
+        valid
+        & (pts_b[..., 2] > table_z_m + 0.085)
+        & (pts_b[..., 2] < table_z_m + 0.195)
+        & (pts_b[..., 0] > 0.34)
+        & (pts_b[..., 0] < 0.70)
+        & (np.abs(pts_b[..., 1]) < 0.35)
+    )
+    pr = pts_b[rim]
+    if pr.shape[0] < 60:
+        return None, None, {"refined": False}
+    box_x = 0.5 * (float(np.percentile(pr[:, 0], 3)) + float(np.percentile(pr[:, 0], 97)))
+    box_y = 0.5 * (float(np.percentile(pr[:, 1], 3)) + float(np.percentile(pr[:, 1], 97)))
+    rim_z = float(np.percentile(pr[:, 2], 95))
+    return (
+        np.array([box_x, box_y, rim_z + 0.12], dtype=np.float64),
+        rim_z,
+        {"refined": True, "rim_pts": int(pr.shape[0]), "rim_z_m": round(rim_z, 4)},
+    )
+
+
+def diagnose_hand_grasp_feedback(exec_res: dict[str, Any]) -> dict[str, Any]:
+    """根据 /dexhand/state 在闭合抓取与抬升时的阻滞值判断是否空捏或滑脱（兼容 L1 与 L2 多步程序）。"""
+    events = exec_res.get("hand_events") or []
+    at_grasp = next((e.get("fb") for e in events if e.get("at") == "grasp" and isinstance(e.get("fb"), list)), None)
+    at_lift = next((e.get("fb") for e in events if e.get("at") == "lift_post_grasp" and isinstance(e.get("fb"), list)), None)
+    if at_grasp is None:
+        # L2 模式：找最近一次闭合手指令 (max(cmd) >= 60) 及其后的第一个抬升/移动反馈
+        for idx, ev in enumerate(events):
+            cmd = ev.get("cmd")
+            fb = ev.get("fb")
+            if isinstance(cmd, list) and len(cmd) >= 6 and max(float(x) for x in cmd) >= 60.0 and isinstance(fb, list):
+                at_grasp = fb
+                if idx + 1 < len(events) and isinstance(events[idx + 1].get("fb"), list):
+                    nxt_cmd = events[idx + 1].get("cmd")
+                    if not isinstance(nxt_cmd, list) or max(float(x) for x in nxt_cmd) >= 60.0:
+                        at_lift = events[idx + 1]["fb"]
+    if not at_grasp or len(at_grasp) < 6:
+        return {"grasp_status": "UNKNOWN", "detail": "本轮无闭合抓取动作或缺少手指阻滞反馈"}
+    lift_fb = at_lift if (at_lift and len(at_lift) >= 6) else at_grasp
+    fingers_closed_hard = sum(1 for v in lift_fb[2:6] if float(v) >= 94.0)
+    if fingers_closed_hard >= 3:
+        return {
+            "grasp_status": "SLIPPED_OR_EMPTY",
+            "at_grasp_fb": at_grasp,
+            "at_lift_fb": lift_fb,
+            "detail": f"闭合/抬升时手指阻滞 {lift_fb} 显示多数手指合死(>=94)，极大概率抓偏空捏或抬升滑脱！请务必对照上一轮轨迹预览图与腕部特写修正抓取位置或策略！",
+        }
+    return {
+        "grasp_status": "HOLDING_OBJECT",
+        "at_grasp_fb": at_grasp,
+        "at_lift_fb": lift_fb,
+        "detail": f"闭合/抬升时手指存在有效阻滞 {lift_fb}，疑似已夹持物体，请结合最新头部图确认是否成功完成任务。",
+    }
+
+
+def render_grid_overlay_image(raw_rgb_path: Path, out_path: Path) -> Path:
+    """将 180° 倒装头部实拍图转正，并叠加 0-1000 归一化参考网格供多模态模型精准选点。"""
+    im_up = Image.open(raw_rgb_path).convert("RGB").rotate(180)
+    w, h = im_up.size
+    overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    for tick in range(100, 1000, 100):
+        x = int(round(tick * w / 1000.0))
+        y = int(round(tick * h / 1000.0))
+        major = tick == 500
+        col = (255, 230, 80, 150) if major else (255, 255, 255, 95)
+        draw.line([(x, 0), (x, h)], fill=col, width=2 if major else 1)
+        draw.line([(0, y), (w, y)], fill=col, width=2 if major else 1)
+        draw.rectangle([x - 14, 2, x + 16, 16], fill=(0, 0, 0, 155))
+        draw.text((x - 11, 3), str(tick), fill=(255, 240, 120, 245))
+        draw.rectangle([2, y - 7, 30, y + 7], fill=(0, 0, 0, 155))
+        draw.text((4, y - 6), str(tick), fill=(255, 240, 120, 245))
+    merged = Image.alpha_composite(im_up.convert("RGBA"), overlay).convert("RGB")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    merged.save(out_path, quality=92)
+    return out_path
+
+
+def deproject_pixel_to_base(
+    u_1000: float,
+    v_1000: float,
+    depth_m: np.ndarray,
+    *,
+    intr: Any,
+    t_c2b: np.ndarray,
+    depth_scale: float,
+    table_z_m: float,
+    surface_ray_offset_m: float = 0.0,
+    target_z_above_table_m: float | None = None,
+) -> tuple[np.ndarray, bool]:
+    """将转正头图上的 [0..1000] 归一化像素反投影到 base_link 3D 坐标（带深度空洞桌面射线回退）。"""
+    h_img, w_img = depth_m.shape
+    u_up = float(np.clip(u_1000, 0.0, 1000.0)) / 1000.0 * (w_img - 1)
+    v_up = float(np.clip(v_1000, 0.0, 1000.0)) / 1000.0 * (h_img - 1)
+    # 头部相机原始帧倒装 180°
+    u_raw = (w_img - 1) - u_up
+    v_raw = (h_img - 1) - v_up
+
+    r_c2b, t_vec = t_c2b[:3, :3], t_c2b[:3, 3]
+    ray_cam = np.array([(u_raw - intr.cx) / intr.fx, (v_raw - intr.cy) / intr.fy, 1.0], dtype=np.float64)
+    ray_base = r_c2b @ ray_cam
+
+    ui, vi = int(round(u_raw)), int(round(v_raw))
+    patch = depth_m[max(0, vi - 4) : min(h_img, vi + 5), max(0, ui - 4) : min(w_img, ui + 5)]
+    valid = patch[(patch > 0.25) & (patch < 1.35)]
+    used_depth = False
+    if valid.size >= 5:
+        z_cam = float(np.median(valid)) * float(depth_scale)
+        p_surf = t_vec + z_cam * ray_base
+        used_depth = True
+        if abs(surface_ray_offset_m) > 1e-6:
+            ray_u = ray_base / max(1e-6, float(np.linalg.norm(ray_base)))
+            p_surf = p_surf + float(surface_ray_offset_m) * ray_u
+    else:
+        # 深度空洞时按相机射线与目标高度平面求交
+        z_plane = table_z_m + (float(target_z_above_table_m) if target_z_above_table_m is not None else 0.02)
+        if abs(float(ray_base[2])) < 1e-4:
+            p_surf = np.array([0.48, 0.0, z_plane], dtype=np.float64)
+        else:
+            lam = (z_plane - float(t_vec[2])) / float(ray_base[2])
+            p_surf = t_vec + max(0.25, min(1.35, lam)) * ray_base
+
+    if target_z_above_table_m is not None:
+        p_surf = np.array([float(p_surf[0]), float(p_surf[1]), float(table_z_m + target_z_above_table_m)], dtype=np.float64)
+    return p_surf, used_depth
+
+
+def render_general_task_preview(
+    raw_rgb_path: Path,
+    out_path: Path,
+    *,
+    intr: Any,
+    t_c2b: np.ndarray,
+    pick_xyz: np.ndarray,
+    place_xyz: np.ndarray,
+    arm: str,
+    primitive: str,
+    task_stage: str,
+    pick_label: str = "起点",
+    place_label: str = "落点",
+) -> Path:
+    """在转正头部实拍图上绘制 3D 反投影抓取起点（绿）、落点（青）及运动箭头（黄）。"""
+    t_b2c = np.linalg.inv(t_c2b)
+    im = Image.open(raw_rgb_path).convert("RGB")
+    w_img, h_img = im.size
+
+    def _proj_up(pb: np.ndarray) -> tuple[float, float]:
+        pc = t_b2c[:3, :3] @ pb + t_b2c[:3, 3]
+        if pc[2] <= 0.05:
+            return (w_img * 0.5, h_img * 0.5)
+        u_raw = intr.fx * pc[0] / pc[2] + intr.cx
+        v_raw = intr.fy * pc[1] / pc[2] + intr.cy
+        return (w_img - 1.0 - u_raw, h_img - 1.0 - v_raw)
+
+    im_up = im.rotate(180)
+    draw = ImageDraw.Draw(im_up)
+    font_sm = _load_ui_font(13)
+    font_xs = _load_ui_font(12)
+    p1 = _proj_up(pick_xyz)
+    p2 = _proj_up(place_xyz)
+
+    # 运动指向箭头
+    draw.line([p1, p2], fill=(255, 220, 40), width=3)
+    vec = np.array([p2[0] - p1[0], p2[1] - p1[1]], dtype=np.float64)
+    norm = float(np.linalg.norm(vec))
+    if norm > 12.0:
+        uvec = vec / norm
+        perp = np.array([-uvec[1], uvec[0]])
+        tip = np.array(p2)
+        left_wing = tip - 12.0 * uvec + 6.0 * perp
+        right_wing = tip - 12.0 * uvec - 6.0 * perp
+        draw.polygon([tuple(tip), tuple(left_wing), tuple(right_wing)], fill=(255, 220, 40))
+
+    for pt, col, tag in ((p1, (0, 240, 120), f"抓:{pick_label}"), (p2, (0, 220, 255), f"放:{place_label}")):
+        u, v = pt
+        draw.ellipse([u - 8, v - 8, u + 8, v + 8], outline=col, width=3)
+        draw.line([(u - 13, v), (u + 13, v)], fill=col, width=2)
+        draw.line([(u, v - 13), (u, v + 13)], fill=col, width=2)
+        txt = tag[:14]
+        bx = max(4, min(w_img - 135, int(u + 10)))
+        by = max(32, min(h_img - 46, int(v - 11)))
+        draw.rectangle([bx, by, min(w_img - 2, bx + 132), by + 20], fill=(10, 18, 32))
+        draw.text((bx + 4, by + 2), txt, fill=col, font=font_xs)
+
+    draw.rectangle([0, 0, w_img, 28], fill=(10, 18, 32))
+    banner = (
+        f"{primitive.upper()} | ARM={arm.upper()} | "
+        f"pick={[round(float(x), 3) for x in pick_xyz]} -> place={[round(float(x), 3) for x in place_xyz]}"
+    )
+    draw.text((8, 6), banner, fill=(130, 245, 190), font=font_xs)
+    if task_stage:
+        draw.rectangle([0, h_img - 26, w_img, h_img], fill=(10, 18, 32))
+        draw.text((8, h_img - 22), task_stage[:48], fill=(240, 244, 255), font=font_sm)
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    im_up.save(out_path, quality=92)
+    return out_path
+
+
+def plan_guarded_primitive_motion(
+    kin: KuavoKinematicsSolver,
+    *,
+    primitive: str,
+    arm: str,
+    pick_xyz: np.ndarray,
+    place_xyz: np.ndarray,
+    table_z_m: float,
+    hand_cal: HandCalibrationParams,
+    policy: dict[str, Any],
+    block_roi_upright: list[int] | None = None,
+) -> tuple[bool, dict[str, Any] | None, str]:
+    """通用原语（pick_and_place / pinch_and_fold / smooth_press）直腕安全轨迹规划与物理硬护栏检验。"""
+    prim = str(primitive or "pick_and_place").strip().lower()
+    if prim not in ("pick_and_place", "pinch_and_fold", "smooth_press"):
+        return False, None, f"不支持的动作原语：{prim!r}"
+
+    arm_norm = str(arm or "auto").strip().lower()
+    if arm_norm == "auto":
+        arm_norm = "left" if float(pick_xyz[1]) >= 0.0 else "right"
+    if arm_norm not in ("left", "right"):
+        return False, None, f"无效手臂参数：{arm_norm!r}"
+
+    # 桌面工作区硬边界拦截
+    for label, pt in (("起点", pick_xyz), ("落点", place_xyz)):
+        if not (0.24 <= float(pt[0]) <= 0.72 and -0.44 <= float(pt[1]) <= 0.44):
+            return (
+                False,
+                None,
+                f"{label}坐标超出安全桌面工作区 x∈[0.24,0.72], y∈[-0.44,0.44]：{[round(float(v), 3) for v in pt]}",
+            )
+
+    pre_dz = float(np.clip(float(policy.get("pre_grasp_dz_m", 0.12)), 0.08, 0.18))
+    grasp_z_above = float(
+        np.clip(float(policy.get("grasp_z_above_table_m", hand_cal.grasp_z_above_table_m)), 0.015, 0.055)
+    )
+    if prim == "pinch_and_fold":
+        lift_above = float(np.clip(float(policy.get("lift_above_table_m", 0.14)), 0.09, 0.28))
+        place_above = float(np.clip(float(policy.get("place_above_table_m", 0.045)), 0.025, 0.16))
+        default_pinch: tuple[int, ...] = (92, 100, 95, 95, 60, 60)
+    elif prim == "smooth_press":
+        lift_above = float(np.clip(float(policy.get("lift_above_table_m", 0.045)), 0.025, 0.10))
+        place_above = float(np.clip(float(policy.get("place_above_table_m", 0.045)), 0.025, 0.10))
+        default_pinch = REAL_HAND_OPEN
+    else:
+        lift_above = float(np.clip(float(policy.get("lift_above_table_m", 0.28)), 0.14, 0.36))
+        place_above = float(np.clip(float(policy.get("place_above_table_m", 0.22)), 0.04, 0.32))
+        default_pinch = REAL_HAND_CUBE_PINCH
+
+    grasp_p = np.array([float(pick_xyz[0]), float(pick_xyz[1]), float(table_z_m + grasp_z_above)], dtype=np.float64)
+    # 右臂抬升与预抓取靠近右侧靠墙极限时略微向内收 1.5 cm，保证全轨迹靠墙安全
+    pre_y = max(grasp_p[1], -0.325) if arm_norm == "right" else grasp_p[1]
+    pre_p = np.array([grasp_p[0], pre_y, float(grasp_p[2] + pre_dz)], dtype=np.float64)
+    lift_p = np.array([grasp_p[0], pre_y, float(table_z_m + lift_above)], dtype=np.float64)
+    abv_p = np.array([float(place_xyz[0]), float(place_xyz[1]), float(table_z_m + max(lift_above, place_above + 0.05))], dtype=np.float64)
+    drp_p = np.array([float(place_xyz[0]), float(place_xyz[1]), float(table_z_m + place_above)], dtype=np.float64)
+
+    pinch_local = hand_cal.pinch_local_for(arm_norm)
+    tag = "l" if arm_norm == "left" else "r"
+    qids = kin.arm_qpos[arm_norm]
+    mujoco.mj_resetData(kin.model, kin.data)
+    mujoco.mj_forward(kin.model, kin.data)
+    base_z = float(kin.data.body("base_link").xpos[2])
+    wrist_id = kin.model.body(f"zarm_{tag}7_link").id
+    arm_body_ids = [
+        i
+        for i in range(kin.model.nbody)
+        if f"zarm_{tag}" in (mujoco.mj_id2name(kin.model, mujoco.mjtObj.mjOBJ_BODY, i) or "")
+    ]
+
+    def _fk(q7: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, float]:
+        mujoco.mj_resetData(kin.model, kin.data)
+        kin.data.qpos[qids] = q7
+        mujoco.mj_forward(kin.model, kin.data)
+        w = kin.data.xpos[wrist_id].copy() - np.array([0.0, 0.0, base_z])
+        r_mat = kin.data.xmat[wrist_id].reshape(3, 3).copy()
+        pinch = w + r_mat @ pinch_local
+        curl_nz = float(-r_mat[2, 1]) if arm_norm == "left" else float(r_mat[2, 1])
+        max_y = max(abs(float(kin.data.xpos[bi][1])) for bi in arm_body_ids)
+        return pinch, w, r_mat, curl_nz, max_y
+
+    limits = kin.arm_limits[arm_norm]
+    if arm_norm == "left":
+        lo = np.maximum(limits[0, :5], np.array([-2.2, -0.05, -1.50, -2.5, -1.45]))
+        hi = np.minimum(limits[1, :5], np.array([1.2, 0.52, 0.60, -0.15, -0.25]))
+        seed_side = np.array([-0.50, 0.25, -0.35, -1.35, -0.95, 0.0, 0.0])
+        seed_mid = np.array([-1.20, 0.12, -1.10, -1.15, -0.40, 0.0, 0.0])
+    else:
+        lo = np.maximum(limits[0, :5], np.array([-2.2, -0.24, -0.60, -2.5, 0.25]))
+        hi = np.minimum(limits[1, :5], np.array([1.2, 0.20, 1.50, -0.15, 1.45]))
+        seed_side = np.array([-0.35, -0.22, 0.22, -1.48, 1.22, 0.0, 0.0])
+        seed_mid = np.array([-1.20, -0.15, 1.15, -1.20, 0.40, 0.0, 0.0])
+
+    def _solve(tgt: np.ndarray, seed: np.ndarray, *, want_down: float = -0.10) -> tuple[np.ndarray, np.ndarray, float, float]:
+        q0 = np.clip(seed[:5], lo + 1e-3, hi - 1e-3)
+
+        def _res(q5: np.ndarray) -> np.ndarray:
+            q7 = np.array([*q5, 0.0, 0.0], dtype=np.float64)
+            pinch, _, r_mat, curl_nz, my = _fk(q7)
+            fing_z = float(-r_mat[2, 2])
+            up_pen = max(0.0, fing_z) * 18.0
+            wall_pen = max(0.0, my - 0.352) * 140.0 if arm_norm == "right" else 0.0
+            return np.concatenate(
+                [
+                    (pinch - tgt) * 150.0,
+                    np.array([(curl_nz - (-0.98)) * 7.0, (fing_z - want_down) * 4.0, up_pen, wall_pen]),
+                    (q5 - q0) * 0.08,
+                ]
+            )
+
+        sol = least_squares(_res, q0, bounds=(lo, hi), max_nfev=140)
+        q7 = np.array([*sol.x, 0.0, 0.0], dtype=np.float64)
+        pinch, w, _, _, _ = _fk(q7)
+        return q7, pinch, float(np.linalg.norm(pinch - tgt)), float(w[2])
+
+    q_pre, _, _, _ = _solve(pre_p, seed_side)
+    q_grp, p_grp, err_grp, w_grp_z = _solve(grasp_p, q_pre)
+    q_lift, _, _, _ = _solve(lift_p, q_pre)
+    q_abv, _, _, _ = _solve(abv_p, seed_mid, want_down=-0.05)
+    q_drp, p_drp, err_drp, w_drp_z = _solve(drp_p, q_abv, want_down=-0.05)
+
+    if err_grp > 0.035:
+        return False, None, f"起点超出{arm_norm}臂可达范围（IK 误差 {err_grp * 1000:.1f} mm > 35 mm）"
+    if err_drp > 0.048:
+        return False, None, f"落点超出{arm_norm}臂可达范围（IK 误差 {err_drp * 1000:.1f} mm > 48 mm）"
+    if w_grp_z < table_z_m + 0.036:
+        return False, None, f"起点腕部离桌安全余量不足（wrist_z={w_grp_z:.3f} < {table_z_m + 0.036:.3f}）"
+    if w_drp_z < table_z_m + 0.036:
+        return False, None, f"落点腕部离桌安全余量不足（wrist_z={w_drp_z:.3f} < {table_z_m + 0.036:.3f}）"
+
+    tr = SAFE_TRANSIT_QPOS[arm_norm]
+    keyframes = [
+        ["start", [0.0] * 7],
+        ["tuck_back", [round(float(v), 5) for v in tr["tuck_back"]]],
+        ["lift_behind", [round(float(v), 5) for v in tr["lift_behind"]]],
+        ["reach_high", [round(float(v), 5) for v in tr["reach_high"]]],
+        ["pre_grasp", [round(float(v), 5) for v in q_pre]],
+        ["grasp", [round(float(v), 5) for v in q_grp]],
+        ["lift_post_grasp", [round(float(v), 5) for v in q_lift]],
+        ["above_box", [round(float(v), 5) for v in q_abv]],
+        ["drop_in_box", [round(float(v), 5) for v in q_drp]],
+        ["retract_from_box", [round(float(v), 5) for v in q_abv]],
+        ["reach_high_ret", [round(float(v), 5) for v in tr["reach_high"]]],
+        ["lift_behind_ret", [round(float(v), 5) for v in tr["lift_behind"]]],
+        ["tuck_back_ret", [round(float(v), 5) for v in tr["tuck_back"]]],
+        ["rest", [0.0] * 7],
+    ]
+
+    max_abs_y = 0.0
+    for (_, q0), (_, q1) in zip(keyframes[1:-2], keyframes[2:-1]):
+        q0a, q1a = np.asarray(q0), np.asarray(q1)
+        for alpha in np.linspace(0.0, 1.0, 20):
+            _, _, _, _, my = _fk((1.0 - alpha) * q0a + alpha * q1a)
+            if my > max_abs_y:
+                max_abs_y = my
+    if arm_norm == "right" and max_abs_y > 0.368:
+        return False, None, f"右臂轨迹靠墙越界：max|y|={max_abs_y:.3f} m > 0.368 m"
+
+    def _clean_hand(val: Any, default: tuple[int, ...]) -> list[int]:
+        if isinstance(val, (list, tuple)) and len(val) == 6:
+            return [int(max(0, min(100, round(float(x))))) for x in val]
+        return list(default)
+
+    plan_dict = {
+        "primitive": prim,
+        "arm": arm_norm,
+        "autonomous_perception": True,
+        "pinch_local": [round(float(v), 5) for v in pinch_local],
+        "table_z_m": round(float(table_z_m), 5),
+        "block_roi_upright": block_roi_upright,
+        "grasp_tcp_xyz": [round(float(v), 5) for v in p_grp],
+        "drop_tcp_xyz": [round(float(v), 5) for v in p_drp],
+        "grasp_err_mm": round(err_grp * 1000.0, 2),
+        "drop_err_mm": round(err_drp * 1000.0, 2),
+        "max_abs_y_m": round(max_abs_y, 4),
+        "wrist_above_table_m": round(min(w_grp_z, w_drp_z) - float(table_z_m), 4),
+        "hand_open": _clean_hand(policy.get("hand_open"), REAL_HAND_OPEN),
+        "hand_oppose": _clean_hand(policy.get("hand_oppose"), REAL_HAND_OPEN if prim == "smooth_press" else REAL_HAND_PRE_OPPOSE),
+        "hand_pinch": _clean_hand(policy.get("hand_pinch"), default_pinch),
+        "keyframes": keyframes,
+    }
+    return True, plan_dict, "安全校验通过"
+
+
+def run_general_multimodal_aspire_loop(
+    backend: RealRobotBackend,
+    kin: KuavoKinematicsSolver,
+    *,
+    task_prompt: str,
+    run_dir: Path,
+    camera_cal_path: Path = DEFAULT_CAMERA_CAL_PATH,
+    hand_cal_path: Path = DEFAULT_HAND_CAL_PATH,
+    max_rounds: int = 3,
+    arm_preference: str = "auto",
+    dry_run: bool = False,
+    model_fn: Callable[[dict[str, Any], list[tuple[str, Path]]], dict[str, Any]] | None = None,
+    stop_check: Callable[[], bool] | None = None,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """通用多模态 DeepSeek-V4.1-Flash 真机 ASPIRE 进化闭环（支持任意自然语言任务与叠衣服多步折衣）。"""
+    run_dir.mkdir(parents=True, exist_ok=True)
+    hand_cal = HandCalibrationParams.load(hand_cal_path)
+    llm_call = model_fn or (
+        lambda payload, imgs: call_multimodal_deepseek(payload, imgs, system_prompt=GENERAL_MULTIMODAL_SYSTEM_PROMPT)
+    )
+    emit = on_event or (lambda _ev: None)
+
+    history: list[dict[str, Any]] = []
+    last_images: list[tuple[str, Path]] = []
+    final_status = "dry_run_completed" if dry_run else "max_rounds_reached"
+    max_r = 1 if dry_run else max(1, min(10, int(max_rounds)))
+
+    def _save_summary(status_str: str) -> dict[str, Any]:
+        summary = {
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "task_prompt": task_prompt,
+            "arm_preference": arm_preference,
+            "dry_run": bool(dry_run),
+            "status": status_str,
+            "rounds_executed": len(history),
+            "final_hand_calibration": hand_cal.to_dict(),
+            "history": history,
+        }
+        (run_dir / "run_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+        return summary
+
+    for rnd in range(1, max_r + 1):
+        if stop_check and stop_check():
+            final_status = "stopped_by_user"
+            emit({"stage": "stopped", "round": rnd, "message": "已收到用户停止请求，安全结束轮次。"})
+            break
+
+        rdir = run_dir / f"round_{rnd:02d}"
+        rdir.mkdir(parents=True, exist_ok=True)
+        emit({"stage": "capturing", "round": rnd, "message": f"第 {rnd}/{max_r} 轮：正在采集真机头部 RGB-D 与遥测…"})
+
+        raw_rgb, raw_depth, telemetry = backend.capture_scene(rdir)
+        intr, t_c2b, cam_meta = load_camera_calibration_full(camera_cal_path)
+        depth_scale = float(cam_meta.get("depth_scale", 1.0))
+        table_z = float(cam_meta["table_z_base_m"]) if cam_meta.get("table_z_base_m") is not None else 0.0884
+        depth_m = np.load(raw_depth).astype(np.float64) / 1000.0
+
+        grid_img = render_grid_overlay_image(raw_rgb, rdir / "scene_grid.jpg")
+        # 仍附带一份可选的方块辅助感知，若任务涉及方块入盒可供参考
+        aux_scene = perceive_table_scene(
+            raw_rgb,
+            raw_depth,
+            camera_cal_path=camera_cal_path,
+            hand_cal=hand_cal,
+            preview_out_path=rdir / "scene_aux_block.jpg",
+        )
+
+        prompt_payload = {
+            "task_prompt": task_prompt,
+            "arm_preference": arm_preference,
+            "round": rnd,
+            "max_rounds": max_r,
+            "dry_run": bool(dry_run),
+            "robot_telemetry": telemetry,
+            "camera_calibration_meta": cam_meta,
+            "hand_calibration": hand_cal.to_dict(),
+            "optional_block_box_hint": aux_scene.to_dict(),
+            "previous_rounds": history[-3:],
+        }
+        imgs_for_llm: list[tuple[str, Path]] = [("当前带0-1000网格转正头部实拍图", grid_img), *last_images]
+
+        emit({"stage": "thinking", "round": rnd, "message": f"第 {rnd}/{max_r} 轮：正在请求 DeepSeek-V4.1-Flash 多模态决策…"})
+        planning_feedback: list[dict[str, Any]] = []
+        decision: dict[str, Any] = {}
+        action = "execute_primitive"
+        diagnosis = ""
+        task_stage = ""
+        rec: dict[str, Any] = {"round": rnd, "grid_image": str(grid_img.relative_to(run_dir))}
+        plan_dict: dict[str, Any] | None = None
+
+        # 同轮最多 2 次纯思考反思重试：若规划被物理安全护栏拦截，立刻把具体 3D 越界原因反馈给模型当场修正，绝不浪费真机轮次！
+        for retry_idx in range(3):
+            if planning_feedback:
+                prompt_payload["planning_retry_feedback"] = planning_feedback
+                emit({
+                    "stage": "thinking",
+                    "round": rnd,
+                    "message": f"第 {rnd}/{max_r} 轮（同轮反思第 {retry_idx} 次）：正在根据安全护栏反馈修正落点/选臂…",
+                })
+            decision = llm_call(prompt_payload, imgs_for_llm)
+            (rdir / "deepseek_decision.json").write_text(json.dumps(decision, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            action = str(decision.get("action", "execute_primitive")).strip()
+            diagnosis = str(decision.get("diagnosis", "")).strip()
+            task_stage = str(decision.get("task_stage", "")).strip()
+            rec.update({"task_stage": task_stage, "diagnosis": diagnosis, "action": action, "decision": decision})
+
+            if action not in ("execute_primitive", "execute_grasp"):
+                break
+
+            patch = decision.get("calibration_patch") or {}
+            prim_plan = dict(decision.get("primitive_plan") or decision.get("policy") or {})
+            primitive = str(prim_plan.get("primitive", "pick_and_place")).strip().lower()
+            arm_req = str(prim_plan.get("arm", arm_preference)).strip().lower()
+            if arm_preference in ("left", "right"):
+                arm_req = arm_preference
+
+            # 可选：带硬限幅的手部标定自修复（仅在最终通过规划准备执行时落盘，避免无效拒单污染标定）
+            pending_patch = None
+            delta_local = patch.get("pinch_delta_local_m")
+            has_delta = isinstance(delta_local, (list, tuple)) and len(delta_local) == 3 and any(
+                abs(float(x)) > 1e-5 for x in delta_local
+            )
+            if has_delta or patch.get("surface_ray_offset_m") is not None or patch.get("grasp_z_above_table_m") is not None:
+                pending_patch = {
+                    "pinch_delta_local_m": delta_local if has_delta else None,
+                    "surface_ray_offset_m": patch.get("surface_ray_offset_m"),
+                    "grasp_z_above_table_m": patch.get("grasp_z_above_table_m"),
+                    "reason": str(patch.get("reason", diagnosis)),
+                }
+
+            # 1) 解析起止点 3D 坐标：先用 VLM 像素，再用颜色无关 3D 实体质心与容器上沿中心精对齐！
+            use_block_hint = bool(prim_plan.get("use_color_block_hint")) or (
+                action == "execute_grasp" and "pick_px_1000" not in prim_plan
+            )
+            refinement_info: dict[str, Any] = {}
+            if use_block_hint and aux_scene.block_center_xyz is not None:
+                pick_xyz = np.asarray(aux_scene.block_center_xyz, dtype=np.float64)
+                place_xyz = np.array([aux_scene.box_ctr_xy[0], aux_scene.box_ctr_xy[1], aux_scene.box_rim_z_m + 0.14], dtype=np.float64)
+                used_depth_pick, used_depth_place = True, True
+                roi_up = aux_scene.block_roi_upright
+                if "lift_above_table_m" not in prim_plan:
+                    prim_plan["lift_above_table_m"] = max(0.24, aux_scene.box_rim_z_m - table_z + 0.16)
+                    prim_plan["place_above_table_m"] = max(0.18, aux_scene.box_rim_z_m - table_z + 0.14)
+            else:
+                p_px = prim_plan.get("pick_px_1000")
+                d_px = prim_plan.get("place_px_1000")
+                if not (isinstance(p_px, (list, tuple)) and len(p_px) == 2 and isinstance(d_px, (list, tuple)) and len(d_px) == 2):
+                    planning_feedback.append({"retry": retry_idx, "error": "未提供合法的 pick_px_1000 / place_px_1000 像素坐标"})
+                    continue
+
+                ray_off = hand_cal.surface_ray_offset_m if primitive == "pick_and_place" else 0.008
+                gz_above = float(prim_plan.get("grasp_z_above_table_m", hand_cal.grasp_z_above_table_m))
+                pick_xyz_ref = None
+                if primitive == "pick_and_place":
+                    pick_xyz_ref, p_meta = refine_pick_object_3d(
+                        float(p_px[0]),
+                        float(p_px[1]),
+                        depth_m,
+                        intr=intr,
+                        t_c2b=t_c2b,
+                        depth_scale=depth_scale,
+                        table_z_m=table_z,
+                        surface_ray_offset_m=ray_off,
+                        target_z_above_table_m=gz_above,
+                    )
+                    refinement_info["pick_3d_snap"] = p_meta
+                if pick_xyz_ref is not None:
+                    pick_xyz = pick_xyz_ref
+                    used_depth_pick = True
+                else:
+                    pick_xyz, used_depth_pick = deproject_pixel_to_base(
+                        float(p_px[0]),
+                        float(p_px[1]),
+                        depth_m,
+                        intr=intr,
+                        t_c2b=t_c2b,
+                        depth_scale=depth_scale,
+                        table_z_m=table_z,
+                        surface_ray_offset_m=ray_off,
+                        target_z_above_table_m=gz_above,
+                    )
+
+                # 若落点指向纸盒/容器附近，自动用容器四壁上沿 3D 中心防止穿透盒口读到后壁/白板
+                place_label = str(prim_plan.get("place_label", ""))
+                place_xyz_ref, rim_z_ref, c_meta = None, None, {"refined": False}
+                if primitive == "pick_and_place" and any(k in (place_label + task_prompt) for k in ("盒", "箱", "篮", "杯", "box", "bin")):
+                    place_xyz_ref, rim_z_ref, c_meta = refine_container_place_3d(
+                        float(d_px[0]),
+                        float(d_px[1]),
+                        raw_rgb,
+                        depth_m,
+                        intr=intr,
+                        t_c2b=t_c2b,
+                        depth_scale=depth_scale,
+                        table_z_m=table_z,
+                    )
+                    refinement_info["place_container_snap"] = c_meta
+                if place_xyz_ref is not None and rim_z_ref is not None:
+                    # 防止盒子偏远导致超臂长：保留在盒口安全可达范围 x <= 0.585 m
+                    place_xyz = np.array([min(float(place_xyz_ref[0]), 0.585), float(place_xyz_ref[1]), float(place_xyz_ref[2])], dtype=np.float64)
+                    used_depth_place = True
+                    prim_plan["lift_above_table_m"] = max(float(prim_plan.get("lift_above_table_m", 0.25)), rim_z_ref - table_z + 0.14)
+                    prim_plan["place_above_table_m"] = max(float(prim_plan.get("place_above_table_m", 0.20)), rim_z_ref - table_z + 0.11)
+                else:
+                    place_xyz, used_depth_place = deproject_pixel_to_base(
+                        float(d_px[0]),
+                        float(d_px[1]),
+                        depth_m,
+                        intr=intr,
+                        t_c2b=t_c2b,
+                        depth_scale=depth_scale,
+                        table_z_m=table_z,
+                        surface_ray_offset_m=0.0,
+                        target_z_above_table_m=float(prim_plan.get("place_above_table_m", 0.045 if primitive == "pinch_and_fold" else 0.16)),
+                    )
+                roi_up = None
+
+            # 应用 DeepSeek 跨轮演化的显式 XY 修正偏移（限幅 ±5 cm）
+            for off_key, vec_ref in (("grasp_xy_offset_m", pick_xyz), ("place_xy_offset_m", place_xyz)):
+                raw_off = prim_plan.get(off_key)
+                if isinstance(raw_off, (list, tuple)) and len(raw_off) == 2:
+                    dx = float(np.clip(float(raw_off[0]), -0.05, 0.05))
+                    dy = float(np.clip(float(raw_off[1]), -0.05, 0.05))
+                    vec_ref[0] += dx
+                    vec_ref[1] += dy
+
+            # 强制同侧选臂兜底：右侧 y < -0.06 绝不用左臂，左侧 y > 0.06 绝不用右臂（除非用户显式锁死单臂）
+            if arm_preference == "auto":
+                if float(pick_xyz[1]) < -0.06:
+                    arm_resolved = "right"
+                elif float(pick_xyz[1]) > 0.06:
+                    arm_resolved = "left"
+                else:
+                    arm_resolved = arm_req if arm_req in ("left", "right") else "right"
+            else:
+                arm_resolved = arm_preference
+
+            preview_path = render_general_task_preview(
+                raw_rgb,
+                rdir / "scene_preview.jpg",
+                intr=intr,
+                t_c2b=t_c2b,
+                pick_xyz=pick_xyz,
+                place_xyz=place_xyz,
+                arm=arm_resolved,
+                primitive=primitive,
+                task_stage=task_stage,
+                pick_label=str(prim_plan.get("pick_label", "起点")),
+                place_label=str(prim_plan.get("place_label", "落点")),
+            )
+            rec["preview_image"] = str(preview_path.relative_to(run_dir))
+            rec["resolved_3d"] = {
+                "primitive": primitive,
+                "arm": arm_resolved,
+                "pick_xyz": [round(float(v), 4) for v in pick_xyz],
+                "place_xyz": [round(float(v), 4) for v in place_xyz],
+                "used_depth_pick": used_depth_pick,
+                "used_depth_place": used_depth_place,
+                **refinement_info,
+            }
+
+            emit({"stage": "planning", "round": rnd, "message": f"第 {rnd}/{max_r} 轮：正在做直腕 IK 与物理安全护栏核验（{arm_resolved}臂 / {primitive}）…"})
+            ok_plan, cand_plan, reason = plan_guarded_primitive_motion(
+                kin,
+                primitive=primitive,
+                arm=arm_resolved,
+                pick_xyz=pick_xyz,
+                place_xyz=place_xyz,
+                table_z_m=table_z,
+                hand_cal=hand_cal,
+                policy=prim_plan,
+                block_roi_upright=roi_up,
+            )
+            rec["guard_check"] = {"ok": ok_plan, "reason": reason}
+            if ok_plan and cand_plan is not None:
+                plan_dict = cand_plan
+                if pending_patch is not None:
+                    applied = hand_cal.apply_guarded_patch(
+                        arm_resolved,
+                        pinch_delta_local_m=pending_patch["pinch_delta_local_m"],
+                        surface_ray_offset_m=pending_patch["surface_ray_offset_m"],
+                        grasp_z_above_table_m=pending_patch["grasp_z_above_table_m"],
+                        reason=pending_patch["reason"],
+                    )
+                    if not dry_run:
+                        hand_cal.save(hand_cal_path)
+                    rec["applied_calibration_patch"] = applied
+                rec.pop("plan_rejected", None)
+                break
+
+            rec["plan_rejected"] = reason
+            planning_feedback.append({
+                "retry": retry_idx,
+                "arm_tried": arm_resolved,
+                "pick_xyz": [round(float(v), 4) for v in pick_xyz],
+                "place_xyz": [round(float(v), 4) for v in place_xyz],
+                "guard_rejected_reason": reason,
+                "hint": "右臂安全可达域约 x∈[0.36,0.59], y∈[-0.36,0.02]；左臂约 x∈[0.36,0.59], y∈[-0.02,0.36]。若落点 x 偏远请略微减小 x 或增大 v_1000 向近端微调。",
+            })
+
+        if action == "done":
+            final_status = "done_verified_by_model"
+            rec["stop_reason"] = str(decision.get("stop_reason", "模型视觉确认任务已完成"))
+            rec["preview_image"] = str(grid_img.relative_to(run_dir))
+            history.append(rec)
+            _save_summary(final_status)
+            emit({"stage": "done", "round": rnd, "message": f"第 {rnd} 轮 DeepSeek 视觉终验完成：{rec['stop_reason']}"})
+            break
+
+        if action == "run_bimanual_calibration":
+            if dry_run:
+                rec["dry_run_note"] = "当前为仅规划预演（Dry-Run），已记录模型建议重做双臂 6 点标定，未触发真机运动。"
+                history.append(rec)
+                _save_summary(final_status)
+                break
+            emit({"stage": "calibrating", "round": rnd, "message": f"第 {rnd} 轮：DeepSeek 触发双臂 6 点直腕手眼精标定…"})
+            cal_plan = build_bimanual_calibration_plan(kin)
+            cal_dir = backend.run_bimanual_calibration(cal_plan, rdir / "bimanual_cal")
+            proof_path = rdir / "bimanual_cal_proof.jpg"
+            new_cal = solve_bimanual_calibration_from_dir(
+                cal_dir, kin, output_json=camera_cal_path, proof_image_path=proof_path
+            )
+            rec["new_camera_calibration"] = {
+                "depth_scale": new_cal["depth_scale"],
+                "table_z_base_m": new_cal["table_z_base_m"],
+                "table_std_mm": new_cal["table_std_mm"],
+                "pitch_down_deg": new_cal["pitch_down_deg"],
+                "yaw_deg": new_cal["yaw_deg"],
+            }
+            rec["preview_image"] = str(proof_path.relative_to(run_dir))
+            last_images = [("最新双臂6点标定骨架验证图", proof_path)]
+            history.append(rec)
+            _save_summary("running")
+            continue
+
+        if action in ("execute_primitive", "execute_grasp"):
+            if plan_dict is None:
+                history.append(rec)
+                _save_summary(final_status if dry_run else "running")
+                emit({"stage": "rejected", "round": rnd, "message": f"第 {rnd} 轮重试后仍被安全护栏拦截：{rec.get('plan_rejected')}"})
+                continue
+
+            (rdir / "plan.json").write_text(json.dumps(plan_dict, ensure_ascii=False, indent=2), encoding="utf-8")
+            rec["plan_summary"] = {k: v for k, v in plan_dict.items() if k != "keyframes"}
+
+            if dry_run:
+                rec["dry_run_note"] = "仅规划预演（Dry-Run）通过所有物理安全护栏，未向真机发送运动指令。"
+                history.append(rec)
+                _save_summary("dry_run_completed")
+                emit({"stage": "dry_run_done", "round": rnd, "message": "仅规划预演完成！请检查 3D 预览落点与安全指标。"})
+                break
+
+            emit({"stage": "executing", "round": rnd, "message": f"第 {rnd}/{max_r} 轮：正在真机安全执行（{plan_dict['arm']}臂 · {plan_dict['primitive']}）…"})
+            exec_res = backend.execute_grasp_plan(plan_dict, rdir / "exec")
+            rec["execution"] = exec_res
+            rec["grasp_feedback_diagnosis"] = diagnose_hand_grasp_feedback(exec_res)
+            next_imgs: list[tuple[str, Path]] = []
+            # 关键：把上一轮画着绿/青十字的落点预览图也发给模型，让模型亲眼看到绿十字偏了多少！
+            if (rdir / "scene_preview.jpg").is_file():
+                next_imgs.append(("上一轮绿/青十字3D落点预览图", rdir / "scene_preview.jpg"))
+            for lbl, key in (
+                ("上一轮执行6格汇总图", "summary_grid_path"),
+                ("上一轮腕部相机抓取瞬间特写", "wrist_grasp_path"),
+                ("上一轮结束后头部实拍图", "final_head_path"),
+            ):
+                p_str = exec_res.get(key)
+                if p_str and Path(p_str).is_file():
+                    next_imgs.append((lbl, Path(p_str)))
+            last_images = next_imgs
+            history.append(rec)
+            _save_summary("running")
+            continue
+
+        rec["unknown_action"] = action
+        history.append(rec)
+        _save_summary("running")
+
+    return _save_summary(final_status)

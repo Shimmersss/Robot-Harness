@@ -34,6 +34,7 @@ def start(selected, body):
         raise ValueError("执行请求编号无效") from None
     remote = robot_ssh.remote_command(action, body.get("quest_ip"), body.get("task"))
     args = robot_ssh.ssh_args(selected)
+    env = robot_ssh.ssh_env(selected)
     remote = "env KUAVO_SITE_CONFIRMED=" + action + " " + remote
     with LOCK:
         if request in jobs:
@@ -48,11 +49,11 @@ def start(selected, body):
             "output": "", "returncode": None, "target": args[-1],
         }
         active = request
-        Thread(target=run, args=(request, [*args, remote]), daemon=True).start()
+        Thread(target=run, args=(request, [*args, remote], env), daemon=True).start()
         return dict(jobs[request])
 
 
-def run(request, args):
+def run(request, args, env=None):
     def append(data):
         with LOCK:
             jobs[request]["output"] = (jobs[request]["output"] + data)[-64000:]
@@ -61,7 +62,7 @@ def run(request, args):
     try:
         import codecs
         decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-        with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+        with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env) as proc:
             try:
                 deadline = monotonic() + (300 if jobs[request]["action"] == "stop-vr" else 150)
                 with selectors.DefaultSelector() as reader:

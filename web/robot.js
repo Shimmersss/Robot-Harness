@@ -113,11 +113,21 @@
     $("robot-target").value = activeProfile?.target || "";
     $("robot-port").value = activeProfile?.port || 22;
     $("robot-interface").value = activeProfile?.interface || "";
+    const pwInput = $("robot-password");
+    const clearPwBtn = $("robot-clear-password");
+    if (pwInput) {
+      pwInput.value = "";
+      pwInput.placeholder = activeProfile?.has_password ? "已永久保存密码（留空保持，输入覆盖）" : "留空走免密密钥";
+    }
+    if (clearPwBtn) clearPwBtn.hidden = !activeProfile?.has_password;
     const address = activeProfile ? activeProfile.target + ":" + activeProfile.port : "";
     $("robot-bag-source").textContent = address ? "当前下位机 " + address : "请先在「实时机器人」选择下位机 SSH。";
+    const authHint = activeProfile?.has_password
+      ? "认证：密钥优先 + 已永久保存 SSH 密码（本机 0600 忽略文件，重启自动生效）。"
+      : "认证：本机 SSH 免密密钥（也可填写并永久保存密码，首次连新 IP 自动登记主机公钥）。";
     message("robot-connection-status", address
-      ? "当前配置 " + address + "。使用本机 SSH 密钥及已登记的主机密钥。"
-      : "请填写下位机连接。使用本机 SSH 密钥及已登记的主机密钥。");
+      ? "当前配置 " + address + "。" + authHint
+      : "请填写下位机连接。" + authHint);
     list.replaceChildren();
     refreshBagButtons();
     executionButtons();
@@ -143,12 +153,24 @@
 
   form.onsubmit = event => {
     event.preventDefault();
-    selectConnection({
+    const payload = {
       target: $("robot-target").value.trim(),
       port: Number($("robot-port").value),
       interface: $("robot-interface").value.trim(),
-    });
+    };
+    const pw = $("robot-password")?.value || "";
+    if (pw) payload.password = pw;
+    selectConnection(payload);
   };
+  const clearPwBtn = $("robot-clear-password");
+  if (clearPwBtn) {
+    clearPwBtn.onclick = () => selectConnection({
+      target: $("robot-target").value.trim(),
+      port: Number($("robot-port").value),
+      interface: $("robot-interface").value.trim(),
+      clear_password: true,
+    });
+  }
   $("robot-default").onclick = () => selectConnection({default: true});
 
   $("robot-actions").onclick = async event => {

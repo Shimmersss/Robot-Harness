@@ -1,5 +1,53 @@
 # WORKLOG
 
+## 2026-12-14 · 修复下位机采集状态页旧 IP 绑定与 ASPIRE 连接同步
+
+- **下位机「Kuavo 采集状态」服务修复**：下位机无线 IP 变更为 `192.168.31.37` 后，`/home/lab/kuavo_vla/operate/h12_capture.json` 仍绑定旧地址 `192.168.31.235` 导致 `kuavo-h12-preview.service` 循环重启；已改为 `0.0.0.0` 并重启服务（以后 DHCP 换 IP 不再断连），实测 `GET http://192.168.31.37:8765/` 返回 200（`<title>Kuavo 采集状态</title>`）。
+- **本机 ASPIRE 页面连接同步**：`web/aspire.js` 监听 `kuavo-connection-changed` 时补上调用 `loadRealOverview()`，在「实时机器人」切换 IP 后 ASPIRE 顶部状态卡自动同步最新下位机地址。
+
+## 2026-12-12 · 上线 L2 真机 Code-as-Policies 全自主反思进化引擎与持久化反思记忆库
+
+- **核心升级（全面放权大模型自主反思、自主写/改真机 Python 策略代码与跨任务沉淀经验）**：
+  - `pipeline/aspire/real_code_policy.py`：实现 **L2 真机 Code-as-Policies 闭环** `run_code_as_policies_loop()`：
+    - **受限 AST 沙盒 + MuJoCo 实时安全编译器 `GuardedPolicyCompiler`**：大模型可自由编写 `def run_policy(robot, scene):` 组合调用 `deproject(..., snap_object/snap_container)`、`raise_arm`、`move_to`、`set_hand`、`wait`、`lower_arm`，本地 0.2 秒内完成直腕 5-DoF（`j6 = j7 = 0`）IK、右臂靠墙安全（`max |y| ≤ 0.368 m`）与全轨迹桌面避碰校验；任何语法错误或触发物理护栏时，直接将精确物理诊断退回给模型在**同轮内最多自主改代码反思 3 次**（零真机耗时、零碰撞风险），通过后自动渲染多步 3D 航点轨迹预览图，并在程序末尾自动兜底安全张手回垂；
+    - **双代码块输出协议**：将反思决策 ` ```json``` ` 与策略代码 ` ```python``` ` 分块解析（`max_tokens = 4096`），彻底避免多行 Python 引号破坏 JSON 或长代码被推理 token 截断；
+    - **持久化反思记忆库 `ReflectionMemoryStore`**（`runs/aspire/reflection_memory.json`）：每轮执行后由模型对照多步 3D 航点图、6 格过程图、腕部特写与滑脱检测自主总结 `root_cause` 与 `lesson_learned` 并持久化，未来任何新任务（如换物体、叠衣服）自动携带本机历史教训启动。
+  - `pipeline/aspire/real_robot_runner.py`：新增下位机 L2 通用多步双臂程序执行器 `REMOTE_EXECUTE_PROGRAM_SCRIPT`（支持任意顺序的 `move` / `hand` / `wait` 步骤、左右双臂协同、实时电机故障/跟踪滞后急停、自动抓拍关键步头部与腕部实拍并恢复 `arm_ctrl_mode = 1`），CLI 默认启用 `--engine l2`。
+  - `web/aspire_real.py`、`web/server.py`、`web/index.html` & `web/aspire.js`：Web ASPIRE 工作台默认切换为 **L2 · Code-as-Policies 自主写代码+反思**（保留 L1 快捷模式切换），时间线直接展示本轮大模型反思、根因复盘、沉淀经验及完整 Python 策略代码；新增「4. 本机持久化反思记忆库」卡片支持查看、人工补充与删除经验。
+- **已验证**：
+  - 全部真机与 L2 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**34/34 全部通过**（12.87 s），新增覆盖 AST 沙盒安全拦截、L2 沙盒报错同轮自主改代码修复与反思记忆持久化；
+  - 用真机黄色方块失败帧 `web_20261211_204952_live/round_07` 实测调用本机真实 `DeepSeek-V4.1-Flash` 跑 L2 Dry-Run：模型经历 1 次同轮沙盒反思自动改代码后编译通过 24 步完整抓放策略（`grasp_pose` IK 误差 `0.23 mm`，`above_box`/`place` IK 误差 `0.00 mm`，右臂 `max |y| = 0.3539 m`，腕离桌 `5.53 cm`），自动沉淀 1 条越盒教训并生成清晰中文 6 航点 3D 轨迹预览图；
+  - 本机训练台服务已重启就绪（PID `2442843`）。
+- **尚未验证**：
+  - 在 Kuavo 4 Pro 真机上经 Web 端启动 L2 `action_program_v1` 实机执行（黄色方块入盒与真实衣物多步折衣）尚未现场运行。
+
+## 2026-12-11 · 下位机直连 NAS 与读取测速
+
+- 已验证：经 MeatShell 的 `leju xia` 会话，从下位机无线网卡 `wlo1` 访问 `192.168.2.145:445`，TCP 建连约 59.7 毫秒。复用下位机已有的 NAS 配置，以 `root` 成功认证并列出 `NAS` 共享，协商协议为 SMB 3.1.1，会话加密已启用。
+- 已验证：原定每个样本读 64 MiB，首次测试在 70 秒内未完成，改用 256 KiB 分块从三个不同的现有演示 bag 开头限时顺序读取。实测分别为 0.057、0.131、0.135 MB/s，合计读取 2.75 MiB，用时 26.84 秒，综合 0.107 MB/s（约 0.86 Mbps）。
+- 未验证写入速度、有线网络速度及慢速原因。未落盘测试数据，未修改 NAS、机器人文件或服务，未触发机器人运动。
+
+## 2026-12-11 · 重构 Web「ASPIRE 通用真机进化工作台」并打通任意任务 / 叠衣服多模态引擎
+
+- **核心升级（纯多模态 DeepSeek-V4.1-Flash，零 GPU、无 Cosmos 依赖）**：
+  - `pipeline/aspire/real_agent_loop.py`：在保留原有方块入盒接口的同时，新增通用任意任务与叠衣服闭环 `run_general_multimodal_aspire_loop()`、`render_grid_overlay_image()`（给转正头图叠加 0–1000 归一化坐标参考网格）、`deproject_pixel_to_base()`（邻域深度中值 + 深度空洞桌面射线求交回退）、`render_general_task_preview()`（带绿/青 3D 落点与黄色方向箭头预览图）以及通用安全原语规划器 `plan_guarded_primitive_motion()`（支持 `pick_and_place`、`pinch_and_fold` 叠衣服折衣与 `smooth_press` 抚平，全部强制直腕 `j6 = j7 = 0`、零侧展避墙 `max |y| ≤ 0.368 m`、腕部离桌余量与工作区边界校验）。
+  - `pipeline/aspire/real_robot_runner.py`：正式收口下位机只读体检采图 + 通用原语安全执行器（支持从 `plan.json` 动态读取 6 维手型指令与原语类型、实时故障/跟踪误差拦截、6 格图+腕相机特写拼装与安全回垂恢复 `arm_ctrl_mode = 1`），实现 `SSHRealRobotBackend` 与独立命令行入口 `python3 -m pipeline.aspire.real_robot_runner`。
+  - `web/aspire_real.py` & `web/server.py`：新增顶层零重型依赖的 Web 真机 ASPIRE 后端（精简 `.venv` 也可秒启，真正启动闭环时缺 `mujoco/scipy/cv2` 自动通过 `uv run` 子进程执行并流式推送进度），挂载 `/api/aspire/real/*` 全套本机受保护接口（强制 `confirmed=True` 人工确认门禁、路径穿越校验、复用全站 `robot_ssh` 连接、一键只读体检、标定限幅微调/复位以及一键安全举臂/放回）。
+  - `web/robot_ssh.py`、`web/live.py`、`web/robot_control.py`、`web/robot.js` & `web/server.py`：在「实时机器人」下位机 SSH 配置中支持永久保存可选 SSH 密码（写入被 `.gitignore` 忽略的 `web/robot.local.json`，权限 `0600`，前端绝不回显明文），并将主机密钥策略调整为 `StrictHostKeyChecking=accept-new`（自动登记新固定 IP 的主机公钥）。
+  - `pipeline/aspire/agent_api.py`、`web/server.py`、`web/index.html` & `web/aspire.js`：新增 ASPIRE 多大模型 API 配置管理（支持存储、选择切换、修改、删除多套 `base_url` + `api_key` 配置，永久保存于 `runs/.platform/aspire_models.local.json` 权限 `0600`、不进 git，支持一键调用 `/models` 自动检测可用模型列表并保留系统密钥环默认配置）；将 ASPIRE 右侧实时视角升级为**头部主视角 + 物理左腕 + 物理右腕三路连续实时视频流**（复用 `/api/live` 单 SSH 推流、双缓冲无闪烁渲染、支持随时开关/点击放大、离开页签自动暂停释放带宽，按实机 `swapped_wrists` 自动纠偏）并修正标定平整度字段 `table_z_std_mm` 显示。
+  - `pipeline/operate/raise_arms_to_grasp.py`、`web/aspire_real.py` & `docs/手臂举起至抓取准备态使用说明.md`：新增 `--action return-ready`（从外部操作后的任意机械臂位置先就地安全拔高、靠墙内收并回正直腕 `clear_above`，再经高空枢纽 `reach_high` 归位到标准举起准备态；若手臂偏低在桌下则自动先 `tuck_back` 绕桌沿）与 `--action return-and-lower`（从任意位置先回举起准备态稳住，再按逆序安全放回双手自然下垂并自动恢复 `arm_ctrl_mode = 1`），并同步接入 Web ASPIRE 快捷运维按钮（均强制人工安全确认弹窗）。
+  - `web/index.html`、`web/aspire.js` & `web/README.md`：重构 `#aspire` 为「ASPIRE 通用真机工作台」——顶部 4 张实时状态 KPI 卡、左侧自然语言任意任务发射台（含双臂叠衣服 / 方块入盒 / 任意整理预设、默认零运动 Dry-Run 预演与弹窗确认真机执行）、右侧三路实时视频与标定护栏、下方真机多轮自进化时间线（可点击放大预览图/6 格图/腕部特写，自动展示 `live_deepseek_01` 等历史运行）；原有离线仿真、水瓶点云、Bag 复核与技能库收纳至底部折叠区完整保留。
+- **Web 端黄色方块真机首次试跑复盘与 6 项根因修复**（复盘 `web_20261211_204133_live` / `web_20261211_204952_live`）：
+  - **查明 4 大根因**：（1）纯靠 VLM 数 0–1000 网格选点偏了约 20 px（`y` 偏左 3.4 cm），右腕特写显示黄色方块卡在大拇指外侧、四指在右侧空捏（抬升阻滞 `[92, 97, 67, 99, 99, 99]` 直接滑脱）；（2）对敞口纸盒直接取点深度穿透至远壁/白板，算出 `x = 0.66–0.70 m` 触发右臂 IK 连续 5 轮拒单，且拒单浪费总轮次并诱导模型切左臂去够右墙边（`IK 误差 248 mm`）；（3）失败后未把上一轮绿/青十字 `scene_preview.jpg` 与滑脱检测反馈回 DeepSeek，导致模型误调 `grasp_z`（`0.025 -> 0.016 m`）而未修横向偏差；（4）PIL 默认字体无法画中文，预览标签出现乱码方块。
+  - **已落地修复（`pipeline/aspire/real_agent_loop.py`）**：新增**颜色无关局部 3D 高度连通域精吸附** `refine_pick_object_3d()`、**容器四壁上沿 3D 包围盒中心精吸附** `refine_container_place_3d()`、右臂 IK 内置靠墙惩罚项（`wall_pen`）、同轮最多 2 次纯思考反思重试（不消耗真机轮次）+ 强制同侧选臂兜底、失败滑脱检测 `diagnose_hand_grasp_feedback()` + 将上一轮绿/青十字落点图随腕部特写一并回传 DeepSeek 驱动 `grasp_xy_offset_m` 进化，并加载 Noto CJK 中文字体；同时复位被失败轮误改的 `hand_tcp_calibrated.json`。
+  - **回放验证**：用刚才真机实拍的黄色方块失败帧 `web_20261211_204952_live/round_07` 回放真实 `DeepSeek-V4.1-Flash` Dry-Run：第 1 轮零拒单一次通过，纯 3D 精吸附锁定黄色方块正中心 `[0.4815, -0.3382, 0.1084]`（`area = 1039 px`，`grasp_err = 0.23 mm`）与纸盒正上方 `[0.585, -0.0736, 0.3177]`（`drop_err = 0.00 mm`，`max |y| = 0.3613 m`，`wrist_above_table = 5.53 cm`）；全部 32/32 单元测试通过并已重启本机服务。
+- **已验证**：
+  - 全部真机与工作台单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**32/32 通过**（9.76 s），新增覆盖左右双臂 6 种典型任意外部操作姿态（低位抓块、盒上伸展、歪手腕、半垂桌下、高空前伸、自然垂臂）在 MuJoCo 中的 `return-ready` 与 `return-and-lower` 全轨迹避碰与靠墙安全校验；
+  - `node --check web/robot.js web/aspire.js`、HTML 277 个 ID 零重复校验、`git diff --check` 全部通过；
+  - 本机训练台（`127.0.0.1:8765`）现场实测 `GET /api/live?cameras=head_cam_h,wrist_cam_l,wrist_cam_r` 三路实时视频流全部在线（`state=connected`，帧延迟 `0.06–0.10 s`），`GET /api/aspire/models` 与 `POST /api/aspire/real/snapshot` 通过。
+- **尚未验证**：
+  - 在 Kuavo 4 Pro 真机上由外部操作移至任意姿态后实跑 `--action return-ready` / `--action return-and-lower`，以及通过新版 Web 工作台执行真实衣物 `pinch_and_fold` 多步叠衣服实机验收尚未执行。
+
 ## 2026-12-11 · 新增 Kuavo 4 Pro 专用「安全举臂至抓取准备态」脚本与使用说明
 
 - **新增文件**：

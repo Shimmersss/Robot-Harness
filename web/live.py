@@ -156,10 +156,11 @@ class LiveFeed:
         ssh_lost = False
         try:
             args = robot_ssh.ssh_args(selected)
+            env = robot_ssh.ssh_env(selected)
             script = SCRIPT.read_bytes()
             with TemporaryFile() as stderr, subprocess.Popen(
                 [*args, shlex.join(["bash", "-c", REMOTE, "kuavo-web", str(len(script))])],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr, env=env,
             ) as process:
                 try:
                     process.stdin.write(script)
