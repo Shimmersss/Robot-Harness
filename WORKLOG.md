@@ -1,5 +1,329 @@
 # WORKLOG
 
+## 2026-12-18 · 只读排查左臂 `zarm_l3_joint` 零点偏移根因（确认非软件配置改动，定位至瑞沃 `0x02` 硬件/编码器零位）
+
+- **只读现场排查与验证（零运动、未修改下位机任何文件）**：
+  1. **定位对应硬件与通道**：查核下位机 `kuavo_v45/kuavo.json` 与 `~/.config/lejuconfig/config.yaml`，确认 `zarm_l3_joint`（`/sensors_data_raw.joint_q[14]`）对应瑞沃电机 **`Left_joint_arm_2`（CAN ID `0x02`，型号 `ruiwoPA60`，减速比 `36`，位于 `negtive_address`）**，其软件零点位于 `~/.config/lejuconfig/arms_zero.yaml` 第 2 项（索引 1）；`zarm_l1` 为 EtherCAT `PA100`（归 `offset.csv`），与 `zarm_l3` 无关。
+  2. **排除软件配置、URDF 与控制器跟踪问题**：
+     - `~/.config/lejuconfig/` 与 `kuavo_assets/` 在 2026-12 月**零文件变动**：`arms_zero.yaml`（`2026-11-28 20:26:10`，`Left_joint_arm_2 = 0.0902195 rad` / `+5.17°`，`Right_joint_arm_2 = 0.004768 rad` / `+0.27°`）、`offset.csv`（`2026-10-20 09:50:35`）、`config.yaml`（`2025-04-25 11:33:57`，`Multi-turn_Encoder_mode: False`）；
+     - 机器人端 `biped_s45.urdf` 的 `zarm_l3_joint` / `zarm_r3_joint` 定义完全对称且与本机 `biped_s45.xml` 一致；
+     - 今日 19:07 重启站立后的只读 ROS 遥测：`/sensor_data/joint_data/error_vec` 全为 `0.0`，`/motor_cmd/motor_pos` 与 `/sensors_data_raw.joint_q` 吻合至 `≤ 0.003 rad`（无指令滞后）。
+  3. **静态力学实证 + 精测偏移量与发生时间窗**：
+     - 即使在对称自然下垂态（`qL ≈ [0.144, -0.011, -0.011, -0.377, ...]`, `qR ≈ [0.140, -0.004, +0.009, -0.375, ...]`），左臂静持力矩与电流显著不对称：左 `zarm_l3` **`tau = +0.801 Nm`（`cur = +0.110 A`）** vs 右 `zarm_r3` **`-0.047 Nm`（`-0.061 A`）**（相差 17 倍），左 `zarm_l2` **`+0.837 Nm`（`+0.208 A`）** vs 右 `zarm_r2` **`-0.148 Nm`（`+0.012 A`）**，印证左前臂在下垂态下即已物理外撇；
+     - 今日 `cal_20261218_180010` 细扫叠图确认：左臂上臂与肘关节中心（`zarm_l1`, `zarm_l2`）完全准确，偏移精确始于 `zarm_l3_joint`，实测 **`+0.60 ~ +0.65 rad`（`+34° ~ +37°`）**；
+     - 历史回溯 + 下位机 `last reboot` 锁定时间窗：`2026-12-14 22:33`（`web_20261214_223325_live`）与 `2026-12-16` 上午（`live_verify_fix_03`）均为 `0.00 rad` 正常；`2026-12-17 14:29` 开机后的首轮动作（`web_20261217_145708_live`）已偏 `+0.60 rad`，并跨越 `12-18 17:37`、`19:07` 两次完整重启保持不变。
+  4. **根因结论**：因 `config.yaml` 中 `Multi-turn_Encoder_mode: False` 且减速比 `36`（单圈电机转子周期 = `360°/36 = 10.0°`），根因为下位机 `0x02`（`ruiwoPA60`）侧的**硬件/电机内部零位偏移**（最大概率为 12-16 关机至 12-17 14:29 开机之间断电移位/掉圈约 3–4 圈或电机内部零位错置，因 36:1 减速器静摩擦在关机下垂时不会自回位，导致跨重启持续存在；次可能为 `zarm_l3` 机械输出法兰/联轴器打滑 ~35°）。
+- **尚未验证**：
+  - 现场断电/失能下的机械接缝与限位对称性检查，以及按乐聚原厂流程（先备份 `arms_zero.yaml`，再执行 `cali_arm` / `Hardware_tool.py` 手臂标零）恢复零点后的双臂 6 姿一致性复测。
+
+## 2026-12-18 · 修正 6 姿态标定目标至相机正中并确认今日重启后左臂 `zarm_l3` 仍偏 `+0.60 rad`
+
+- **问题排查（核对用户今日 18:03 现场采集 `cal_20261218_180010/round_01`）**：
+  1. 旧 `build_bimanual_calibration_plan()` 目标 `x=0.32–0.44, y=±0.26, z=0.33–0.39` 过靠画框左右边沿，导致 `cal_r1` 贴边、`cal_l1/l2` 切出画面无法点选；
+  2. 对比 `2026-12-14 215221_live`（`j3=0` 绿线与左臂完全重合）与 `2026-12-17`、今日重启后的 `cal_20261218_180010`（均需 `j3 + 0.60 rad` 红线才与左臂重合），**确认左臂第 3 关节（`zarm_l3_joint`）的编码器/机械零点在 12-16 至 12-17 间发生了约 `+0.60 rad`（+34.4°）持久偏移，重启未恢复**。
+- **已落地修复与验证**：
+  - `pipeline/aspire/handeye_calibration.py`：将 `build_bimanual_calibration_plan()` 6 个姿态调整为相机视野正中（`[0.48, ±0.17, 0.35]`、`[0.39, ±0.16, 0.28]`、`[0.44, ±0.09, 0.36]`），MuJoCo 核验全部 IK 误差 `≤ 0.1 mm`、`max|y| = 0.293 m`、`tcp_z ≥ 0.285 m`，腕部与指尖全部居中入镜；
+  - 用今日 `cal_20261218_180010/round_01` 以 `arm_mode="right"`、`shoulder_to_table_cm=29.0`、`depth_scale=1.0` 离线解算今日候选外参并 7/7 通过门禁（`pos=[0.097, +0.001, 0.678] m`、`pitch=51.37°`、`yaw=5.25°`、`table_z=0.1344 m`、桌面残差 `1.67 mm`、轮廓贴合 `2.61 px`、前臂深度残差 `12.1 mm`），已生成对比图至 `runs/aspire/calibration/candidate_compare.jpg`（未自动覆盖生效外参）；
+  - 标定相关单元测试 3/3 通过，8765 工作台已重启就绪（HTTP 200）。
+- **尚未验证**：
+  - 居中 6 姿态的真机重采，以及下位机左臂 `zarm_l3_joint` 零点排查与校准。
+
+## 2026-12-18 · 合回前端重构、查明昨日左臂 `zarm_l3` +0.60 rad 零点偏移并落地 3+3 解耦标定 + 6 图点选工具 + 外参安全护栏
+
+- **核心根因发现（离线复核昨日 `web_20261217_155412_live` / `153218_live` 与 6 姿态标定图）**：
+  - 昨日 16:04 自动重标定把 `table_z` 算到 `0.320 m`、`depth_scale` 压到 `0.818`，除了旧 6-DoF 轮廓算法缺乏深度/桌高约束外，**直接触发源是昨日左臂 `zarm_l3_joint`（左大臂轴向旋转）相对零点存在约 `+0.60 rad`（+34.4°）物理偏移**：同批画面中右臂 `cal_r1..r3` 与 `right_observe` 用 12-11 旧外参吻合至 `< 3 mm`，而全部 5 帧左臂画面（`cal_l1..l3`、`155412 r1 left_pick`、`153218 r1 left_grasp`）只有在 `q_left[2] + 0.60 rad` 时骨架才与真实左臂中心完全重合。旧双臂求解器强行拟合偏移的左臂与正常的右臂，导致相机沿光轴后移 11 cm 并被 `depth_scale=0.818` 吸收。
+- **已落地改动**：
+  1. **合回前端重构并停掉 8766 预览**：将 `.claude/worktrees/aspire-ui`（分支 `feat/aspire-ui-stream`）中的 11 项文件（完整流式思考面板、`Harness 系统提示词` 独立编辑页、指令发送历史、`live_stream.py`、`prompt_store.py`、`test_live_stream_prompts.py` 等）完整合回主目录，关闭临时 8766 预览服务；
+  2. **3+3 解耦无标定板外参求解器与验收门禁**（`pipeline/aspire/handeye_calibration.py`）：
+     - 重写 `solve_bimanual_calibration_from_dir()`：固定 `depth_scale`（默认 `1.0`，经 ChArUco 与 A4 纸验证），先用桌面深度 RANSAC + 卷尺参考桌高（默认 `0.4245 - 0.29 = 0.1345 m`）锁定俯仰/横滚/相机高度 `tz`；再用人工点选关键点或「手臂 2D 轮廓 + 固定 scale 前臂深度」联合求解 `yaw/tx/ty`；
+     - 新增 `evaluate_calibration_quality()`、`CalibrationRejectedError`、留一姿态交叉验证（LOO）、**左/右臂独立解算一致性检测（差 > 35 mm 即拦截并提示单臂机械零点偏移）**、三份外参叠加对比图 `render_calibration_comparison_grid()` 以及自动备份与一键回滚 `rollback_calibration_backup()`；
+  3. **修复外参驱动的安全护栏漏洞**（`pipeline/aspire/real_agent_loop.py`、`pipeline/aspire/real_code_policy.py`、`web/aspire_real.py`）：
+     - `estimate_live_table_z()` 与只读快照脚本移除写死的 `0.22 m` 上限，改为围绕标定桌高对称搜索；新增 `±35 mm` 漂移上限与 `[0.02, 0.25] m` 物理范围校验，超限时拒采纳并保留标定值；
+     - 新增 `check_head_pose_drift()`：每轮比对 `head_q` 与标定时 `head_rad`，偏移 `> 1.5°` 告警、`> 2.5°` 拦截真机运动；
+     - `GuardedPolicyCompiler` 新增独立于当帧深度噪声的机身坐标系绝对桌面底线 `table_floor_z_m`（防止相机把桌算低导致撞桌）；L1/L2 触发 `run_bimanual_calibration` 未过质量门禁时保留原有外参不覆盖；
+  4. **新增 Web「相机外参标定」独立视图**（`web/aspire_real.py`、`web/server.py`、`web/index.html`、`web/aspire.js`）：
+     - 新增 `/api/aspire/real/calibration/{tool,capture,image,solve,apply,rollback,capture_live}` 接口；
+     - 支持选择 6 姿态数据集、填写卷尺实测「肩到桌面竖直距离 (cm)」、切换双臂/单臂模式、在 6 张转正图上点击标定 `wrist`/`tcp`/`pinch` 关键点、离线生成候选外参 + 门禁逐项报告 + 三份外参 6 格叠加对比图、人工确认后启用或一键回滚历史备份，以及带 3 项安全确认弹窗的「现场采集新 6 姿态数据」（仅采图不覆盖）。
+- **已验证**：
+  - `node --check web/aspire.js` 通过；全部 ASPIRE 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py` + `test_live_stream_prompts.py`）**59/59 通过**（15.89 s）；
+  - 本机 8765 工作台已以独立会话重启（`runs/.platform/server.pid`），验证 `GET /`、`GET /api/aspire/prompts`、`GET /api/aspire/real/calibration/tool` 均返回 HTTP 200；
+  - 离线调用 `POST /api/aspire/real/calibration/solve` 验证昨日 6 姿态数据（未覆盖当前生效外参）：`arm_mode="both"` 成功拦截并报出左/右臂差异 `102.8 mm > 35 mm`；`arm_mode="right"`（卷尺 `29.0 cm`、`scale=1.0`）7/7 门禁全过（`table_z=0.1343 m`、`std=1.92 mm`、法向倾角 `0.00°`、轮廓贴合 `2.43 px`、前臂深度残差 `29.7 mm`），已生成候选文件 `runs/aspire/calibration/candidate_camera_to_base.json` 与对比图 `runs/aspire/calibration/candidate_compare.jpg`；
+  - 对今日重新站立的机器人做了一次纯只读快照：`ok=True`、`0` 故障、`head_q = [-0.0099, -0.0008]`（与昨日相差 `< 0.1°`），未下发任何运动指令。
+- **尚未验证**：
+  - 今日重新站立后，左臂 `zarm_l3_joint` 是否已恢复机械零点（或仍存在偏移），以及今天新站姿下采集一套新的 6 姿态数据并人工点选启用后的实机抓取验证；
+  - 当前生效的 `runs/aspire/calibration/head_camera_to_base_calibrated.json` 尚未被自动修改（仍在等待用户在「相机外参标定」页查看对比图后选择「确认启用候选」/「回滚 12-11 备份」/「现场采集今日新 6 姿态」）。
+
+## 2026-12-17 · ASPIRE 前端重构：完整思考流、系统提示词编辑页与指令历史
+
+- **改动**（在独立工作副本 `.claude/worktrees/aspire-ui`、分支 `feat/aspire-ui-stream` 中完成，期间 8765 上的真机任务 `web_20261217_155412_live` 一直在跑，未重启、未改动主目录文件）：
+  - 新增 `pipeline/aspire/live_stream.py`：每轮把模型流式返回的思考与正文原样追加到 `live_stream/round_NN_{reasoning,content}.txt`，增量读取时只返回完整 UTF-8 字符。
+  - `pipeline/aspire/real_agent_loop.py`：SSE 读取的进度回调从每 1.5 s 只带最后 1200 字，改为每 0.12 s 携带新增片段，流结束时补发剩余片段；L1 / L2 闭环把片段写入全文流，每次模型调用前写分隔标题（首次思考 / 沙盒或护栏打回第 N 次），`run_summary.json` 改为每秒最多写一次。
+  - 新增 `pipeline/aspire/prompt_store.py`：系统提示词自定义覆盖存 `runs/aspire/system_prompts.json`，默认文本用 AST 从模块常量只读解析；保存或恢复默认时旧版本归档（最多 30 条）。L1 / L2 每次调用模型前重新读取，并在轮次记录里写 `system_prompt_info`（来源与 sha）。
+  - `web/server.py`、`web/aspire_real.py`：新增 `GET /api/aspire/real/stream`、`GET /api/aspire/prompts`、`POST /api/aspire/prompts/save`、`POST /api/aspire/prompts/reset`。
+  - `web/aspire.js`、`web/index.html`：思考面板改为增量拉取 + 逐帧匀速显示，可回看全部、跟随最新、展开、复制，结束的轮次折叠保存全文；页面在后台时直接追平。新增「Harness 系统提示词」视图（编辑、对比默认、撤销、恢复默认、历史版本、Ctrl+S）。发射台新增指令历史（浏览器本地保存，并入历史运行记录的指令，可搜索、置顶、删除、填入；Alt+↑/↓、Ctrl/⌘+Enter）和现场引导补全。运行事件日志内容不变时不再重绘。旧服务没有新接口时，思考面板退回显示最后 1200 字片段。
+  - 新增 `pipeline/aspire/test_live_stream_prompts.py`（8 项），并在 L2 自修复用例中断言全文流文件与分隔标题。
+- **已验证**：
+  - `node --check web/aspire.js` 通过；ASPIRE 单元测试（新文件 + `test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**58/58 通过**。
+  - 在 8766 端口起预览服务（不连机器人，`runs/` 为隔离目录，真实运行记录只读链接），用模拟的「正在思考」任务在浏览器里检查：思考文字随文件增长匀速出现、结束轮次可展开加载全文、文件被重写时面板自动重置；历史指令能搜索并恢复引擎 / 手臂 / 轮次；提示词保存后徽标变为自定义、对比显示新增行、恢复默认后旧版本进入历史且可载入。预览里保存的提示词只写在工作副本的隔离目录，真实 `runs/aspire/system_prompts.json` 不存在。
+- **尚未验证**：
+  - 真实模型流式调用下的显示效果与磁盘写入频率（只用模拟数据和单元测试验证过）。
+  - 自定义系统提示词在真机任务中的效果。
+  - 改动尚未合回主目录，8765 仍运行旧代码；合并并重启服务后才生效。
+
+## 2026-12-17 · L2 同轮生效手部标定补丁、模型触发双臂自动重标定与实测桌高同步显示（收尾）
+
+- **改动**（12-17 下午的会话中完成，本次收尾补跑测试并补记录）：
+  - `pipeline/aspire/real_code_policy.py`：新增 `_apply_l2_calibration_patch()`，模型输出的 `calibration_patch` 在本轮副本上带硬限幅应用，于本轮沙盒编译 `policy_code` 之前生效，编译通过后再提交（真机模式落盘，Dry-Run 只在本轮生效、不落盘），不会重复叠加；新增 `"action": "run_bimanual_calibration"`：真机模式下执行 6 点直腕双臂手眼标定并刷新头部外参，单次运行最多 1 次，Dry-Run 只记录建议、不动机器人；每轮用 `estimate_live_table_z()` 实测桌高并写入 `live_table_z.json`。
+  - `pipeline/aspire/real_robot_runner.py`：新增 `REMOTE_BIMANUAL_CAL_SCRIPT` 与 `SSHRealRobotBackend.run_bimanual_calibration()`，经 SSH 采 6 组 RGB-D 并解包；脚本结束时恢复 `arm_ctrl_mode`，并 `rospy.signal_shutdown` + `os._exit(0)` 退出。
+  - `pipeline/aspire/handeye_calibration.py`：新增 `save_live_table_z()`、`HandCalibrationParams.clone()`；`grasp_z_above_table_m` 的代码默认值保持 `0.020`（与已提交版本一致；上一会话曾改成 `0.015`，因一项单元测试失败又改回），实机生效值来自 `hand_tcp_calibrated.json` 中的 `0.015`。**本次收尾补充**：`solve_bimanual_calibration_from_dir()` 覆盖 `head_camera_to_base_calibrated.json` 前先把旧外参复制到同目录 `backups/`，并在新文件里记录 `previous_calibration_backup`，避免模型误触发重标定时丢掉已验证的外参（`runs/` 不进 git）。
+  - `web/aspire_real.py`、`web/aspire.js`：只读快照写入实测桌高；标定卡片的 `table_z` 优先显示最新实测值，并显示与标定值的差、标准差和测量时间。
+  - `pipeline/aspire/test_real_agent_loop.py`：新增 `test_l2_calibration_patch_applies_before_same_round_compile_without_double_apply` 与 `test_l2_bimanual_calibration_action_remote_script_and_live_table_card`。
+- **已验证**：
+  - `node --check web/aspire.js` 通过；ASPIRE 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**50/50 通过**（加备份逻辑后重跑，16.75 s）。
+  - 上一会话在 15:42 通过本机工作台做过一次只读快照：返回 `ok`、0 故障码，标定卡片数据带上了实测桌高 `live_table_z = 0.0654 m`（std 4.93 mm），比外参里的 `table_z_base_m = 0.0884 m` **低 23 mm**。
+- **尚未验证**：
+  - 真机上由模型触发 `run_bimanual_calibration` 的完整流程（6 点标定动作、外参求解质量、下一轮用新外参抓取）一次都没跑过。单元测试里外参求解是替身，新加的备份逻辑也没有被测试覆盖到。
+  - 新外参写入前没有质量门限（如桌面 std、深度尺度样本数），求解结果差也会直接生效，只能靠 `backups/` 手工回滚。
+  - 实测桌高与标定桌高差 23 mm 的原因（桌子被挪、头部俯仰变化或深度尺度偏差）未查明。
+  - 代码默认抓取离桌高度 `0.020` 与实机标定文件、`web/aspire_real.py` 复位默认的 `0.015` 不一致；标定文件缺失时会退回 `0.020`。
+- **服务重启**：确认任务空闲后重启了本机工作台（独立进程，不随对话退出，日志在 `runs/.platform/server.log`）。`GET /` 返回 200，`/api/aspire/real/overview` 显示任务空闲，标定卡片数据带实测桌高。
+
+## 2026-12-17 · 查明双臂实机执行卡在「正在执行」根因并修复后端超时、ROS 退出挂起与前端轮询卡死
+
+- **根因查明（对照 `web_20261217_145442_live` / `145708_live` / `150207_live` 与服务日志）**：
+  1. **直接触发原因（`web_20261217_150207_live`）**：该任务于 `15:02:43` 下发 26 步双臂试举计划（全程约 150 s），但在 `15:04:13` 时 Antigravity 宿主服务重启，导致其托管的本机 `web/server.py` 后台任务被中止、SSH 管道断开；下位机无 PTY 进程继续安全走完 26 步并恢复 `arm_ctrl_mode = 1` 归位，但最终 `__ASPIRE_JSON__` 结果无处回传，`run_summary.json` 永久停在 `status = "running"`；
+  2. **前端轮询永久卡死（`web/aspire.js`）**：`pollRealJob()` 在 `catch (err)` 捕获到服务重启瞬间的网络异常后未重新调度下一次轮询，导致页面永远停留在「真机执行中」与按钮禁用态；
+  3. **后端孤儿 `running` 记录未识别 & 异常未回写 `run_summary.json`**：`web/aspire_real.py` 的 `load_run_detail()` 直接把磁盘上滞留的 `status = "running"` 返回前端（即使 `JOB_STATE` 已为空闲），且 `real_code_policy.py` / `real_agent_loop.py` 在执行抛错时未把 `failed` 写回 `run_summary.json`（导致 `145442_live` 同样永久滞留 `running`）；
+  4. **长程双臂执行隐患（`pipeline/aspire/real_robot_runner.py`）**：`execute_grasp_plan()` 硬编码 `timeout_s = 260`（仅举起试看已需 156 s，完整左手抓→递右手→放置双臂交接易超 260 s），且下位机 ROS 脚本退出前未显式 `flush()` + `rospy.signal_shutdown("done")` + `os._exit(0)`，存在 `rospy` 相机订阅线程拖慢/挂起退出的风险。
+- **已落地修复**：
+  - `pipeline/aspire/real_robot_runner.py`：新增 `_estimate_exec_timeout_s()` 按动作程序步数与关节速度动态计算 SSH 超时（`300–900 s`），捕获 `TimeoutExpired` 返回可读中文报错；`REMOTE_CAPTURE_SCRIPT` / `REMOTE_EXECUTE_SCRIPT` / `REMOTE_EXECUTE_PROGRAM_SCRIPT` 统一在打印 `__ASPIRE_JSON__` 后立即 `flush`、`rospy.signal_shutdown("done")` 并 `os._exit(0)`，异常时亦尽量保留已采集的 `step_frames` 与 `final_head`；
+  - `pipeline/aspire/real_code_policy.py` & `pipeline/aspire/real_agent_loop.py`：在采图、模型调用、标定和真机执行边界新增 `_fail_and_save()`，抛错时立即清除 `in_progress`/`live_*` 并落盘 `status = "failed"` 与 `error`；
+  - `web/aspire_real.py`：`load_run_detail()` 检测无匹配活跃 `JOB_STATE` 的孤儿 `running` 记录并自动修正为 `status = "interrupted"` 与清晰中文原因；`_worker` 异常兜底同步更新 `run_summary.json`；移除重复定义的 `enqueue_live_guidance` 并将标定复位默认 `grasp_z_above_table_m` 对齐至实机验证值 `0.015`；
+  - `web/aspire.js`：`pollRealJob()` 遇到短暂断连自动重连（最多 30 次、每 2 s 一次），服务恢复后自动刷新状态解锁界面；新增 `interrupted` / `failed` 状态徽章并在轮次卡片显式展示 `r.error`；
+  - `pipeline/aspire/test_real_agent_loop.py`：新增 3 项单元测试覆盖远端脚本语法/退出、动态双臂超时、孤儿 `running` 转 `interrupted` 与执行异常落盘 `failed`。
+- **已验证**：
+  - 下位机（`192.168.31.37`）只读状态核查确认：双臂处于安全自然垂臂、`0` 故障码、无残留执行脚本；
+  - `node --check web/aspire.js` 通过；全部 ASPIRE 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**48/48 通过**（13.49 s）；
+  - 本机训练台已重启并在 `http://127.0.0.1:8765/#aspire` 验证就绪，`/api/aspire/real/run?id=web_20261217_150207_live` 已正确显示为 `interrupted`。
+- **尚未验证**：
+  - 修复后的完整多轮双臂真机交接（左手抓取 → 递给右手 → 放到右侧黑叉）端到端实机运行。
+
+## 2026-12-16 · 彻底根治 Harness 高空抓空与左远角偏心问题，真机实抓入盒一次验收通过！
+
+- **根因查明（实机 2 点高空运动学探针 + 2 组 RGB-D 深度点云对表 + 3 轮真机抓放定位）**：
+  1. **旧 `pinch_local = [+0.015, ∓0.040, -0.138]` 与真实三指捏合点存在三维系统偏差**：12-11 中区（`x≈0.46, y≈±0.20`）侧向接近时方块会勉强卡进虎口；但在桌面远角（`x≈0.55–0.58, y≈0.33–0.38`）正面下探时，旧 `y_local = -0.040` 把掌心捏合点估低 2 cm 导致真机腕部多抬高 **2 cm**，旧 `z_local = -0.138` 偏短 3 cm + `x_local = +0.015` 偏小指侧 2 cm 导致手掌冲过方块 3 cm 并被拇指根顶跑；
+  2. **大前臂旋角 `|j5| > 1.05 rad` 硬件偏摆 + IK 水平惩罚虚高**：L2 旧 IK 将 `j5` 拧到 `-1.45 rad` 极限，真机 2 点探针实测 `-0.74 rad` 时 L4–L5–L7–指尖与 MuJoCo 吻合至 `< 3 mm`，而 `-1.44 rad` 时实拍手掌偏离 FK 约 55 px（~8 cm）；同时旧 `steep_down_pen` 惩罚迫使 IK 在远角放弃压低 Z（误差达 17–20 mm 且被 38 mm 容差静默放行）；
+  3. **重力/静摩擦跟踪滞后 + 拇指对掌响应不足**：旧执行器在下降到位时 `j4` 静态滞后约 `0.04–0.09 rad` 再抬高约 1 cm，且单独对掌 `[0, 100, 0, 0, 0, 0]` 仅等待 0.3 s 时拇指 CMC 仅转到 22% 就被四指提前合死。
+- **已落地修复**：
+  - `pipeline/aspire/kuavo_real_aspire.py`、`web/aspire_real.py`、`runs/aspire/calibration/hand_tcp_calibrated.json`：将左右手 `pinch_local` 标定更新为实机验证值 `left=[+0.035, -0.020, -0.168]` / `right=[+0.035, +0.020, -0.168]`，`grasp_z_above_table_m = 0.015`；
+  - `pipeline/aspire/real_code_policy.py`、`pipeline/aspire/kuavo_real_aspire.py`、`pipeline/aspire/real_agent_loop.py`：L1/L2 全部 IK 统一将 `|j5|` 限制在实测零偏摆区间 `[0.25, 1.00] rad`，放宽左肩外展 `j2 <= 0.72` 与伸肘 `j4 <= -0.05`，移除阻碍远端压低的 `steep_down_pen` 并将位置权重提升至 `220.0`，新增低位抓取 `z` 误差 `> 12 mm` 硬拦截；
+  - `pipeline/aspire/real_robot_runner.py`：工作段到位阶段新增 `±0.08 rad` 有界积分微调（仅 `j1..j5`，锁死手腕 `j6/j7`）并保持微调指令直至合指完成，将抓取到位误差稳定压到 `≤ 0.025 rad`；对拇指对掌/满程闭合自动增加 0.7 s 保持，确保拇指充分对掌后再捏紧；
+  - `runs/aspire/reflection_memory.json`：清理修复前产生、诱导模型在 `y≈0.36` 放弃抓取的陈旧候选记忆，保留并更新已实机验证的 3 条核心记忆。
+- **已验证（全流程真机实抓入盒验收通过！）**：
+  - 经用户现场授权直接真机测试，使用与 Web Harness 完全一致的 L2 `GuardedPolicyCompiler` + `SSHRealRobotBackend.execute_grasp_plan` 实抓桌面最外侧 `y = 0.3735 m` 橙色方块：全路径 7 航点 IK 误差 **0.00–0.04 mm**（`carry_in` 2.94 mm），抓取到位 `end_err = 0.0248 rad`，腕部特写确认拇指贴紧桌面、三指全深度正中夹紧方块（`fb = [72, 51, 49, 68, 99, 99]` 全程稳定持物），顺利抬起越盒并精准投入纸盒中央，0 故障安全归位；
+  - 全部 ASPIRE 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**45/45 通过**（11.93 s）；
+  - 本机训练台守护进程已重启（`http://127.0.0.1:8765/#aspire`，`GET /` 返回 HTTP 200，`/api/aspire/real/overview` 已生效新标定）。
+- **尚未验证**：
+  - 右臂靠墙侧使用镜像新 `right_pinch_local = [+0.035, +0.020, -0.168]` 的实机抓放复测，以及从 Web 页面直接触发大模型全自主跑一轮端到端验证。
+
+## 2026-12-16 · ASPIRE 与真机 VLA 示范采集调研
+
+- 核对了 ASPIRE v1.0、主工作树 L2 执行与录制转换链路、仿真导出清单，以及 12 月 14 日的 15 份执行报告。对照 MOKA、Manipulate-Anything、Zero2Skill、RoboClaw 等工作，建议独立保存每次尝试的连续指令、反馈和三视角，分开判定程序结束、任务成功与数据可用。
+- 使用合成消息和内存数据库调用原有 `read_episode` 和 `read_aligned_rows`。10 秒 150 帧，连续发手指令时 150 帧通过重采样，分时段发布时仅对齐 43 帧、最长断档 3.4 秒，导入标记通过但导出预检拒绝。整路缺手指令时 149 帧采用下一帧手反馈。该结果只描述合成样例，实际 Agent Bag 的覆盖率待核实。
+- 仅完成本地审查、文献调研与离线预检。未改变执行器、转换器或设备配置，未连接机器人、启动训练、做完整导出或实机验证。
+
+## 2026-12-14 · 移除 L2 策略代码 220 行长度门限并放宽单轮步数上限
+
+- **改动**：
+  - `pipeline/aspire/real_code_policy.py`：彻底移除 `validate_policy_ast()` 中人为卡死代码长度的 `MAX_CODE_LINES = 220` 校验（模型写详尽日志与边界判断时在 `web_20261214_222103_live` 第 2 轮已达 218 行，极易误伤）；同时将防死循环的 `MAX_PROGRAM_STEPS` 从 `45` 放宽到 `120`，保留全部 AST 与 MuJoCo 物理碰撞护栏不变。
+- **已验证**：
+  - `pipeline/aspire/test_real_agent_loop.py` **25/25 通过**（9.08 s）；
+  - 本机训练台已重启（`http://127.0.0.1:8765`），`GET /` 返回 HTTP 200。
+- **尚未验证**：
+  - 现场再跑一轮长策略代码，确认不再因行数被拦截。
+
+## 2026-12-14 · 大模型 API 配置管理新增自主选择 Thinking Effort 挡位
+
+- **功能实现**：
+  - `pipeline/aspire/agent_api.py`：新增 `REASONING_EFFORT_CHOICES`（`auto_max` / `max` / `xhigh` / `very_high` / `high` / `medium` / `low` / `minimal` / `none` / `default`）、`normalize_reasoning_effort()` 与 `model_reasoning_effort()`；`save_model_profile()` 按配置持久化 `reasoning_effort`（编辑其它字段未传时保留原值）；`model_status()` 同步暴露当前生效思考挡位；`detect_remote_models()` 额外提取各模型在 `/models` 中声明的 `model_efforts` 供界面提示；
+  - `pipeline/aspire/real_agent_loop.py` & `pipeline/aspire/real_code_policy.py`：`call_multimodal_deepseek()` 与 L1/L2 闭环默认改用 `reasoning_effort="profile"` 自动读取当前激活 API 配置的 `think effort`（选 `default` 时不传该字段，选 `auto_max` 时自动探测最高挡，选具体挡位直接下发并在上游不支持时自动回退）；
+  - `web/index.html` & `web/aspire.js`：在「大模型 API 配置管理」表单中新增「思考强度（Thinking Effort）」下拉选择器、模型声明支持挡位提示、配置列表与顶部徽章的当前思考挡位展示。
+- **已验证**：
+  - `node --check web/aspire.js` 通过；全部 ASPIRE 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**45/45 通过**（12.05 s），新增 `test_model_profile_reasoning_effort_persistence_and_request_binding` 覆盖保存/保留/非法校验及请求体 `medium`/`default` 绑定；
+  - 已以常驻守护进程重启本机训练台（`http://127.0.0.1:8765`），验证 `GET /`、`GET /aspire.js` 均返回 HTTP 200 且 `/api/aspire/models` 正确返回各配置的 `reasoning_effort` 字段。
+- **尚未验证**：
+  - 强刷网页后在「API 配置管理」中切换具体挡位（如 `medium` / `low` / `none`）并跑一次规划预演或真机任务，现场确认响应速度与思维链长度变化。
+
+## 2026-12-14 · 修复真机合指前 0.14 rad 跟踪滞后偏高、IK 掌面过度俯仰、3 格全景图与思考中断 AttributeError
+
+- **根因查明（拆解 `web_20261214_215221_live` 第 1–3 轮实机日志与外参对比）**：
+  1. **相机外参未漂移**：对比 12-11 成功抓取帧（`live_deepseek_01/round_02`）与今天帧（`web_20261214_215221_live/round_01`）桌面四象限高度均为 `0.062–0.069 m`，误差 `< 2 mm`；
+  2. **关节到位容差过松导致真机尚未压到底就合指**：原下位机执行器 `SETTLE_ERR = 0.16 rad`（约 9.2°），左臂伸到最远角 `[0.560, 0.355]` 时实测 `end_err = 0.135–0.140 rad`（约 8°），`settle = 0` 直接跳过等待开始合指，在该构型下 `dZ/dj1 ≈ -0.445 m/rad`、`dZ/dj4 ≈ -0.235 m/rad`，滞后直接把真实手掌留在目标上方约 2–4 cm；
+  3. **IK 掌面俯仰惩罚偏弱**：原 `(fing_z - want_down) * 4.0` 允许手掌前倾 `-14.4° ~ -15.8°` 来凑低虚拟捏合点 Z，而真实手腕仍停在 `0.153–0.157 m`、拇指/食指末端高于目标约 2 cm；
+  4. **全景图只剩 3 格**：第 1 轮模型生成的 `policy.py` 未写任何 `snap_camera=True`，所以只触发了自动合指 + Final Rest + Grasp Wrist 共 3 张；
+  5. **思考中断偶发异常**：关闭底层 socket 时 `resp.fp` 置空导致 `readline()` 抛出 `AttributeError: 'NoneType' object has no attribute 'peek'`，未被转换成 `UserStoppedError`。
+- **已落地修复**：
+  - `pipeline/aspire/real_robot_runner.py`：下位机执行器将 `SETTLE_ERR` 从 `0.16` 收紧至 `0.05 rad`、`SETTLE_STEPS` 提高到 `50`，加入平台期提前退出（`settle >= 14` 且连续 10 拍误差变化 `< 0.0025 rad` 防止被静态重力拖死），并在每段非过渡工作轨迹末尾记录 `q_actual` 与 `q_err` 遥测便于下一轮真机直接核验是否存在静态重力下垂；
+  - `pipeline/aspire/real_code_policy.py`：大幅加严 IK 掌面俯仰惩罚（`(fing_z - want_down) * 16.0` + 超过 `-10.4°` 触发 `35.0` 重罚），微调工作下限（捏合点 `>= table_z + 0.005`、手腕 `>= table_z + 0.032`、路径段间隙 `>= 0.030`）；在 `GuardedPolicyCompiler.finalize_safe_return()` 增加自动补拍兜底——当模型给少于 3 个工作 `move` 开 `snap_camera=True` 时，自动均匀挑取最多 5 个关键工作移动点开启拍照；
+  - `pipeline/aspire/real_agent_loop.py`：`call_multimodal_deepseek()` 在 `stop_check()` 已置位时捕获包含 `AttributeError` 在内的所有断流异常并统一转为 `UserStoppedError`。
+- **已验证**：
+  - 离线回放 `web_20261214_215221_live/round_01/policy.py`（原本 0 个 `snap_camera=True`）：自动补拍命中 `['step_1', 'step_3', 'step_4', 'step_5', 'step_7']`（叠加合指、归位、腕部特写共 8 格），且 IK 掌面俯仰 `palm_pitch` 由 `-0.249` 收敛至 `-0.1919`；
+  - 全部 ASPIRE 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**44/44 通过**（11.65 s）；
+  - 已以常驻守护进程重启本机训练台（`http://127.0.0.1:8765`，PID `2128041`），`GET /` 返回 HTTP 200。
+- **尚未验证**：
+  - 真机实跑 1 轮，现场确认收紧 `SETTLE_ERR = 0.05` 与 IK 掌面水平约束后抓取高度是否压实、6–9 格全景图是否正常补全，并通过新日志里的 `q_actual`/`q_err` 核对残余跟踪误差。
+
+## 2026-12-14 · 新增 ASPIRE「思考中一键立即中断任务」选项（底层 Socket 0.2 s 断流 + 机械臂运动中安全禁用）
+
+- **功能实现**：
+  - `pipeline/aspire/agent_api.py` & `pipeline/aspire/real_agent_loop.py`：`build_api_opener()` 支持可选 `active_conns` 追踪底层 `HTTPConnection`/`HTTPSConnection`；`call_multimodal_deepseek()` 在请求与流式接收期间启动 0.2 s 轻量守护线程监听 `stop_check()`，一旦触发立刻对底层 socket 执行 `shutdown` + `close` 并抛出 `UserStoppedError`——即使模型卡在首包无响应或流式停顿也能在 **< 0.5 s 内**彻底断流中止；
+  - `web/aspire_real.py` & `web/server.py`：`POST /api/aspire/real/stop` 支持 `{"abort_thinking": true}`；若处于 `executing` / `calibrating` 机械臂运动阶段则强制拒绝中断、自动降级为安全停止（待本轮动作收尾后停），在思考/采图静止阶段则立即断流（子进程模式同步 `terminate()`）；
+  - `web/index.html` & `web/aspire.js`：动作栏新增 **`立即中断思考并停止`** 按钮，仅在模型思考/采图等机械臂静止阶段亮起可用，机械臂运动中自动置灰并提示安全边界。
+- **已验证**：
+  - `node --check web/aspire.js` 通过；全部 ASPIRE 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**44/44 通过**，新增 `test_abort_thinking_cancels_blocked_http_socket_immediately` 实测对静默卡死 20 s 的本地 TCP 服务端在触发 `stop_check` 后 **< 0.5 s** 即时断流抛出 `UserStoppedError`；
+  - 已以常驻守护进程重启本机训练台（`http://127.0.0.1:8765`），`GET /` 与 `GET /aspire.js` 均返回 HTTP 200。
+- **尚未验证**：
+  - 强刷网页后在真机任务进入模型深度思考时实点「立即中断思考并停止」按钮，确认界面立刻切回已中止且机器人未运动。
+
+## 2026-12-14 · 新增 ASPIRE 执行中实时引导 Prompt（自动注入模型下一次思考）
+
+- **功能实现**：
+  - `pipeline/aspire/real_agent_loop.py`、`pipeline/aspire/real_code_policy.py`、`pipeline/aspire/real_robot_runner.py`：新增基于运行目录 JSONL 队列（`run_dir/.human_guidance.jsonl`）的 `consume_guidance_queue()`（同时兼容进程内与 `uv run` 子进程模式）；L1 与 L2 在**每一次调用大模型思考前**（包括下一轮思考与同轮沙盒重试思考）自动消费新追加的现场人工引导，以最高优先级写入 `prompt_payload["human_guidance_for_next_thought"]`，并将采纳记录写入 `rec["human_guidance_received"]` 及发送 `guidance_consumed` 事件；
+  - `web/aspire_real.py` & `web/server.py`：新增 `enqueue_live_guidance()` 与 `POST /api/aspire/real/guidance`（仅限本机访问），`job_status()` 同步暴露待生效队列 `pending_guidance` 并在模型消费后自动清空；
+  - `web/index.html` & `web/aspire.js`：在「1. 任务指令与真机 ASPIRE 进化发射台」中新增 **「执行中实时引导 Prompt（自动注入模型下一次思考）」** 输入栏与待生效队列徽章；时间线每轮卡片同步高亮显示「本轮注入的现场人工引导」。
+- **已验证**：
+  - `node --check web/aspire.js` 通过；全部 ASPIRE 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**43/43 通过**（13.41 s），新增 `test_live_human_guidance_injects_into_next_thought_only` 验证第 1 轮执行期间追加的引导精准在第 2 轮思考时注入并落盘；
+  - 已以常驻守护进程重启本机训练台（`http://127.0.0.1:8765`），`GET /` 与 `GET /aspire.js` 均返回 HTTP 200。
+- **尚未验证**：
+  - 强刷网页后在真机任务运行期间实时发送一条引导，现场确认模型在下一轮思考卡片中展示并采纳该引导。
+
+## 2026-12-14 · 修复三轮抓取持续偏高根因：当帧深度图实时测算真实桌面高度 + 修复松手通道误判
+
+- **根因查明（拆解 `web_20261214_204827_live` 三轮实机数据）**：
+  1. 静态标定 `table_z_base_m = 0.08842 m` 因机器人重启站姿变化比今天真实桌面高了 **22.9 mm**（实测当帧桌面在 `0.06555 m`），导致 `robot.deproject(..., snap_object=True)` 把抓取 Z 算在 `0.1085 m`（悬空 4.3 cm 掠过方块顶沿）且沙盒硬下限 `table_z + 0.012 = 0.1004 m` 锁死了模型无法继续下探；同时过高的切面还削掉了方块下半身，顺带把 3D 质心 `y` 往外拉偏了约 2 cm（`0.372` vs 真实 `0.3526 m`）；
+  2. 第 3 轮模型松手指令为 `[0, 100, 0, 0, 0, 0]`（4 指全张、仅拇指对掌 CMC 通道为 100），旧代码的 `max(cmd) >= 60` 把松手误判成“手指闭合”，导致第 3 轮腕部特写被盒口松手画面覆盖，且 `diagnose_hand_grasp_feedback()` 误报 `HOLDING_OBJECT`。
+- **已落地修复**：
+  - `pipeline/aspire/real_agent_loop.py`：新增 `estimate_live_table_z()`（用桌面 ROI 2 mm 深度直方图众数峰值 + ±12 mm 内点中位数实时估计当帧真实桌面高度，抗地面/纸盒干扰，不足 800 点或标准差 > 15 mm 时安全回退标定值），接入 L1/L2 闭环；`refine_pick_object_3d()` 补充输出 `object_height_m`；新增 `_is_hand_flexion_closing()` 仅判断弯曲指 `[0, 2, 3, 4, 5]`（排除第 2 维拇指对掌通道），修复 `diagnose_hand_grasp_feedback()` 误判；
+  - `pipeline/aspire/real_code_policy.py`：L2 每轮 `scene["table_z"]` 与 `GuardedPolicyCompiler` 安全下限同步切换为当帧实测桌面高度，向提示词透传 `table_z_meta`（含相对旧标定漂移毫米数）与物体实测 `top_z`/`height`，并提醒模型警惕头部 52° 俯拍高度错觉、结合腕部特写核对垂直间隙；
+  - `pipeline/aspire/real_robot_runner.py`：下位机 L2 执行器同步改用 `is_flexion_close()`，彻底杜绝 `[0, 100, 0, 0, 0, 0]` 覆盖抓取腕部特写。
+- **已验证**：
+  - 直接回放今天第 1 轮真机深度图 `web_20261214_204827_live/round_01/head_depth.npy`：`estimate_live_table_z` 检出 37,715 个桌面内点（`std = 4.37 mm`），自动测出 `live_table_z = 0.06555 m`（`delta = -22.9 mm`），`refine_pick_object_3d` 完整识别 1,153 px 方块（实测高度 `5.69 cm`），抓取点自动修正为 `[0.5566, 0.3526, 0.0855]`（同时修正了 2.3 cm 高度偏高与 2.0 cm 横向偏外）；
+  - 全部 ASPIRE 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**42/42 通过**（11.36 s）；
+  - 已以常驻守护进程重启本机训练台（`http://127.0.0.1:8765`），`GET /` 返回 HTTP 200。
+- **尚未验证**：
+  - 修复后在真实 Kuavo 4 Pro 上重新启动 L2 实机抓取，现场确认下探高度与抓取入盒效果。
+
+## 2026-12-14 · 修复 L2 执行过程多格全景图截断错位与抓取腕部特写被 release 覆盖的 Bug
+
+- **先安全中断原任务**：调用 `/api/aspire/real/stop` 即时安全中止了 `web_20261214_202940_live` 第 3 轮流式思考（`stopped_by_user`，机器人未运动）。
+- **根因与修复（`pipeline/aspire/real_robot_runner.py`）**：
+  1. **解除前 4 格截断与假标题错位**：L2 下位机执行器 `REMOTE_EXECUTE_PROGRAM_SCRIPT` 改为按真实步骤名记录全部抓拍帧（最多 12 帧，附 `tag`、`arm`、`is_grasp_close`）存入 `snaps["step_frames"]`；本机 `stitch_execution_photos()` 新增 `_select_key_step_frames()`，当抓拍步数 > 7 时保序保留首步、全部抓取闭合步与尾步并在中间均匀采样，按 **3 列动态网格（最高 3×3 共 9 格）** 给每格贴上**真实步骤名**（如 `1. above_block [left] (Head)` … `7. retreat [left] (Head)` + `8. Final Rest (Head)` + `9. Grasp Wrist (left:close)`），不再硬贴错误的 `4. Released` 标签；
+  2. **锁定抓取闭合瞬间的腕部特写**：新增 `grasp_wrist_locked` 标志——仅在手指闭合步（`max(tgt_h) >= 60`）记录并锁定 `snaps["at_grasp_wrist"]` 与 `at_grasp_wrist_tag`，后续 `release` 松手步即使带 `snap_camera=True` 也绝不覆盖抓取腕部特写（纯推压无闭合任务则仍保留首个抓拍腕图兜底）。
+- **已验证**：
+  - 全部 ASPIRE 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**41/41 通过**，新增覆盖下位机脚本 AST 语法检查、9 步采样保留首/闭合/尾步与 3×3 拼图输出；
+  - 已以常驻守护进程重启本机训练台（`http://127.0.0.1:8765`），`GET /` 返回 HTTP 200。
+- **尚未验证**：
+  - 在 Kuavo 4 Pro 真机上执行新一轮 L2 任务，现场确认拼出的 `summary_grid.jpg` 各格步骤名与抓取腕部特写完全一致。
+
+## 2026-12-14 · 升级原版 ASPIRE 风格记忆库自主评级、验证晋升与原地修订机制
+
+- **核心升级（对齐 `NVlabs/ASPIRE` `main-agent-prompt.md` 技能生命周期）**：
+  - 新增零重型依赖模块 `pipeline/aspire/memory_store.py`（`ReflectionMemoryStore`，Web 与 L2 引擎共享）：
+    - **两态验证门禁**：模型新沉淀的经验默认标记为 **`candidate`（待验证假设）**，仅在后续实机轮次经实拍/执行验证有效（`grade: useful`）后才晋升为 **`verified`（已实机验证）** 并累加 `evidence_count`；人工补充的经验默认 `verified` 且带 `readonly_for_model = true` 只读保护，大模型无法擅自修改或删除；
+    - **自主评级与原地覆盖（Merge, don't append）**：提示词把每条记忆的 `id`、`topic`（`localize`/`grasp`/`transport`/`manipulation`/`general`）、`status`、`trigger`、`code_snippet` 与只读标记发给大模型；模型可通过 `memory_ops` 执行 `grade(useful|misleading|wrong)`、`update`（原地覆盖修订并递增 `revision`）、`delete`（直接删除证伪条目）与 `add`；
+    - **Changelog 归档留痕**：所有新增、晋升、原地修订与删除操作均将旧版本与原因原子归档至 `runs/aspire/reflection_memory_changelog.json`，保持主记忆库始终只陈述「当下为真」的结论。
+  - `pipeline/aspire/real_code_policy.py`：接入 `ReflectionMemoryStore.apply_model_ops()`（首轮/Dry-Run 禁止自证晋升 `verified`），每轮把 `memory_ops_applied` 写入运行记录供时间线审计展示，同时向后兼容 `lesson_learned`。
+  - `web/aspire_real.py`、`web/server.py`、`web/index.html`、`web/aspire.js`：新增 `POST /api/aspire/real/memory/update` 接口（人工也可一键切换 `verified` / `candidate`）；记忆库面板展示「人工铁律 · 只读保护 / 已实机验证 / 待验证假设」徽章、主题标签、修订版本与可展开 Changelog 日志；时间线每轮卡片直接展示「本轮记忆库自主维护」明细。
+- **已验证**：
+  - `node --check web/aspire.js` 通过；全部 ASPIRE 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**40/40 通过**，新增测试完整覆盖人工铁律只读拦截、模型 `wrong` 原地替换与删除、`useful` 晋升 `verified` 与 Changelog 审计落盘；
+  - 已以常驻守护进程重启本机训练台（`http://127.0.0.1:8765`），`GET /api/aspire/real/overview` 正常返回已兼容升级的 3 条既有候选记忆与 `memory_changelog`。
+- **尚未验证**：
+  - 在真实机器人上跑多轮 L2 任务，现场观察大模型通过 `memory_ops` 对既有候选经验（如 `mem_1797248959320_2`）自主评级、原地修订或晋升。
+
+## 2026-12-14 · ASPIRE 升级流式 SSE 思考、思维链截断自动续想与时间线实时状态
+
+- **先安全停止原任务**：`web_20261214_194457_live` 当时处于第 3 轮 `thinking` 阶段（机械臂未运动），先触发 `/api/aspire/real/stop` 并结束旧服务进程，确保机器人零误动作后再改动并重启。
+- **核心改动**：
+  - **流式输出（SSE）与思维链截断自动续想**（`pipeline/aspire/real_agent_loop.py`、`pipeline/aspire/real_code_policy.py`）：
+    - `call_multimodal_deepseek()` 默认启用 `stream = True`（保留非流式 JSON 兼容与不支持 stream 时自动降级），按 SSE 逐块接收 `delta.reasoning_content` / `delta.reasoning` 与 `delta.content`，不再在推理耗尽单次 `32768` token 时被网关丢弃并返回 HTTP 502；
+    - 当 `finish_reason == "length"` 且正文为空（思维链被截断）时，自动保留已收到的思维链（超长时保留头尾摘要）构造续想对话轮次，最多自动续想 **4 段**（合计 5 段 × `32768` token）直到给出完整 JSON 与 Python 策略代码；若正文输出中途截断，同样自动无缝续写；
+    - 流式循环内实时检查 `stop_check()`，点击「安全停止」可在思考期间即时抛出 `UserStoppedError` 中止（不再苦等当前长请求或误启动机器人运动）。
+  - **「真机多轮自进化时间线 & 视觉证据」实时展示进行中的每一轮**（`pipeline/aspire/real_code_policy.py`、`pipeline/aspire/real_agent_loop.py`、`web/aspire_real.py`、`web/index.html`、`web/aspire.js`）：
+    - 后端在每轮 `capturing`、采图出 `scene_grid.jpg`、流式深度思考/续想（每 ~1.5 s 节流写入最新思维链尾部片段与字数）、沙盒拦截重试、编译通过出 `scene_preview.jpg` + `policy_code` 进入 `executing` 等每个阶段，均通过原子替换更新 `run_summary.json`（标记当前轮 `in_progress = true`）；
+    - 前端 `pollRealJob()` 在任务运行中自动锁定当前 `run_id` 并每 1.2 s 静默刷新时间线：仅思维链/状态文案变化时原位更新 DOM（图片不闪烁、已展开代码区不折叠），实时展示 `LIVE · 采图中/深度思考中/自动续想中/真机执行中` 徽章、流式思维链预览框以及刚拍到的 0–1000 网格图 / 3D 航点预览图。
+- **已验证**：
+  - 实测对 `http://127.0.0.1:3425/v1`（`workbuddy-ai/deepseek-v4.1-flash` 与 `wps-comate/deepseek-v4.1-flash`）发起 `stream: true` 短预算截断测试：流式正常收到完整 `reasoning_content` 与 `finish_reason = "length"`（不再 502），喂回续想轮次后 2.2 s 内直接接上原思路输出正确答案；
+  - `node --check web/aspire.js` 通过；ASPIRE 全部单元测试 **39/39 通过**（12.63 s），新增覆盖 SSE 思维链截断续想与 `stop_check` 即时中止；
+  - 已以常驻守护进程重启本机训练台（`http://127.0.0.1:8765`，PID `1700041`），`GET /` 与 `GET /aspire.js` 均返回 HTTP 200。
+- **尚未验证**：
+  - 刷新页面后在真实机器人上启动新一轮 L2 任务，现场观察时间线卡片随采图 → 流式思考/续想 → 3D 预览 → 执行实时滚动更新。
+
+## 2026-12-14 · 修复 ASPIRE 多模态推理模型持续 HTTP 502、错误体透传与副本密钥丢失
+
+- **根因查明（实测复现）**：
+  1. `workbuddy-ai/deepseek-v4.1-flash` 与 `wps-comate/deepseek-v4.1-flash` 均为**推理（thinking）模型**，内部 `reasoning_content` 与最终回答共用 `max_tokens`；L2 第 2 轮携带上一轮多图与长达 15.9 KB 的原始 `history`（重复嵌套 `policy_code` 与逐段执行明细）时，内部推理直接耗尽原 `max_tokens = 4096`（实测 `reasoning_tokens` 单项就超 5,200+），导致最终 `content` 为空，本机网关 `127.0.0.1:3425` 统一返回 **HTTP 502**（`an empty reply — cut at its length, the whole output spent on reasoning (the request's limit was 4096 tokens: raise max_tokens in the agent, or ask for less reasoning)`），所以切换供应商也会触发同一个 502；
+  2. 旧版 `call_multimodal_deepseek()` 在 `HTTPError` 时直接关闭连接丢弃了响应体，页面只看到裸 `HTTP 502`；
+  3. Web 端点击「复制并修改」系统密钥环默认配置时未在服务端沿用原 API Key，导致副本配置保存为无密钥（`has_key: false`）。
+- **已落地修复**：
+  - `pipeline/aspire/agent_api.py`：新增 `build_api_opener()`（本机/私有地址绕过系统 `HTTP_PROXY`）、`extract_http_error_detail()`（提取 JSON `error.message` 并自动脱敏 `Bearer`/`sk-` 密钥）、`pick_highest_reasoning_effort()` / `resolve_highest_reasoning_effort()`（从服务端 `/models` 元数据自动识别当前模型支持的最高 thinking effort 档位，如 `workbuddy-ai/deepseek-v4.1-flash → "max"`、`wps-comate/deepseek-v4.1-flash → "high"`、`auto/deepseek-v4.1-flash → "high"`，无法探测时默认 `"high"`）以及 `save_model_profile()` / `detect_models_for_profile()` 的 `copy_key_from` 服务端密钥沿用；
+  - `pipeline/aspire/real_agent_loop.py`：`call_multimodal_deepseek()` 与 L1/L2 统一将 `max_tokens` 设为 **`32768`**、`timeout_s = 240`、`reasoning_effort = "auto_max"`（自动拉满到模型最高档位；若遇到不识别某档位或上限不足 32768 的第三方接口返回 400/422，自动逐级降档重试），遇到推理耗尽型 502/空回复自动增额重试，最终失败时向页面完整透传脱敏后的上游报错详情；
+  - `pipeline/aspire/real_code_policy.py`：L2 调用同步设为 `max_tokens = 32768`、`timeout_s = 240`、`reasoning_effort = "auto_max"`，移除压制推理深度的提示词约束，保留 `_compact_round_for_prompt()` 精简上一轮历史（`15,986 B → 3,532 B`）与去重冗余图像；
+  - `web/aspire.js`：「复制并修改」时携带 `copy_key_from`，自动在服务端沿用原配置密钥。
+- **已验证**：
+  - `node --check web/aspire.js` 通过；全部 ASPIRE 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**38/38 全部通过**（11.76 s）；
+  - 实测 `resolve_highest_reasoning_effort()` 对本机 `/v1/models` 正确返回：`workbuddy-ai/deepseek-v4.1-flash → 'max'`、`wps-comate/deepseek-v4.1-flash → 'high'`、`auto/deepseek-v4.1-flash → 'high'`，且两家端点均实测接受 `max_tokens = 32768` 与最高档位返回 HTTP 200；
+  - 已以常驻守护进程重启本机训练台服务（`http://127.0.0.1:8765`），`GET /` 返回 HTTP 200。
+- **尚未验证**：
+  - 修复后在真实 Kuavo 4 Pro 机器人上重新启动 Web 端多轮实机抓取闭环（需用户在页面点击执行）。
+
+## 2026-12-14 · 修复下位机采集状态页旧 IP 绑定与 ASPIRE 连接同步
+
+- **下位机「Kuavo 采集状态」服务修复**：下位机无线 IP 变更为 `192.168.31.37` 后，`/home/lab/kuavo_vla/operate/h12_capture.json` 仍绑定旧地址 `192.168.31.235` 导致 `kuavo-h12-preview.service` 循环重启；已改为 `0.0.0.0` 并重启服务（以后 DHCP 换 IP 不再断连），实测 `GET http://192.168.31.37:8765/` 返回 200（`<title>Kuavo 采集状态</title>`）。
+- **本机 ASPIRE 页面连接同步**：`web/aspire.js` 监听 `kuavo-connection-changed` 时补上调用 `loadRealOverview()`，在「实时机器人」切换 IP 后 ASPIRE 顶部状态卡自动同步最新下位机地址。
+
+## 2026-12-12 · 上线 L2 真机 Code-as-Policies 全自主反思进化引擎与持久化反思记忆库
+
+- **核心升级（全面放权大模型自主反思、自主写/改真机 Python 策略代码与跨任务沉淀经验）**：
+  - `pipeline/aspire/real_code_policy.py`：实现 **L2 真机 Code-as-Policies 闭环** `run_code_as_policies_loop()`：
+    - **受限 AST 沙盒 + MuJoCo 实时安全编译器 `GuardedPolicyCompiler`**：大模型可自由编写 `def run_policy(robot, scene):` 组合调用 `deproject(..., snap_object/snap_container)`、`raise_arm`、`move_to`、`set_hand`、`wait`、`lower_arm`，本地 0.2 秒内完成直腕 5-DoF（`j6 = j7 = 0`）IK、右臂靠墙安全（`max |y| ≤ 0.368 m`）与全轨迹桌面避碰校验；任何语法错误或触发物理护栏时，直接将精确物理诊断退回给模型在**同轮内最多自主改代码反思 3 次**（零真机耗时、零碰撞风险），通过后自动渲染多步 3D 航点轨迹预览图，并在程序末尾自动兜底安全张手回垂；
+    - **双代码块输出协议**：将反思决策 ` ```json``` ` 与策略代码 ` ```python``` ` 分块解析（`max_tokens = 4096`），彻底避免多行 Python 引号破坏 JSON 或长代码被推理 token 截断；
+    - **持久化反思记忆库 `ReflectionMemoryStore`**（`runs/aspire/reflection_memory.json`）：每轮执行后由模型对照多步 3D 航点图、6 格过程图、腕部特写与滑脱检测自主总结 `root_cause` 与 `lesson_learned` 并持久化，未来任何新任务（如换物体、叠衣服）自动携带本机历史教训启动。
+  - `pipeline/aspire/real_robot_runner.py`：新增下位机 L2 通用多步双臂程序执行器 `REMOTE_EXECUTE_PROGRAM_SCRIPT`（支持任意顺序的 `move` / `hand` / `wait` 步骤、左右双臂协同、实时电机故障/跟踪滞后急停、自动抓拍关键步头部与腕部实拍并恢复 `arm_ctrl_mode = 1`），CLI 默认启用 `--engine l2`。
+  - `web/aspire_real.py`、`web/server.py`、`web/index.html` & `web/aspire.js`：Web ASPIRE 工作台默认切换为 **L2 · Code-as-Policies 自主写代码+反思**（保留 L1 快捷模式切换），时间线直接展示本轮大模型反思、根因复盘、沉淀经验及完整 Python 策略代码；新增「4. 本机持久化反思记忆库」卡片支持查看、人工补充与删除经验。
+- **已验证**：
+  - 全部真机与 L2 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**34/34 全部通过**（12.87 s），新增覆盖 AST 沙盒安全拦截、L2 沙盒报错同轮自主改代码修复与反思记忆持久化；
+  - 用真机黄色方块失败帧 `web_20261211_204952_live/round_07` 实测调用本机真实 `DeepSeek-V4.1-Flash` 跑 L2 Dry-Run：模型经历 1 次同轮沙盒反思自动改代码后编译通过 24 步完整抓放策略（`grasp_pose` IK 误差 `0.23 mm`，`above_box`/`place` IK 误差 `0.00 mm`，右臂 `max |y| = 0.3539 m`，腕离桌 `5.53 cm`），自动沉淀 1 条越盒教训并生成清晰中文 6 航点 3D 轨迹预览图；
+  - 本机训练台服务已重启就绪（PID `2442843`）。
+- **尚未验证**：
+  - 在 Kuavo 4 Pro 真机上经 Web 端启动 L2 `action_program_v1` 实机执行（黄色方块入盒与真实衣物多步折衣）尚未现场运行。
+
+## 2026-12-11 · 下位机直连 NAS 与读取测速
+
+- 已验证：经 MeatShell 的 `leju xia` 会话，从下位机无线网卡 `wlo1` 访问 `192.168.2.145:445`，TCP 建连约 59.7 毫秒。复用下位机已有的 NAS 配置，以 `root` 成功认证并列出 `NAS` 共享，协商协议为 SMB 3.1.1，会话加密已启用。
+- 已验证：原定每个样本读 64 MiB，首次测试在 70 秒内未完成，改用 256 KiB 分块从三个不同的现有演示 bag 开头限时顺序读取。实测分别为 0.057、0.131、0.135 MB/s，合计读取 2.75 MiB，用时 26.84 秒，综合 0.107 MB/s（约 0.86 Mbps）。
+- 未验证写入速度、有线网络速度及慢速原因。未落盘测试数据，未修改 NAS、机器人文件或服务，未触发机器人运动。
+
+## 2026-12-11 · 重构 Web「ASPIRE 通用真机进化工作台」并打通任意任务 / 叠衣服多模态引擎
+
+- **核心升级（纯多模态 DeepSeek-V4.1-Flash，零 GPU、无 Cosmos 依赖）**：
+  - `pipeline/aspire/real_agent_loop.py`：在保留原有方块入盒接口的同时，新增通用任意任务与叠衣服闭环 `run_general_multimodal_aspire_loop()`、`render_grid_overlay_image()`（给转正头图叠加 0–1000 归一化坐标参考网格）、`deproject_pixel_to_base()`（邻域深度中值 + 深度空洞桌面射线求交回退）、`render_general_task_preview()`（带绿/青 3D 落点与黄色方向箭头预览图）以及通用安全原语规划器 `plan_guarded_primitive_motion()`（支持 `pick_and_place`、`pinch_and_fold` 叠衣服折衣与 `smooth_press` 抚平，全部强制直腕 `j6 = j7 = 0`、零侧展避墙 `max |y| ≤ 0.368 m`、腕部离桌余量与工作区边界校验）。
+  - `pipeline/aspire/real_robot_runner.py`：正式收口下位机只读体检采图 + 通用原语安全执行器（支持从 `plan.json` 动态读取 6 维手型指令与原语类型、实时故障/跟踪误差拦截、6 格图+腕相机特写拼装与安全回垂恢复 `arm_ctrl_mode = 1`），实现 `SSHRealRobotBackend` 与独立命令行入口 `python3 -m pipeline.aspire.real_robot_runner`。
+  - `web/aspire_real.py` & `web/server.py`：新增顶层零重型依赖的 Web 真机 ASPIRE 后端（精简 `.venv` 也可秒启，真正启动闭环时缺 `mujoco/scipy/cv2` 自动通过 `uv run` 子进程执行并流式推送进度），挂载 `/api/aspire/real/*` 全套本机受保护接口（强制 `confirmed=True` 人工确认门禁、路径穿越校验、复用全站 `robot_ssh` 连接、一键只读体检、标定限幅微调/复位以及一键安全举臂/放回）。
+  - `web/robot_ssh.py`、`web/live.py`、`web/robot_control.py`、`web/robot.js` & `web/server.py`：在「实时机器人」下位机 SSH 配置中支持永久保存可选 SSH 密码（写入被 `.gitignore` 忽略的 `web/robot.local.json`，权限 `0600`，前端绝不回显明文），并将主机密钥策略调整为 `StrictHostKeyChecking=accept-new`（自动登记新固定 IP 的主机公钥）。
+  - `pipeline/aspire/agent_api.py`、`web/server.py`、`web/index.html` & `web/aspire.js`：新增 ASPIRE 多大模型 API 配置管理（支持存储、选择切换、修改、删除多套 `base_url` + `api_key` 配置，永久保存于 `runs/.platform/aspire_models.local.json` 权限 `0600`、不进 git，支持一键调用 `/models` 自动检测可用模型列表并保留系统密钥环默认配置）；将 ASPIRE 右侧实时视角升级为**头部主视角 + 物理左腕 + 物理右腕三路连续实时视频流**（复用 `/api/live` 单 SSH 推流、双缓冲无闪烁渲染、支持随时开关/点击放大、离开页签自动暂停释放带宽，按实机 `swapped_wrists` 自动纠偏）并修正标定平整度字段 `table_z_std_mm` 显示。
+  - `pipeline/operate/raise_arms_to_grasp.py`、`web/aspire_real.py` & `docs/手臂举起至抓取准备态使用说明.md`：新增 `--action return-ready`（从外部操作后的任意机械臂位置先就地安全拔高、靠墙内收并回正直腕 `clear_above`，再经高空枢纽 `reach_high` 归位到标准举起准备态；若手臂偏低在桌下则自动先 `tuck_back` 绕桌沿）与 `--action return-and-lower`（从任意位置先回举起准备态稳住，再按逆序安全放回双手自然下垂并自动恢复 `arm_ctrl_mode = 1`），并同步接入 Web ASPIRE 快捷运维按钮（均强制人工安全确认弹窗）。
+  - `web/index.html`、`web/aspire.js` & `web/README.md`：重构 `#aspire` 为「ASPIRE 通用真机工作台」——顶部 4 张实时状态 KPI 卡、左侧自然语言任意任务发射台（含双臂叠衣服 / 方块入盒 / 任意整理预设、默认零运动 Dry-Run 预演与弹窗确认真机执行）、右侧三路实时视频与标定护栏、下方真机多轮自进化时间线（可点击放大预览图/6 格图/腕部特写，自动展示 `live_deepseek_01` 等历史运行）；原有离线仿真、水瓶点云、Bag 复核与技能库收纳至底部折叠区完整保留。
+- **Web 端黄色方块真机首次试跑复盘与 6 项根因修复**（复盘 `web_20261211_204133_live` / `web_20261211_204952_live`）：
+  - **查明 4 大根因**：（1）纯靠 VLM 数 0–1000 网格选点偏了约 20 px（`y` 偏左 3.4 cm），右腕特写显示黄色方块卡在大拇指外侧、四指在右侧空捏（抬升阻滞 `[92, 97, 67, 99, 99, 99]` 直接滑脱）；（2）对敞口纸盒直接取点深度穿透至远壁/白板，算出 `x = 0.66–0.70 m` 触发右臂 IK 连续 5 轮拒单，且拒单浪费总轮次并诱导模型切左臂去够右墙边（`IK 误差 248 mm`）；（3）失败后未把上一轮绿/青十字 `scene_preview.jpg` 与滑脱检测反馈回 DeepSeek，导致模型误调 `grasp_z`（`0.025 -> 0.016 m`）而未修横向偏差；（4）PIL 默认字体无法画中文，预览标签出现乱码方块。
+  - **已落地修复（`pipeline/aspire/real_agent_loop.py`）**：新增**颜色无关局部 3D 高度连通域精吸附** `refine_pick_object_3d()`、**容器四壁上沿 3D 包围盒中心精吸附** `refine_container_place_3d()`、右臂 IK 内置靠墙惩罚项（`wall_pen`）、同轮最多 2 次纯思考反思重试（不消耗真机轮次）+ 强制同侧选臂兜底、失败滑脱检测 `diagnose_hand_grasp_feedback()` + 将上一轮绿/青十字落点图随腕部特写一并回传 DeepSeek 驱动 `grasp_xy_offset_m` 进化，并加载 Noto CJK 中文字体；同时复位被失败轮误改的 `hand_tcp_calibrated.json`。
+  - **回放验证**：用刚才真机实拍的黄色方块失败帧 `web_20261211_204952_live/round_07` 回放真实 `DeepSeek-V4.1-Flash` Dry-Run：第 1 轮零拒单一次通过，纯 3D 精吸附锁定黄色方块正中心 `[0.4815, -0.3382, 0.1084]`（`area = 1039 px`，`grasp_err = 0.23 mm`）与纸盒正上方 `[0.585, -0.0736, 0.3177]`（`drop_err = 0.00 mm`，`max |y| = 0.3613 m`，`wrist_above_table = 5.53 cm`）；全部 32/32 单元测试通过并已重启本机服务。
+- **已验证**：
+  - 全部真机与工作台单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**32/32 通过**（9.76 s），新增覆盖左右双臂 6 种典型任意外部操作姿态（低位抓块、盒上伸展、歪手腕、半垂桌下、高空前伸、自然垂臂）在 MuJoCo 中的 `return-ready` 与 `return-and-lower` 全轨迹避碰与靠墙安全校验；
+  - `node --check web/robot.js web/aspire.js`、HTML 277 个 ID 零重复校验、`git diff --check` 全部通过；
+  - 本机训练台（`127.0.0.1:8765`）现场实测 `GET /api/live?cameras=head_cam_h,wrist_cam_l,wrist_cam_r` 三路实时视频流全部在线（`state=connected`，帧延迟 `0.06–0.10 s`），`GET /api/aspire/models` 与 `POST /api/aspire/real/snapshot` 通过。
+- **尚未验证**：
+  - 在 Kuavo 4 Pro 真机上由外部操作移至任意姿态后实跑 `--action return-ready` / `--action return-and-lower`，以及通过新版 Web 工作台执行真实衣物 `pinch_and_fold` 多步叠衣服实机验收尚未执行。
+
 ## 2026-12-14 · 同步方块入盒分支与本地主分支
 
 - 拉取 origin，本地 main 从 `1da2568` 快进到 `050d376`。方块入盒分支已包含该版本，与远端同名分支同步前均为 `44ab82d`。本次提交收录 Orin 推理优化、基准和压测脚本、交接与进度记录，以及 [VLA 自进化落地方案](docs/VLA自进化落地方案-方块入盒.md) 设计稿。未向远端 main 合并。
