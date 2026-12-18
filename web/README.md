@@ -106,6 +106,17 @@ ffmpeg -version
 1. 选择 **LeRobot v3**，选一段通过数据检查的录制，填数据集名称，点「开始导出」。
 2. 完成后页面会选中刚生成的 v3 数据集，并切到 **GR00T v2.1**。确认名称后再次点「开始导出」。也可单独选择已有的 v3 数据集转换。
 3. 在「数据集」页分别查看两种格式。文件都在 `datasets/<数据集名称>/`，已有名称会保留原文件。
+4. 需要每只手只用 1 个开合量时，选 **LeRobot v3 · 手压成 1 维（16 维）**，再选一份 26 维的 v3 数据集，默认名称加后缀 `-grip1`。生成后同样可以接着导出 GR00T v2.1。
+
+### 手压成 1 维
+
+状态和动作从 26 维变为 16 维，依次为左臂 7、左手开合 1、右臂 7、右手开合 1，与乐聚 LeTools-Learning 双臂模板的布局相同。手臂数值原样保留。每只手的开合量取拇指、食指、中指、无名指、小指五个通道的平均值，0 为张开，1 为握紧。不计入拇指辅助（每只手第 2 个通道，即拇指旋转）：手柄遥操时它由 X/A 感应面单独控制，与其余五指无关。
+
+12-07 方块入盒两套数据的动作中，五指数值完全同步（相关系数 1.0）。左手集的拇指辅助有 40 帧不是 1，右手集全程为 1。
+
+派生时复制原数据集的视频、任务表和元数据，视频不重新编码，只改写 `data/` 下的状态和动作列，并按新维度重算每条演示和整个数据集的统计量。`meta/kuavo_source.json` 新增 `hand_reduction`，记录来源数据集、新布局、压缩规则和两只手拇指辅助的取值统计。部署时按其中 `deploy_expand` 的规则还原：五指都取开合量，拇指辅助取 `thumb_aux.<手>.action_median`。推理服务还没有实现这一还原。
+
+`inspect_dataset.py`、GR00T 训练前检查和 SmolVLA 离线推理检查都按维度识别 26 维和 16 维两种布局。GR00T 的 modality 分组名不变，`left_hand` / `right_hand` 的切片改为 1 维。
 
 LeRobot 写入使用与[乐聚转换器](https://github.com/LejuRobotics/LeTools-Learning/blob/8647bc58770ef8e79ba9526334d25a2259d505f9/kuavo_data/CvtRosbag2Lerobot.py)相同的 `LeRobotDataset` 接口，由项目已有的 bag 对齐层提供 Kuavo 4 Pro 的三路图像和 26 维向量。导出时用约 0.27 秒的关节变化判断首尾静止段，阈值为手臂 0.03 弧度、手指满量程的 3%。随后按 15 Hz 就近取帧，无平滑处理。试录的复核状态和裁剪结果记录在 `meta/kuavo_source.json`。
 
@@ -118,7 +129,7 @@ GR00T v2.1 由 [NVIDIA 官方转换器](https://github.com/NVIDIA/Isaac-GR00T/tr
 .venv/bin/python pipeline/convert/inspect_dataset.py datasets/kuavo-bottle-trial-v3-groot-v21
 ```
 
-导出接口为 `POST /api/datasets/export`。JSON 字段为 `format`、`source`、`name`。格式为 `lerobot-v3` 时来源是录制 ID，为 `groot-v2.1` 时来源是 v3 数据集名称。完成后返回数据集位置和统计。
+导出接口为 `POST /api/datasets/export`。JSON 字段为 `format`、`source`、`name`。格式为 `lerobot-v3` 时来源是录制 ID，为 `lerobot-v3-grip` 或 `groot-v2.1` 时来源是 v3 数据集名称，其中 `lerobot-v3-grip` 只接受 26 维的来源。完成后返回数据集位置和统计。
 
 ## 训练模板
 

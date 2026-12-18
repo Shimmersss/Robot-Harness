@@ -1,0 +1,85 @@
+FROM ubuntu:22.04 AS cuda
+
+ARG DEBIAN_FRONTEND=noninteractive
+ARG UBUNTU_MIRROR=http://ports.ubuntu.com/ubuntu-ports
+RUN sed -i "s|http://ports.ubuntu.com/ubuntu-ports|${UBUNTU_MIRROR}|g" /etc/apt/sources.list && \
+    apt-get update && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates curl git gnupg libjpeg-dev libopenblas-dev \
+        libpng-dev ninja-build python3.10-dev python3.10-venv
+
+RUN set -eu; \
+    curl -fsSL https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2004/arm64/3bf863cc.pub \
+        -o /tmp/nvidia-cuda.asc; \
+    gpg --dearmor -o /usr/share/keyrings/nvidia-cuda.gpg /tmp/nvidia-cuda.asc; \
+    rm -f /tmp/nvidia-cuda.asc; \
+    printf '%s\n' 'deb [signed-by=/usr/share/keyrings/nvidia-cuda.gpg] https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2004/arm64/ /' \
+        > /etc/apt/sources.list.d/cuda-tegra.list; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends cuda-nvcc-11-8 cuda-libraries-dev-11-8; \
+    cd /tmp; \
+    apt-get download cuda-compat-11-8=11.8.31339915-1; \
+    dpkg-deb -x cuda-compat-11-8_11.8.31339915-1_arm64.deb /; \
+    rm cuda-compat-11-8_11.8.31339915-1_arm64.deb; \
+    rm -rf /var/lib/apt/lists/*
+
+ENV CUDA_HOME=/usr/local/cuda-11.8 \
+    NVIDIA_VISIBLE_DEVICES=all \
+    NVIDIA_DRIVER_CAPABILITIES=compute,utility \
+    TORCH_CUDA_ARCH_LIST=8.7 \
+    PATH=/opt/gr00t/bin:/usr/local/cuda-11.8/bin:$PATH \
+    LD_LIBRARY_PATH=/usr/local/cuda-11.8/compat:/usr/local/cuda-11.8/lib64
+
+RUN python3.10 -m venv /opt/gr00t && \
+    python -m pip install --no-cache-dir \
+        'setuptools<80' wheel 'cmake==3.31.6' 'numpy==1.26.4' pyyaml
+
+FROM cuda AS pytorch
+
+ARG MAX_JOBS=8
+ARG PYTORCH_VERSION=2.7.1
+ARG TORCHVISION_VERSION=0.22.1
+WORKDIR /build
+RUN git -c http.version=HTTP/1.1 clone --depth 1 --branch "v${PYTORCH_VERSION}" \
+        https://github.com/pytorch/pytorch.git && \
+    cd pytorch && \
+    git -c http.version=HTTP/1.1 submodule update --init --recursive --depth 1 --jobs 8 && \
+    sed -i 's/^    checkout_nccl()$/    if not check_negative_env_flag("USE_NCCL"):\n        checkout_nccl()/' \
+        tools/build_pytorch_libs.py && \
+    if [ ! -s /usr/local/cuda-11.8/include/nvml.h ]; then \
+        sed -i '/target_compile_options(c10_cuda PRIVATE "-DPYTORCH_C10_DRIVER_API_SUPPORTED")/d' \
+            c10/cuda/CMakeLists.txt; \
+    fi && \
+    python -m pip install --no-cache-dir -r requirements.txt && \
+    MAX_JOBS="$MAX_JOBS" BUILD_TEST=0 BLAS=OpenBLAS USE_CUDA=1 USE_CUDNN=0 \
+        USE_PRIORITIZED_TEXT_FOR_LD=1 \
+        USE_CUSPARSELT=0 USE_CUDSS=0 USE_NCCL=0 USE_DISTRIBUTED=0 USE_KINETO=0 \
+        USE_FBGEMM=0 USE_FLASH_ATTENTION=0 USE_MEM_EFF_ATTENTION=0 \
+        PYTORCH_BUILD_VERSION="$PYTORCH_VERSION" PYTORCH_BUILD_NUMBER=1 \
+        python -m pip wheel --no-build-isolation --no-deps --wheel-dir /wheels . && \
+    python -m pip install --no-cache-dir /wheels/torch-*.whl && \
+    cd /build && rm -rf pytorch && \
+    git -c http.version=HTTP/1.1 clone --depth 1 --branch "v${TORCHVISION_VERSION}" \
+        https://github.com/pytorch/vision.git && \
+    cd vision && \
+    MAX_JOBS="$MAX_JOBS" FORCE_CUDA=1 BUILD_VERSION="$TORCHVISION_VERSION" \
+        python -m pip wheel --no-build-isolation --no-deps --wheel-dir /wheels . && \
+    cd /build && rm -rf vision
+
+FROM cuda AS inference
+
+COPY --from=pytorch /wheels /wheels
+RUN python -m pip install --no-cache-dir /wheels/torch-*.whl /wheels/torchvision-*.whl && \
+    python -m pip install --no-cache-dir \
+        'albumentations==1.4.18' 'av==16.1.0' 'datasets==3.6.0' 'diffusers==0.35.1' \
+        'dm-tree' 'einops==0.8.1' 'gymnasium==1.2.2' 'jsonlines==4.0.0' 'lmdb==1.7.5' \
+        'msgpack==1.1.0' 'msgpack-numpy==0.4.8' 'numpy==1.26.4' 'omegaconf==2.3.0' \
+        'opencv-python-headless>=4.9,<4.12' 'pandas==2.2.3' 'peft==0.17.1' \
+        'pyzmq==27.0.1' 'scipy==1.15.3' 'termcolor==3.2.0' 'transformers==4.57.3' 'tyro==0.9.17' && \
+    python -m pip check
+
+ENV PYTHONPATH=/opt/isaac-gr00t:/opt/kuavo_vla \
+    HF_HUB_OFFLINE=1 \
+    TRANSFORMERS_OFFLINE=1 \
+    PYTHONDONTWRITEBYTECODE=1
+WORKDIR /opt/kuavo_vla
+ENTRYPOINT ["python", "-m", "pipeline.deploy.groot.policy_server"]

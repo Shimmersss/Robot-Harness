@@ -324,6 +324,58 @@
 - **尚未验证**：
   - 在 Kuavo 4 Pro 真机上由外部操作移至任意姿态后实跑 `--action return-ready` / `--action return-and-lower`，以及通过新版 Web 工作台执行真实衣物 `pinch_and_fold` 多步叠衣服实机验收尚未执行。
 
+## 2026-12-14 · 同步方块入盒分支与本地主分支
+
+- 拉取 origin，本地 main 从 `1da2568` 快进到 `050d376`。方块入盒分支已包含该版本，与远端同名分支同步前均为 `44ab82d`。本次提交收录 Orin 推理优化、基准和压测脚本、交接与进度记录，以及 [VLA 自进化落地方案](docs/VLA自进化落地方案-方块入盒.md) 设计稿。未向远端 main 合并。
+- 本机部署与推理服务检查共 38 项测试通过。临时复用缓存中的 pyzmq，验证服务与基准入口的帮助信息，Python 语法、Shell 语法和暂存差异检查均通过。未复跑 Orin 推理、真机联调或方案中的首轮实验。空文件 `x` 留在本地。
+
+## 2026-12-13 · 复核方块入盒进度与下一次现场安排
+
+- 核对远端分支和本地工作区。方块入盒分支提交为 `44ab82d`，远端 main 为 `050d376`。12 月 11 日的推理加速改动仍在本地工作区，单独拉取分支无法复现全部优化。README 和计划书开头的 11 月状态早于这轮实验。
+- 交叉核对 [清洗记录](runs/demo-clean-2026-12-07/质检与清洗.md) 和 [8000 步评测表](runs/groot-5090/evals/foam-box-hold2-8000-b16-ck8000-all15/summary.md)。15 条可用，留出 B2、C5 后训练 13 条共 3,883 帧。按清洗标注，训练中有完整伸臂过程的仅 6 条，左手 A2、A3、C2，右手 A4、A6、B6。后续补采优先覆盖从统一空手起点到松手、撤手的全过程。
+- 复核 Orin [14 帧对照](runs/gr00t-jetpack5/n17-opt/final/bench.json) 和 [30 分钟压测](runs/gr00t-jetpack5/n17-opt/soak30/soak.json)，4,418 次请求无报错，中位数 405 毫秒，最慢 487 毫秒。ASPIRE 的真机成功记录单独计，GR00T 尚无真机闭环成功率。
+- 建议现场先核对部署版本、训练场景、真实关节和灵巧手映射、H12 锁及控制权，再按[上机顺序](pipeline/README.md#gr00t-上机部署deploygroot)逐步确认，只读联调通过后另行确认低速同步试验。此次只查仓库和既有证据，未连接机器人或训练机，未重新训练、推理或发出动作。
+
+## 2026-12-11 · 上位机 N1.7 推理加速，离线验收通过
+
+- 新增 `pipeline/deploy/groot/accel.py`，由 `policy_server.py` 的参数启用，**默认全关**：视觉三路合批、动作头缓存 K/V 和时间步参数、语言侧缓存、`cudagraphs` 编译、限制 CPU 线程、多线程解码、启动预热。权重、三路相机、四步去噪和输入分辨率没变。
+- 速度达标：连续 100 次请求（计入 JPEG 解码），中位数 570 → 411 毫秒，95% 低于 431，最慢 450。再起真实推理服务，经 ZMQ 连续请求 30 分钟共 4418 次，没有报错，最慢 487 毫秒，温度低于 72 °C，GPU 没有降频。
+- 精度达标：B2、C5 共 14 帧（含抓放），动作与完全没改的原版逐值相同；故意喂错画面时手臂差值至少 0.033 弧度，对比有效。
+- 发现动作块后半段误差更大：第 0–7 步手臂平均误差 0.019 弧度，第 8–15 步 0.027，优化前后一样。异步推理实际执行的多是后半段，上真机时要重点看。
+- 上位机改动：重启后专用 Docker 已停，按原参数恢复；新增 `kuavo-source-opt`、`verification-data-c5`、`run_bench.sh` 和 `evidence/n17-opt`，没有改已验收的 `kuavo-source`、系统设置和常驻服务。证据已拷到 `runs/gr00t-jetpack5/n17-opt/`。
+- 本机 38 个单元测试通过，但没有覆盖 `accel.py`，它只在上位机上用真实模型验证过。
+- 未验证：没有和 ROS 节点、下位机一起运行，没有发送任何机器人指令，没有做真机闭环。
+
+## 2026-12-11 · 制定上位机推理优化计划
+
+- 新增 [GR00T N1.7 推理优化计划](docs/GR00T-N1.7-推理优化计划.md)：目标 15 Hz、热态请求低于 0.5 秒、不改变推理精度；含步骤、达标标准和备选方案，并从交接文档链接过去。省时多为估计值，各项优化都还没实现或测过。
+
+## 2026-12-11 · 上位机节点增加异步推理，验收脚本补抓放帧
+
+- `pipeline/deploy/groot/upper_node.py` 增加 `--async-inference`：边执行边推理，新动作块跳过取观测之后已经发出的步数。**默认关闭**，不加时仍是执行完一段再停下等推理。推理失败或观测过期时丢弃剩余动作并停心跳，由下位机切到保持姿态。每次推理的日志多记 `skip`（跳过步数）和 `seam_rad`（新旧动作块衔接处的手臂最大差）。
+- 本机用真实线程计时，推理用 `sleep` 代替，各跑 12 秒。同步模式每段动作之间都停顿；异步在 5 Hz／0.75 秒、10 Hz／0.75 秒、15 Hz／0.50 秒下没有停顿，15 Hz／0.61 秒仍停 8 次，最长 338 毫秒。要按训练的 15 Hz 连续执行，推理要低于约 0.53 秒。
+- 同样的 `--action-hz` 下，异步去掉了停顿，同一时间发出的步数更多（5 Hz 时 12 秒内 56 步，同步为 30 步），机器人平均动得更快。
+- `pipeline/eval/groot_server_check.py` 增加 `--hand-events`，自动在每次抓、放前取帧；增加手臂误差与“原地不动”的对比，以及有没有覆盖抓放的提示。PASS 的条件没变。
+- 发现原验收的 B2 第 16、64、128 帧都不含抓放（手只在第 153、322 帧附近动作）；第 128 帧的手臂误差 0.018 弧度，比原地不动的 0.011 还大。三帧逐值一致说明不了抓放受不受影响。`--hand-events` 给 B2 选出 141、149、310、318，给 C5 选出 42、50、197、205，已用桩客户端在本地两条录制上核对都覆盖了抓放。
+- 单元测试 38 个全部通过，`upper_node.py` 语法兼容 Python 3.8。
+- 未验证：没有连机器人和上位机，异步模式没有在 ROS 里运行过，没有用真实模型测过抓放帧。上位机直连 `192.168.2.244` 超时，经 6024 中继在主机密钥校验处失败，未绕过；代码没有同步到上位机。下位机自己暂停时上位机不知道，`skip` 会偏多，靠下位机的 `max_gap` 和限速兜底。
+
+## 2026-12-11 · 交接上位机 N1.7 离线推理优化
+
+- 整理 [上位机 N1.7 离线推理交接](docs/GR00T-N1.7-上位机交接.md)，记录已验收镜像、检查点、断网复测步骤、性能基线和后续动作头优化方向。将实测过的 6024 中继路径补充到 [机器登录命令](machines.md)。对照了本地验收结果与分段计时；00:32 Mac mini 中继可连，上位机转接超时，未启动新实验或改动上位机配置。
+
+## 2026-12-11 · 上位机 N1.7 图像块投影提速
+
+- 用方块入盒留出示范 B2 的 16、64、128 帧分段计时。预热后的基线请求耗时 11.58–11.84 秒，其中视觉骨干入口的 `Conv3d` 图像块投影耗时 10.93–11.23 秒，占约 95%。动作头保持四步去噪的耗时约 0.29 秒。
+- 在 `policy_server.py` 增加 `--linear-vision-patch`，让已切成完整图像块的输入用原卷积权重和偏置做批量线性投影。已同步到上位机独立部署目录，并在断网验收入口启用。固定随机种子的三帧对照中，26 维动作逐值一致，预热后的请求耗时降至 0.55–0.62 秒，投影降到 0.35–0.60 毫秒。
+- 完整客户端验收三帧均通过，首个请求 1.86 秒，后两个请求分别 0.75 和 0.61 秒。本地 23 个部署单元测试通过。证据见 `runs/gr00t-jetpack5/n17-performance/profile.json` 和 `runs/gr00t-jetpack5/n17-performance/acceptance/n17-foam-box-offline.json`。宿主保持 JetPack 5.1.4，未发送机器人动作指令，未做真机闭环验证。
+
+## 2026-12-11 · 上位机 N1.7 镜像构建完成，方块入盒离线验收通过
+
+- PyTorch 2.7.1 和 torchvision 0.22.1 的 ARM64 安装包已生成。最后一次构建检查在 torchvision 源码目录中误导入源码，导致 `torchvision::nms` 未注册。将检查改为 `python -I`，确认导入的是已安装的扩展，复用已编好的安装包完成镜像 `kuavo-gr00t:jp5-foam-box`，镜像 ID 为 `sha256:b773811bbdb13e6eec5390d7b1c3a4a16e4376dc14b96de946a97ad00211404a`，约 6.38 GB。
+- 用上位机 Orin SM 8.7 在 `--network=none` 容器内验证 CUDA 11.8 的 BF16 矩阵乘法和三维卷积，网络接口仅有 `lo`。加载校验过的 `foam-box-hold2-8000-b16/checkpoint-8000`，使用留出示范 B2 的第 16、64、128 帧，三次均返回有限值，四组动作形状依次为 `(1,16,7)`、`(1,16,6)`、`(1,16,7)`、`(1,16,6)`。端到端耗时分别为 12.86、11.29、11.32 秒。服务仅监听容器回环，验收结束后退出。宿主保持 JetPack 5.1.4，未发送机器人运动指令，未进行真机闭环验收。
+- 保存了镜像构建、离线推理和 CUDA 验收证据，见 `runs/gr00t-jetpack5/image-build-progress.log`、`runs/gr00t-jetpack5/n17-foam-box-offline.json`、`runs/gr00t-jetpack5/n17-torch-gpu.json`。已清理独立 Docker 下的临时构建容器、编译缓存和依赖下载缓存，保留目标镜像、安装包、检查点、源码及验证证据。
+
 ## 2026-12-11 · 新增 Kuavo 4 Pro 专用「安全举臂至抓取准备态」脚本与使用说明
 
 - **新增文件**：
@@ -380,6 +432,129 @@
 - **尚未验证**：
   - 用 DeepSeek 在线驱动 `KuavoRealAspireAdapter` 直接执行真机多轮自进化闭环、连续 10 轮左右随机摆位成功率统计，以及后续叠衣服长程多步任务尚未实机测试。
 
+## 2026-12-10 · 上位机移动盘导入与 N1.7 Docker 构建
+
+- **检查点导入**。首次只读复制约 295 MiB 后，内核反复重置 USB 设备并报告 `sda` 读取错误。移动盘重新识别后从暂存进度续传，落盘到 NVMe 的 `/media/data/kuavo_vla-gr00t-jp5-build/weights/foam-box-hold2-8000-b16/checkpoint-8000`。共 9,536,429,753 字节，15 个文件从 NVMe 读回后均通过 5090 源端 SHA-256 核对，原盘已卸载。恢复前的内核记录和最终校验日志保存在 `runs/gr00t-jetpack5/orin-nvme-checkpoint-import.log` 和 `runs/gr00t-jetpack5/orin-nvme-checkpoint-verified.log`。
+- **镜像和离线推理**。复用独立 Docker daemon 和 NVMe 构建目录。Mac 补齐大包后，CUDA 11.8 工具链已装进 Ubuntu 22.04 基础镜像 `kuavo-gr00t:jp5-cuda118`。由于通用 Ubuntu 容器没有 `nvidia-l4t-core`，校验后直接在容器内解包兼容库。基础镜像在断网容器中执行 SM 8.7 GPU 内核，正确回读 `11887`，证据见 `runs/gr00t-jetpack5/orin-toolchain-gpu-kernel.log`。已恢复 PyTorch 2.7.1 的 `psimd` 子模块工作树，并使构建脚本在 `USE_NCCL=0` 时跳过 NCCL 下载。CMake 已识别 CUDA 11.8，Ninja 已开始编译，torchvision 源码已确认在 v0.22.1。N1.7 推理镜像尚未产出，未用方块入盒检查点运行推理。未升级宿主系统，未启动机器人控制节点或发送运动指令。
+- **编译恢复**。上位机约 21:03 意外重启，现有日志未定位原因。已恢复 NVMe 上的独立 Docker daemon，复查检查点 15 个文件的 SHA-256 仍全部通过，日志见 `runs/gr00t-jetpack5/orin-nvme-checkpoint-post-reboot.log`。Tegra CUDA 11.8 的 NVML 开发包提供的是空头文件，在 Dockerfile 中关闭 PyTorch 的可选驱动分配器扩展，沿用标准 CUDA 分配器。当前保留编译缓存，以四路并行恢复构建。
+
+## 2026-12-10 · 方块入盒检查点拷到新 U 盘并校验通过
+
+- 将 5090 上 `foam-box-hold2-8000-b16/checkpoint-8000` 拷到新 U 盘的 Ventoy NTFS 数据分区（UUID `B602B93D02B90381`），目录为 `Kuavo-GR00T-foam-box-hold2-checkpoint-8000/checkpoint-8000`。共 8.9 GiB，原始目录结构与两块完整权重均保留，并在上一层放置 `CHECKPOINT-SHA256SUMS`。没有覆盖已有文件，也没有对其他分区写入。
+- 同步落盘后卸载并重新挂载，从 U 盘读回校验。15 个文件的 SHA-256 全部与 5090 源文件一致。最终目录已发布，临时目录不存在，复查整块 USB 设备的各分区均未挂载。验收日志保存在 `runs/gr00t-jetpack5/usb-b602b93d02b90381-copy.log`。本次完成检查点交接，尚未从 U 盘导入上位机或运行模型。
+
+## 2026-12-10 · 5090 拷贝方块入盒检查点到 U 盘，读回失败
+
+- 识别并挂载用户插入的 FAT32 U 盘 `F2EE-2C99`。将 `foam-box-hold2-8000-b16/checkpoint-8000` 写入五个小于 4 GiB 的 tar 分卷。共 9,536,450,560 字节，与源端生成的 tar 总长度相同，但逐文件比较报告 `model-00001-of-00002.safetensors` 内容不同及 tar 头异常，所以未将暂存目录改名为交付目录。
+- 只读定位首个不匹配字节为分卷 00 的偏移 504,684,544（约 481.3 MiB）。每 64 MiB 抽读 4 KiB，146 个窗口只有 9 种内容，后续多个分卷读回同一块数据。此次无法确认标称容量是否真实，已确认该盘上的完整副本不可用。5090 原始检查点 15 个文件复查 SHA-256 全部通过，源文件未改动。证据在 `runs/gr00t-jetpack5/usb-f2ee-2c99-readback.txt`，原始文件清单在同目录。
+- 损坏副本只留在 U 盘的隐藏 `.partial` 目录，避免再向异常介质写入。U 盘已安全卸载。需要另一块至少有 10 GiB 可用空间的介质或联通的 NAS 才能重新拷贝和验收。
+
+## 2026-12-10 · 构建 JetPack 5 的 N1.7 候选镜像
+
+- 经确认，在上位机 NVMe 的 `/media/data/kuavo_vla-gr00t-jp5-build` 启动独立 Docker daemon，系统原有 Docker 的镜像和容器仍为 0。新增 `pipeline/deploy/groot/Dockerfile.jetpack5`，以 Ubuntu 22.04 容器编译 CUDA 11.8、Orin SM 8.7 的 PyTorch 2.7.1 和 torchvision 0.22.1。宿主保持 JetPack 5.1.4。Dockerfile 已同步到上位机构建目录，SHA-256 与仓库一致。用默认镜像源和清华镜像分别尝试，已终止较慢的重复构建，当前仍在下载基础包。
+- 用独立 daemon 在 `--network=none` 容器内加载 CUDA 11.8 兼容库，用 NVRTC 编译 `compute_87` PTX，并在 Orin 上实际运行，回读预期结果 `11887`。证明 Docker 能使用 CUDA 11.8 GPU。证据在 `runs/gr00t-jetpack5/container-cuda118.txt`。已备好 12 月 7 日留出示范 B2 的真实三路图像、状态和原动作。PyTorch 未编译完成，目标镜像和方块入盒推理均未通过验收。
+
+## 2026-12-10 · 核对 5090 到上位机的局域网传输
+
+- 5090 当前有线接入校园网。上位机的有线和无线地址均不在 5090 子网。实测 Linux 默认经下位机转发，绑上位机 Wi-Fi 则经 Wi-Fi 网关。上位机两个有线口和 Wi-Fi 对 5090 的链路本地 IPv6 均无法完成邻居发现，反向探测也失败。用备用有线口对 5090 的两个有线 IPv4 地址发探测，均无 ARP 邻居。确认现有接线下没有测到同 VLAN 的直连路径，未修改任何网络配置。
+- 现有路由能 SSH 传输。经多个入口单路读取约 25–66 KiB/s，8 路并发小块实测合计约 91 KiB/s。8.9 GiB 目标检查点未传完，不能用于 Orin 离线验收。继续确认同 VLAN 接入或双方可访问的 NAS；未动 5090 现有网线、网络配置和 GPU。
+
+## 2026-12-10 · 验证 JetPack 5 上定制 N1.7 镜像的 CUDA 11.8 路线
+
+- Mac 直连上位机，核对官方 Orin Dockerfile 仍以 L4T R36.4 和 CUDA 12.6 为基线。查询 NGC 镜像清单，确认可获取 L4T R35 系列的 `l4t-base:35.4.1`，压缩层约 252 MiB。PyTorch 2.7 的上游矩阵列出 CUDA 11.8，JetPack 5 也有对应的 CUDA 兼容包，因此可优先尝试为 Orin SM 8.7 构建 PyTorch 2.7.1 + CUDA 11.8 的隔离镜像。[PyTorch 2.7 发布矩阵](https://github.com/pytorch/pytorch/blob/v2.7.1/RELEASE.md#release-compatibility-matrix) · [NVIDIA CUDA 11.8 兼容包说明](https://docs.nvidia.com/cuda/archive/12.2.2/cuda-for-tegra-appnote/index.html#cuda-upgradable-package-for-jetson)
+- 在 `~/kuavo_vla/` 临时解包 NVIDIA 的 `cuda-compat-11-8` 和 `cuda-nvrtc-11-8`，逐包校验 SHA-256，仅用单进程的 `LD_LIBRARY_PATH` 加载。实测驱动 API 报 11.8，识别 Orin SM 8.7，GPU 内存读写正常。另用 NVRTC 11.8 生成 `compute_87` PTX，经兼容驱动加载并执行 CUDA kernel，回读到预期结果 `8818`。这是宿主单进程的 CUDA 验证，尚未验证 Docker 内 GPU、PyTorch 编译、N1.7 检查点加载或离线推理。
+- 已清理两个临时目录，复查两包未安装到系统，Docker 镜像和容器仍为 0。默认 Docker 数据位于根分区，剩 17 GiB，不能承担完整构建。`/media/data` NVMe 剩 263 GiB，拟用独立数据目录预留 80 GiB 作为构建和离线检查点预算，完成后清理仅本任务使用的中间镜像和缓存。大体积构建待确认，未修改宿主系统、现有 Docker 设置、ROS 和机器人服务。
+
+## 2026-12-10 · 直连核对保留 JetPack 5 的 N1.7 部署路径
+
+- 从 Mac 直连上位机。实测 `cuDriverGetVersion` 返回 `11040`，`cuInit` 成功，Conda `vla` 的 PyTorch 2.1/CUDA 11.4 能识别 Orin。宿主未安装 `cuda-compat` 包，NVIDIA 容器运行时的 `l4t.csv` 明确列出宿主 Tegra `libcuda.so.1`。默认 Docker daemon 仍无镜像或容器。本机源码的官方 Orin Dockerfile 用 L4T R36.4 和 CUDA 12.6，超出 [NVIDIA 为 JetPack 5.x 列出的 CUDA 12.2 兼容上限](https://docs.nvidia.com/cuda/cuda-for-tegra-appnote/index.html#use-the-right-upgrade-package)。
+- 复测现有 `.venv`，CUDA 12.6 版 PyTorch 2.10 导入时找不到对应 CUDA 库，二进制还要求 `GLIBC_2.35`、`GLIBCXX_3.4.30`，宿主 glibc 为 2.31。其它相关环境能用的是旧 GPU PyTorch 或 CPU 构建。查询 PyTorch 的公开 wheel 索引，所查 CUDA 11.8、12.1、12.4、12.6、12.8 变体中，Python 3.10 的 PyTorch 2.7 ARM64 CUDA 包只在 12.8 索引找到。未找到能直接替换进现有环境的 GPU 包。
+- 只读复核 5090 上两个方块入盒检查点均为 `Gr00tN1d7` 与 `new_embodiment`。若保持 JetPack 5，另行适配 CUDA 12.2 下的 PyTorch，或转换这份检查点并尝试 [Embodied.cpp](https://github.com/SEU-PAISys/Embodied.cpp)，均需新的运行时与离线验证。Embodied.cpp 的 Orin 文档以 JetPack 6 为例，工具链也比宿主当前的 GCC 9.4/CMake 3.16 新，尚未验证 Kuavo 的三路输入、26 维输出或延迟。未升级系统、安装包、拉取镜像、复制权重或运行模型。
+
+## 2026-12-10 · 登录上位机检查旧 GR00T 环境与 Docker
+
+- 刚开机时上位机 Wi-Fi 地址无 ARP 响应，先经下位机无线入口登录，两端均核对已登记的 SSH 主机密钥。NetworkManager 日志显示约在启动后第 51 秒，`wlan0` 才取得原地址 `192.168.2.244`。之后用该地址直连 SSH 成功，并复查 Docker 镜像数量。实测系统为 JetPack 5.1.4（L4T R35.6.0）、glibc 2.31、CUDA 11.4、TensorRT 8.5.2。根分区剩 17 GiB，`/media/data` 的独立 NVMe 剩 263 GiB。
+- 用免密 `sudo` 只读查询 Docker。默认 daemon 的 NVIDIA 运行时已注册，镜像和容器均为 0。`/media/data/Isaac-GR00T` 仓库有 `n1.6-release` 和 `n1.6.1-release` 标签，当前 `main` 是 N1.7。检查了本地模型目录、模型缓存、相关 venv 和 Conda 环境，未找到独立 N1.6 权重或已验证的 N1.6 GPU 环境。本地有 N1.7 基座、Cosmos-Reason2-2B 和其他 N1.7 微调权重，未发现目前方块入盒的 `checkpoint-8000`。
+- 实测 `/media/data/Isaac-GR00T/.venv` 的 Python 3.10.18 能启动，已装的 PyTorch 2.10.0 为 CUDA 12.6 构建。导入 PyTorch 时缺 CUDA 12 库，`ldd` 也证实其二进制要求最高到 `GLIBC_2.35`，高于宿主的 2.31。Conda `vla` 中 PyTorch 2.1/CUDA 11.4 可识别 GPU，Python 3.8 和 Transformers 4.45.2 较旧。`c518` 与 `venv-reference` 的 PyTorch 实测为 CPU 构建。现有环境没有一套能直接加载当前 N1.7 检查点。
+- 核对 5090 源码副本的官方 Orin 容器基于 `l4t-jetpack:r36.4.0`、CUDA 12.6。[NVIDIA 的 CUDA 兼容表](https://docs.nvidia.com/cuda/cuda-for-tegra-appnote/index.html#use-the-right-upgrade-package)列出 JetPack 5.x 的官方升级包最高为 CUDA 12.2。未升级系统、安装依赖、修改 Docker、复制权重、加载模型或启动机器人节点。
+
+## 2026-12-10 · 追查原 GR00T 部署与 N1.6 环境的复用条件
+
+- 核对原部署说明的命令：上位机客户端访问本机 `127.0.0.1:5555`，该端口由 SSH 转发到文达通 GPU 机。说明中的检查点明确写为 `grootn1.7_leju`，服务端使用 `cuda:5`。这份说明仅能确认那套 N1.7 远端推理链路。仓库未找到另一次在上位机本地运行 N1.6 的启动记录。上位机直连与经下位机跳转仍未成功，未查到现机旧环境、镜像或引擎的版本。
+- 只读核对 5090 上当前方块入盒检查点的 `config.json`，模型类型为 `Gr00tN1d7`，视觉语言模型为 `nvidia/Cosmos-Reason2-2B`。N1.6 的 Eagle 模型加载代码无法直接读取这份检查点。若上位机另有 N1.6 本地推理环境，需先读取其 JetPack、CUDA、Python、PyTorch 版本，再确认哪些依赖可用于 N1.7。未加载模型、安装依赖或启动节点。[NVIDIA 版本变更说明](https://github.com/NVIDIA/Isaac-GR00T#key-changes-from-n16)
+
+## 2026-12-10 · 复核方块入盒 GR00T 检查点能否在上位机直接推理
+
+- 只读登录 5090，确认 `foam-box-lr-8000-b16/checkpoint-8000` 与 `foam-box-hold2-8000-b16/checkpoint-8000` 各占 8.9 GiB。训练所用 GR00T 源码副本的 Orin 指南以 JetPack 6.2、CUDA 12.6、Python 3.10 为基线。[NVIDIA 当前主分支的 Orin 指南](https://github.com/NVIDIA/Isaac-GR00T/blob/main/scripts/deployment/README.md#jetson-orin-setup)已改为 JetPack 7.2、CUDA 13.2、Python 3.12。最近一次记录的上位机为 JetPack 5.1.4、CUDA 11.4、Ubuntu 20.04、Python 3.8，无法按任一路径直接本地部署。
+- Mac 直连与经下位机跳转均未建立上位机 SSH 会话。约 17 GB 可用磁盘来自 11 月的实测，当前余量、独立推理环境和三路图像的本地推理性能未复测。未上传权重、安装环境、运行推理或启动机器人节点。
+
+## 2026-12-10 · 上位机直连 5090；核对在上位机本地推理的条件
+
+- **直连**：按用户要求，把上位机的 `c518_car.pub` 追加到 5090 的 `authorized_keys`（28 行变 29 行，其余未动）。上位机新建 `~/kuavo_vla/deploy/ssh_5090.conf`，主机密钥单独固定，走自己的无线 `wlan0`；新增 `pipeline/deploy/groot/via_iface.py`。登录 3 次均成功。
+- **传输很慢，未解决**：模拟一次推理的数据量（上行 135 KB、下行 7 KB，不含推理），单次耗时：经下位机 0.7–2.9 秒，`wlan0` 限制 MSS 1300 时 0.6–2.4 秒，Mac 到 5090 0.3–2.1 秒。经下位机和不限 MSS 的 `wlan0` 在 15–18 秒内没测满 12 次。5090 有线口为千兆全双工。慢在哪一段没有查出。
+- **直连推理没有通过**：从上位机经默认路由（经下位机）跑 30 次推理，80 秒超时，没有得到延迟数据。推理服务和转发已关闭，未发任何机器人指令。
+- **本地推理**：上位机为 AGX Orin 64 GB、JetPack 5.1.4、Ubuntu 20.04、CUDA 11.4。GR00T N1.7 官方要求 Orin 用 JetPack 6.2、CUDA 12.6、Python 3.10；官方测得 Orin 单次推理 217–343 ms。没有在上位机实测。
+- 模型会把图缩到短边 256，现在传的是 640×480；先缩小再传可减少传输量，未做。
+
+## 2026-12-10 · 部署节点遵守 H12 急停锁；5090 换地址后恢复公网入口
+
+- **急停锁**：`lower_node.py` 每个周期检查下位机的 `~/kuavo_vla/.h12-capture/estop`。上锁即停止下发并锁定故障，解锁后要重启节点；按键监听停止或处于只记录模式时暂停，恢复后自动继续。`--execute` 时不能跳过检查，只记日志时可用 `--ignore-h12-lock`。已同步到上下位机，SHA-256 与仓库一致。
+  - 已验证：单元测试 23 项在 Python 3.12 和 3.8 下通过。下位机隔离 ROS（`127.0.0.1:11411`，不加 `--execute`）：读到真实的 12-07 锁后停止放行；在临时目录模拟上锁，约 16 ms 后停止，解锁后仍停止，重启节点后恢复。
+  - 未验证：实际长按 D 触发、`--execute` 下的停止效果。真实的锁文件未改动。
+- **5090 换地址**：`192.168.31.214` → `172.19.128.169`，主机密钥与原登记一致。上下位机均能直连新地址的 22 端口。
+- **公网入口**：5090 换网后主路由表没有默认路由，隧道一直报网络不可达。`/home/c518/lzx/tunnel/run.sh` 改为没有默认路由时绑定 `enp14s0` 的地址（原文件备份为 `run.sh.bak-20261210`），并重启隧道；公网服务器上结束了占着 16016 端口的旧隧道会话，没有改配置。从 Mac 经 `shimmer.help:6016` 登录正常。没有改 5090 的系统网络。
+- 5090 上遗留的推理服务（PID 2922622）已关闭。
+
+## 2026-12-10 · 清理下位机磁盘，修复桌面崩溃、重复登录和上位机隧道
+
+按用户要求进行，全程未启动控制器，未发任何运动指令。
+
+- **清理下位机**：删除 VS Code C++ 索引缓存、`~/.ros/coredumps` 内容、废纸篓、pip 缓存，共释放约 81 GB，根分区由 187 GB 降到 111 GB。废纸篓里还有一份此前没清空完的 `kuavo-ros-control` 残留，一并删除。`~/kuavo_vla/bags`（22 个 bag，6.3 GB）和 `~/kuavo-ros-opensource` 未删。
+- **Xorg 崩溃（下位机）**：实时内核 5.15.158-rt76 的 i915 不支持本机核显（8086:a7a0），没有 `/dev/dri`，lightdm 每约 4 秒拉起 Xorg 失败一次；控制器启动时打开了核心转储，于是每次都写文件。新增 `/etc/systemd/system/lightdm.service.d/require-gpu.conf`，没有显卡设备时不启动桌面。验证：lightdm 保持未启动，两分多钟内 Xorg 未再启动、无新转储；VNC `:1`、NX、H12 各服务仍在运行。
+- **重复登录（下位机登上位机）**：原厂 `upper_computer_service.py` 只用于楼梯识别，`remote-config.json` 里的账号 `kuavo` 在上位机不存在，连不上就无限重试，实际失败约 4.6 万次（此前所说 9 万多次是同一次尝试被记了两行）。在 `load_kuavo_real.launch` 加参数 `upper_computer_service`，默认 `false`；需要时传 `upper_computer_service:=true`。原文件备份在下位机 `~/kuavo_vla/fix-20261210/load_kuavo_real.launch.orig`。验证：`roslaunch --nodes` 前后对比，默认只少这一个节点，传 `true` 与原来一致。楼梯识别服务此前因连不上也从未可用。
+- **隧道重连失败（上位机）**：开机约 23 秒无线上线，约 28 秒有线拿到地址并抢走默认路由，此前建好的 SSH 隧道作废；服务器 172.19.128.168 约 2 小时后才释放端口，其间一直报端口被占。历史日志中每段失败最长约 120 分钟，与此相符。受影响的是 `robot-foundation-tunnel` 和 `robot-sensor-tunnel` 两个，均加 `stable-route.conf`：路由稳定 20 秒后才连，重试间隔由 5 秒改为 40 秒；等待脚本为 `/usr/local/bin/wait-stable-route`。
+- **未验证**：隧道本次仍在等服务器释放端口，预计 18:15 前后自行恢复，未等到；开机时不再断线要下次开机确认；launch 改动要下次启动控制器确认。机器人突然断电或中途断网仍会占住端口约 2 小时，根治需在 172.19.128.168 的 sshd 设置 `ClientAliveInterval`，没有该机登录权限，未做。`robot-motion-tunnel` 有同样隐患，因涉及运动通道未改。
+- **停用运动隧道（上位机，同日 16:44，用户确认）**：`robot-motion-tunnel` 把上位机 8767 端口的动作接口开放给 172.19.128.168，其后的节点会注册 `/cmd_vel` 和步态切换，可能与遥操作或 GR00T 抢控制。确认控制器未运行后执行 `sudo systemctl disable --now robot-motion-tunnel`。8767 只监听本机回环地址，隧道断开后外部无法经它访问。`robot-motion-bridge`、`robot-motion-worker` 未停。恢复：`sudo systemctl enable --now robot-motion-tunnel`。
+
+## 2026-12-10 · GR00T 部署适配拷到机器人，只读联调（部分完成）
+
+- 拷贝：`pipeline/deploy/groot/` 的 `mapping.py`、`client.py`、`upper_node.py`、`lower_node.py` 和映射配置，放到上位机、下位机新建的 `~/kuavo_vla/deploy/groot/`，SHA-256 与仓库一致。没有改动已有代码、服务和急停标志。
+- 拷贝前后的代码改动：下位机转发 `/groot/state/arm` 限到 50 Hz 以内（`/sensors_data_raw` 约 1000 Hz）；两处订阅加 `tcp_nodelay`。隔离环境实测转发约 31 Hz，关节反馈龄期不超过 0.02 秒。
+- 已验证：
+  - 上下位机都是 Python 3.8.10、numpy 1.24.4、pyzmq 18.1.1；下位机能导入 `kuavo_msgs`，上位机能导入 rospy。
+  - 实时相机：三路各 15 Hz。按映射处理后与训练画面比对，头部正立，左右腕视角与训练一致，相机接线没变。对比图在 `runs/groot-5090/live-check/compare.png`。
+  - 上位机用实时画面请求 5090 上的 `foam-box-lr-8000-b16/checkpoint-8000` 共 15 次：往返 138–361 ms，推理约 53 ms。经 Mac 两段 SSH 转发；关节状态用的是数据集中的一帧，动作没有使用。
+  - 两个节点在下位机隔离的 ROS 主节点（`127.0.0.1:11411`，回放 A1 的相机和状态话题）上用替身推理服务跑通。`--execute` 未开，没有创建 `/kuavo_arm_traj` 和手部指令话题。缺数据时不下发；杀掉推理服务约 2 秒后下位机停止放行。
+- 未验证：
+  - 真实关节反馈和 `/dexhand/state`：机器人刚开机，运动控制器没启动，没有这两个话题。灵巧手左右通道因此没有现场确认。
+  - 真模型加 ROS 节点的完整链路：测试中途 5090 从局域网掉线（下位机解析不到它的地址，公网入口也不通）。掉线时推理服务还在运行（PID 2922622），未能关闭。
+  - `--execute` 下的任何行为。
+- 上机前要处理：
+  - 桌面场景与训练时不同：多了彩球、易拉罐、模型盒，纸箱和推车的位置也变了。
+  - `/joy_node`、`/humanoid_plan_arm_trajectory_node` 也是 `/kuavo_arm_traj` 的发布者，上位机另有 `/control_center_motion_worker` 会发布 `/cmd_vel`，会和部署节点抢控制。
+  - 12-07 的急停锁定仍在，未改动。
+  - 5090 的无线不稳定。推理机掉线后约 2 秒才停，期间手臂停在最后的目标上。
+
+## 2026-12-10 · 下位机重跑 H12 采集隔离测试，15/15 通过
+
+- 经下位机无线地址 `192.168.31.235` 登录（`.237` 拒绝连接），用提交 `1da2568` 的代码在临时目录运行 `test_capture.py`，Python 3.8.10。14 项在独立网络与挂载空间内通过，真实 `~/kuavo_vla` 挂为只读。
+- `test_recover_copy` 在该隔离空间内报「无法确认原文件无人使用」：`fuser` 无权查看其他进程，恢复工具按设计拒绝。改以普通 `lab` 用户、ROS 主节点指向无效端口单独重跑后通过。
+- 部署核对：仓库 `pipeline/operate`、`pipeline/record` 的 54 个文件中 39 个与下位机一致，13 个未部署（`live_ros.py`、`pose_stream.go`、`replay_haptic.py` 与 `quest_apk/`），2 个 systemd 单元仅 `operate/h12/` 下的副本较旧，`/etc/systemd/system` 中生效的版本与仓库一致。三个服务均 `active`，预览状态页返回 200。
+- 只读发现：12-07 17:50 的急停锁定仍在（`estop`、`inhibit` 文件存在，`estop_status` 为 `confirmed`），当时最后一次 `fault-stop` 记录为「未确认实测锁臂反馈」。未改动。预览页现绑定 `192.168.31.235:8765`，H12 若仍存旧地址会打不开。
+- 测试前后急停标志的修改时间不变，临时目录已清理。未按键、未启动控制器、VR 或录制。记录中仍未见实测：纯离线冷启动、回退脚本演练。
+
+## 2026-12-10 · Kuavo-VLA-1.0 权重到手，评估能否用在本机
+
+- 权重由用户下载到 Mac 的 `~/Downloads/LET-KUAVO-VLA-1.0-models/`，3 个分片的文件大小与文件头一致，索引中的张量齐全。6.38B 参数，bf16，12.75 GB。
+- 核对结果（只读代码、配置和数据，没有加载过模型）：
+  - 接口对得上：官方 `lingbot-vla-v2/configs/robot_configs/kuavo.yaml` 要求左臂 7、左手 1、右臂 7、右手 1，三路图像 `head_cam_h`、`wrist_cam_l`、`wrist_cam_r`，与 `-grip1` 数据集相同。
+  - 关节角都在官方统计的最小值到最大值之间。左手集有 67% 的帧左肩第 1 关节动作超出官方 1%–99% 区间，右手集右肩第 1 关节为 27%。
+  - 归一化统计有 24,471,172 帧，等于 680 小时 × 10 Hz，`config.json` 的输出目录是 `output_jimo600_32gpu`。据此推测是通用预训练权重，没有针对单个任务训练过。
+  - 官方部署代码不能直接用：它按 `/cam_h`、`/cam_l`、`/cam_r` 取图，双手按 [左 6, 右 6] 取值，没有本机的头部 180° 旋转和左右手、腕部相机交换。应沿用 `pipeline/deploy/groot/` 的映射和下位机安全检查。
+  - 微调：官方文档的例子是 4 张 A6000，每张至少约 49 GB 显存，5090 放不下全量微调。`train_expert_only` 只训动作专家（1.79B），能否放进 32 GB 未验证。
+  - 2026-12-10 查看：5090 空闲显存约 23 GB，系统盘剩 16 GB；4090 空闲显存约 7 GB。
+- 未验证：模型加载、显存占用、推理速度、在本机数据上的开环误差。
+
 ## 2026-12-10 · 实机零侧展双臂抬放、4 点 RGB-D 手眼精标定与首次纯 ASPIRE 实机「泡棉方块入盒」成功！
 
 - **第 3 步 C/D（人工关卡 · 零侧展纯前后平面抬放双臂实测通过）**：
@@ -434,6 +609,109 @@
   - 新增并运行 19 项 ASPIRE 单元测试全部通过（`test_box_env.py` 4/4、`test_real_aspire.py` 3/3、`test_real_bridge.py` 12/12，0 skipped）：覆盖 MuJoCo 中使用 6 维逐指字典指令抓取泡棉方块并入盒（确认 `move_to_pose` 期间自定义 6 维目标保持不变）、真机适配层 `set_hand_fingers` + `set_hand_preset("pinch")` 的 `swapped_hands` 路由与默认只读互锁（`command_publish_count == 0`）。
 - **尚未验证**：
   - 6 维逐指原语尚未在真机强脑手上做单指低幅标定与实机捏取/叠衣测试。
+
+## 2026-12-09 · GR00T 上机部署适配（pipeline/deploy/groot）
+
+- 起因：`reference/kuavo-groot-deploy/` 与本项目训练数据有 5 处不一致（见下一条）。按训练数据的规则重写了部署链路，放在 `pipeline/deploy/groot/`，说明在 `pipeline/README.md`；计划书任务 10 改为使用这套节点。参考目录未改动。
+- 内容：
+  - `mapping.py`：共用映射，兼容 Python 3.8。
+  - `profiles/foam-box-20261207.json`：由左右两套数据集的 `kuavo_source.json` 生成，两套映射相同。另记 15 条示范中手臂动作的范围，外扩 0.2 rad。
+  - `policy_server.py`：训练机上的推理服务。接收 JPEG 原图，用与训练导出相同的 PIL 解码和头部旋转，默认只监听本机。
+  - `client.py`、`upper_node.py`：上位机节点。只依赖 rospy、numpy、pyzmq，发布弧度绝对角和 ROS 字段顺序的手指指令。
+  - `lower_node.py`：下位机节点。默认只记日志、不下发，`--execute` 才控制机器人。
+    - 检查：急停（锁定）、心跳 0.5 s、指令 1.5 s、关节反馈 0.1 s、硬限位与训练范围、目标与实测差不超过 0.25 rad。
+    - 下发：目标从实测角出发，按 0.5 rad/s 限速逼近。
+    - 停下时：暂停或故障时切保持姿态，退出时切保持姿态，不切自动摆臂。
+  - 阈值依据：人遥操作数据里指令与实测角之差中位数 0.011 rad，99% 分位 0.128，最大 0.36；相邻帧指令变化最大 0.104 rad。
+- 已验证：
+  - 用 bag 逐帧核对映射（`check_against_bag.py`）。左手 9 条、右手 6 条，每条抽 5 帧，共 75 帧：
+    - 状态和动作与数据集逐位相同；数据集动作换算回指令，与录到的 `/kuavo_arm_traj` 相差不到 4e-6 度，与 `/control_robot_hand_position` 完全相同。
+    - 头部图像旋转后与数据集视频帧平均差不超过 4.4 个灰度级（视频压缩造成），不旋转则不低于 58。
+    - 腕部图像按交换后的话题取，差不超过 3.9；换成另一个话题，差不低于 44。
+    - 左右手不交换时，37 帧的状态或动作对不上。确认导入和导出没有重复交换。
+  - 单元测试 16 个（`test_deploy.py`），在 Python 3.12 和 3.8 下都通过。测出并修好了一个 bug：上位机在某个话题从未收到时会崩溃。四个机器人端脚本在 3.8 下编译通过。
+  - 全链路回放（`replay_bag.py`）：5090 上用 `foam-box-hold2-8000-b16/checkpoint-8000` 起 `policy_server.py`，经 SSH 端口转发，从 Mac 回放留出的 B2、C5 两段 bag，每 8 步请求一次：
+    - B2 发了 44 次请求、352 步，C5 发了 38 次请求、304 步。
+    - 往返中位数 134 ms 和 130 ms，服务端推理 48 ms。原图方式约 600 ms。
+    - 手臂指令与录到指令的平均差为 0.87° 和 1.25°，手指平均差为 1.4 和 1.0（满量程 100）。
+    - 下位机闸门全部放行，目标与实测之差最大 0.16 rad。
+    - 测完已关闭服务和端口转发。
+- 未验证：
+  - 两个 ROS 节点没有在机器人上运行过，rospy、`kuavo_msgs` 和手臂控制模式服务的调用都只看过代码。
+  - 上位机有没有 pyzmq、上位机到训练机的路由都未核实。
+  - 回放是开环的，不代表闭环效果。
+  - 执行时推理会阻塞，动作块之间会停顿约一次往返的时间。
+
+## 2026-12-09 · GR00T 开环评测、推理服务连通检查、留出示范重训
+
+- 新增脚本：
+  - `pipeline/eval/groot_open_loop.py`：沿用 GR00T `open_loop_eval.py` 的流程，每 16 帧推理一次。输出每段示范的 26 维对比图，以及左臂、左手、右臂、右手四组平均绝对误差。
+  - `pipeline/eval/groot_server_check.py`：不依赖 torch 的推理服务检查。
+  - `pipeline/gr00t/make_holdout.py`：从 v2.1 数据集去掉指定示范，生成训练子集。
+  - `pipeline/gr00t/train_groot.sh`、`pipeline/eval/eval_groot.sh`、`pipeline/eval/eval_watch.sh`：训练机命令行入口，工作目录由 `GROOT_WORKDIR` 传入。
+  - 用法写在 `pipeline/README.md`。以上脚本已同步到训练机 `kuavo/pipeline/`。结果复制在本地 `runs/groot-5090/`，不含 npz。
+- 开环评测，全量训练的 `foam-box-lr-8000-b16/checkpoint-8000`，15 条示范都参加过训练：
+  - 平均绝对误差：左臂 0.018、右臂 0.018 弧度；手部开合量（0–1）左手 0.019、右手 0.008。单次推理 49 ms。
+  - 两套数据的任务描述相同，模型靠画面区分操作手，不动的那只手误差约为 0。
+  - 偶尔松手提前，例如 C3 第 215 帧附近。
+- 推理服务连通检查：
+  - 在 5090 上用 `reference/kuavo-groot-deploy/policy_server_lite.py` 加载该检查点，只监听本机 5555 端口。Mac 经 SSH 端口转发，用 `policy_client_lite.py` 发送数据集中的真实帧，左手 C3 测 5 帧、右手 A4 测 4 帧。
+  - 每次都返回 4 组动作，形状为 (1,16,7/6/7/6)，没有 NaN。往返约 0.6 秒，主要耗在经隧道传 3 张原图；服务端推理 49 ms。测完已关闭服务。
+  - 返回的键名不带 `action.` 前缀；参考代码按后缀匹配，不受影响。
+- 参考部署代码与本项目数据不一致的地方。都未修改，上机前必须改：
+  1. `Gr00tPolicy` 已经用当前状态把手臂相对动作还原成了绝对角。实测：把输出直接当作绝对角，与记录动作的误差约 0.02；当作"状态+增量"时误差为 0.4–0.7。参考 `kuavo_groot_adapter.decode_action_chunk` 会再加一次当前角度，手臂目标会变成约 2 倍当前角。
+  2. 训练用的头部图像旋转过 180°，参考节点没有旋转。
+  3. 腕部相机左右交换：`wrist_cam_l` 对应 `/right_wrist_camera`，`wrist_cam_r` 对应 `/left_wrist_camera`。参考节点的默认话题与此不同。
+  4. 手部通道：物理左手的反馈在第 6–12 位，控制它要写 `right_hand_position`。参考代码按 [左 6, 右 6] 直接对应。
+  5. 训练时手部状态是反馈值除以 100（0–1）。上位机读取 `/dexhand/state` 时的单位未核实。下发时参考代码乘以 100，与训练一致。
+- 留出示范重训 `foam-box-hold2-8000-b16`：
+  - 数据：左手留出 B2（原第 4 条，348 帧），右手留出 C5（原第 4 条，226 帧）。用剩下的 8+5 条、3,883 帧训练，统计量由 GR00T 按子集重算。
+  - 设置：其余与上一轮相同；数据加载进程 2 个，2.61–2.72 步/秒，比 1 个时快约 2%。用时 3,067 秒，平均 loss 0.107。
+  - 评测方式：每 2000 步存一次检查点，训练中同时在 GPU 上评测，评测约占 7.2 GB 显存。守护脚本有 bug，`--episodes` 参数没有传进去，所以每个检查点都评了全部 15 条，其中包括留出的 B2、C5。bug 已修正；结果目录名改为 `-all15`。
+  - 留出示范上操作手的误差（臂为弧度 / 手为开合量）：
+
+    | 检查点 | B2 左臂 / 左手 | C5 右臂 / 右手 |
+    | --- | --- | --- |
+    | 2000 | 0.037 / 0.076 | 0.043 / 0.186 |
+    | 4000 | 0.028 / 0.047 | 0.045 / 0.071 |
+    | 6000 | 0.025 / 0.042 | 0.035 / 0.030 |
+    | 8000 | 0.021 / 0.049 | 0.033 / 0.018 |
+
+  - 结果解读：参加训练的示范上，同一检查点操作臂误差约 0.013–0.021；留出示范大约是它的 1.4–1.9 倍。留出误差到 8000 步还在下降，开环指标上看不出过拟合。全量训练的 ck8000 在 B2、C5 上（参加过训练）分别为 0.015、0.020。
+  - 产物：`runs/foam-box-hold2-8000-b16/checkpoint-8000/`。顶层重复的权重已逐字节核对后删除。训练机系统盘剩约 17 GB。
+- 未验证：
+  - 开环评测每次推理都用真实状态，误差不会累积，不代表闭环效果。
+  - 留出只有 2 条，结论不稳。
+  - 推理服务只在训练机本机和 Mac 隧道上测过，没有从机器人上位机访问。
+  - 参考部署代码的 5 处不一致没有修改，也没有上机。
+
+## 2026-12-09 · 5090 训练机首轮 GR00T N1.7 微调（方块入盒左右手合训）
+
+- 环境：在共用 5090 训练机（c518 账号，只写 `/home/c518/lzx/`）部署 GR00T 代码、项目的 `launch_finetune.py` 与 `leju_config.py`。GR00T-N1.7-3B、Cosmos-Reason2-2B 权重经 Mac 从 ModelScope `nv-community` 下载后传过去，逐文件 SHA 校验一致。服务器上 `uv sync` 下载超时，改在 Mac 上按 linux 平台 `uv pip install --target` 装好再同步到 `GR00T/.venv`：torch 2.9.0+cu128、transformers 4.57.3、bitsandbytes 0.49.2，没有装 tensorrt、deepspeed、flash-attn。服务器没有 FFmpeg 4–7，torchcodec 改用 PyAV 15.1 自带的 FFmpeg 7.1 库（`ffmpeg7/lib`，补 soname 软链接，训练脚本里设置 `LD_LIBRARY_PATH`），测试解码 359 帧 H.264 正常。
+- 数据：方块入盒左手 9 条 2,665 帧加右手 6 条 1,792 帧，用的是 26 维 GR00T v2.1 导出（`*-left-v3-groot-v21`、`*-right-v3-groot-v21`），74 个文件 SHA 一致。训练方式：冻结视觉与语言骨干，训练动作映射层和动作头，可训练参数 1.62B，占 51.5%。优化器为 8 位 AdamW，bf16，批量 16，数据加载进程 1 个，完全离线运行。启动脚本 `/home/c518/lzx/train_groot.sh`。
+- 冒烟测试：20 步，约 2.65 步/秒，显存峰值 21.7 GB，loss 1.45→1.08，checkpoint 能保存。目录已删除。
+- 正式训练 `foam-box-lr-8000-b16`：8000 步，18:17–19:08，用时 3,013 秒，2.66 步/秒，平均 loss 0.138。每 10 步记录的 loss 从 1.46 降到 0.1 附近，第 4000 步后在 0.035–0.065 之间，最后一次记录 0.043。显存约 21.7 GB；GPU 利用率约 94%，SM 忙碌 68–100%，显存带宽约 30%。数据加载进程约占 5 个 CPU 核。下次可试 2 个数据加载进程。
+- 产物：`/home/c518/lzx/runs/foam-box-lr-8000-b16/checkpoint-8000/`（8.9 GB，含 `statistics.json`、`embodiment_id.json`）。训练结束时顶层另存了一份相同的权重，后来逐字节核对一致后删除。日志在 `/home/c518/lzx/logs/`。
+- 公网入口：在 120.27.12.11 新建受限用户 `c518-tunnel`，只能做 `127.0.0.1:16016` 反向转发，不能执行命令。sshd 加了 Match 块，改前备份为 `sshd_config.bak-20261209-163733`。由 systemd socket 把公网 6016 转到 16016，ufw 放行 6016。5090 上 `/home/c518/lzx/tunnel/run.sh` 用独立密钥保持反向隧道。`ssh -p 6016 c518@shimmer.help` 已验证能登录。登录命令写入 `machines.md`。
+- 未验证：没有划出验证集，loss 只是训练集上的数值，可能过拟合（15 条示范、8000 步约 29 轮）。没有做离线推理检查，也没有上机。反向隧道是 nohup 启动的，5090 重启后不会自动恢复。
+
+## 2026-12-09 · 申请 Kuavo-VLA-1.0 权重
+
+- 用户在 Safari 中自行提交了 HuggingFace `LejuRobotics/LET-KUAVO-VLA-1.0-models` 的访问申请（需人工审核）。本记录依据用户告知，未核实审核状态。审核进度通知走 OpenLET 开发者 QQ 群 1043359345。
+- 据项目主页：该模型基于 LingBot-VLA-2.0，用 100 个工业任务约 680 小时、10 Hz 的 Kuavo 遥操数据再训练，双臂动作 16 维；官方 25 个真机任务平均成功率 48.3%（同测 GR00T N1.7 为 6.7%）。微调走 LeTools-Learning（GPL-3.0）。模型许可证页面未写明。
+
+## 2026-12-09 · 方块入盒左右手各派生 16 维数据集
+
+- 用 `lerobot-v3-grip` 导出（与 `POST /api/datasets/export` 同一函数）生成 `datasets/kuavo-20261207-put-the-foam-block-in-the-box-left-v3-grip1`（9 条 2,665 帧，56 MB）和 `…-right-v3-grip1`（6 条 1,792 帧，38 MB）。原 26 维数据集未改动。
+- 检查：两套 `inspect_dataset.py` 通过；LeRobot 0.4.4 加载后动作 16 维、头部图像 3×480×640；手臂值与原集逐位相同，开合量等于五指平均；视频与原集逐字节相同；`kuavo_source.json` 保留原逐条记录并新增 `hand_reduction`。操作手开合动作范围 0–1，非操作手全程 0。拇指辅助偏离中位数的帧：左手集左手 40 帧，右手集 0 帧。
+- 未导出 GR00T 版本，未训练，未与 26 维版本做对比实验。
+
+## 2026-12-09 · 导出新增「手压成 1 维」选项
+
+- 起因：对照乐聚 LeTools-Learning，官方双臂模板把每只手记成 1 个开合量（共 16 维）。读 12-07 方块入盒两套数据，操作手动作中拇指、食指、中指、无名指、小指数值完全同步（相关系数 1.0），只有拇指辅助（第 2 通道，X/A 控制）独立；左手集 40 帧不为 1，右手集全程为 1。
+- `pipeline/convert/export_dataset.py` 新增 `write_grip`：由 26 维 v3 数据集派生 16 维版本（左臂 7、左手 1、右臂 7、右手 1），开合量取五指平均，拇指辅助的取值统计和部署还原规则写入 `kuavo_source.json` 的 `hand_reduction`。视频与任务表原样复制，状态和动作的每条及全局统计量重算。导出页和 `POST /api/datasets/export` 新增格式 `lerobot-v3-grip`；GR00T 导出、`inspect_dataset.py`、GR00T 训练前检查、`smolvla_infer_check.py` 改为按维度识别 26／16 维两种布局。
+- 已验证（输出都在会话草稿目录，`datasets/` 未新增数据集）：左手集派生后 `inspect_dataset.py` 通过，LeRobot 0.4.4 能加载，单帧状态和动作为 16 维、三路图像可解码；手臂值逐位相同，开合量与五指平均一致，其余列和 3 个视频文件逐字节相同；用同一方法重算原 26 维统计量与原文件一致（最大差 2e-16），新统计量与数据直接算出的均值、标准差相差小于 4e-6。右手集经导出接口派生后再导出 GR00T v2.1，modality 手部切片为 1 维，通过 GR00T 训练前检查；原 26 维 GR00T 数据集仍通过该检查。在 8766 端口另起一份训练台确认导出页：新格式只列 26 维 v3 数据集，默认名加 `-grip1`，提示文字正确，切换格式无控制台报错。未在页面上实际点导出。
+- 未验证：未用 16 维数据训练 SmolVLA 或 GR00T，`smolvla_infer_check.py` 的 16 维分支未实际运行。推理服务（任务 6）尚未实现 1 维到 6 维的还原。`pipeline/convert/test_camera_mapping.py` 有 2 个 `import_bag` 用例报错，改动前后相同，与本次无关。
 
 ## 2026-12-09 · 纯 ASPIRE 代码即策略深化：多代自进化、5090-2 Cosmos-Reason2-2B 真实画面感知与 19 段真机 Dry-Run
 
