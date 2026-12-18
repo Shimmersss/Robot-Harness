@@ -7,6 +7,9 @@ from pathlib import Path
 import numpy as np
 import pyarrow.parquet as pq
 
+# 26 维：每只手 6 个手指通道；16 维：每只手 1 个开合量。
+HANDS = {26: [*range(7, 13), *range(20, 26)], 16: [7, 15]}
+
 
 def inspect(root):
     info = json.loads((root / "meta" / "info.json").read_text(encoding="utf-8"))
@@ -22,9 +25,10 @@ def inspect(root):
             tables[column].extend(batch[column].to_pylist())
     for column, rows in tables.items():
         values = np.asarray(rows, dtype=np.float32)
-        if values.shape != (info["total_frames"], 26) or not np.isfinite(values).all():
-            raise ValueError(f"{column} 帧数、维度或数值无效")
-        hands = np.concatenate((values[:, 7:13], values[:, 20:26]), axis=1)
+        width = values.shape[1] if values.ndim == 2 else None
+        if width not in HANDS or len(values) != info["total_frames"] or not np.isfinite(values).all():
+            raise ValueError(f"{column} 帧数、维度或数值无效，应为 26 维或手压成 1 维后的 16 维")
+        hands = values[:, HANDS[width]]
         if np.any((hands < 0) | (hands > 1)):
             raise ValueError(f"{column} 手指超出 0 到 1")
         print(f"{column} 最小值 {values.min(axis=0).astype(float).round(4).tolist()}")

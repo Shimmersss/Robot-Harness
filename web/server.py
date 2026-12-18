@@ -28,7 +28,7 @@ if not __package__:
 
 from web import (aspire_preview, aspire_workspace, episodes, live, pipeline_status, replay_diagnostics,
                  robot_control, robot_ssh, training_remote, training_view)
-from pipeline.convert.export_dataset import ExportError, write_groot, write_lerobot
+from pipeline.convert.export_dataset import ExportError, write_grip, write_groot, write_lerobot
 from pipeline.gr00t import training as groot_training
 
 PROCS = {}  # job id -> Popen，仅限本次服务启动的任务
@@ -142,7 +142,7 @@ def export_dataset(cfg, body):
     format_name = body.get("format")
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name):
         raise ExportError("数据集名称须以字母或数字开头，最多 64 个字符，仅可用字母、数字、下划线和连字符")
-    if format_name not in ("lerobot-v3", "groot-v2.1"):
+    if format_name not in ("lerobot-v3", "lerobot-v3-grip", "groot-v2.1"):
         raise ExportError("请选择导出格式")
     root = cfg["datasets_path"]
     target = root / name
@@ -161,6 +161,8 @@ def export_dataset(cfg, body):
                        if item["version"] == "v3.0" and item["name"] == source_name), None)
         if source is None:
             raise ExportError("请选择现有的 LeRobot v3 数据集")
+        if format_name == "lerobot-v3-grip" and source["state_dim"] != [26]:
+            raise ExportError("只能从 26 维的 LeRobot v3 数据集压缩手部维度")
 
     root.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=root, prefix=".export-") as staging:
@@ -176,6 +178,8 @@ def export_dataset(cfg, body):
                 "hand_profile": episode.get("hand_profile"),
                 "hand_mapping": episode.get("hand_mapping"),
             })
+        elif format_name == "lerobot-v3-grip":
+            write_grip(Path(source["path"]), pending)
         else:
             write_groot(Path(source["path"]), pending, cfg["nvidia_converter"])
         with EXPORT_LOCK:
