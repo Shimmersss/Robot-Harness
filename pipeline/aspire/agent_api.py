@@ -12,13 +12,54 @@ import time
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
 ROOT = Path(__file__).resolve().parents[2]
 MODEL_PROFILES_PATH = ROOT / "runs" / ".platform" / "aspire_models.local.json"
 KEYRING_PROFILE_ID = "keyring_default"
 
 CONFIG_NAMES = ("KUAVO_ASPIRE_API_BASE_URL", "KUAVO_ASPIRE_MODEL", "KUAVO_ASPIRE_API_KEY")
+REASONING_EFFORT_ENV = "KUAVO_ASPIRE_REASONING_EFFORT"
+REASONING_EFFORT_CHOICES = (
+    "auto_max",
+    "max",
+    "xhigh",
+    "very_high",
+    "high",
+    "medium",
+    "low",
+    "minimal",
+    "none",
+    "default",
+)
+REASONING_EFFORT_LABELS = {
+    "auto_max": "自动最高挡",
+    "max": "max",
+    "xhigh": "xhigh",
+    "very_high": "very_high",
+    "high": "high",
+    "medium": "medium",
+    "low": "low",
+    "minimal": "minimal",
+    "none": "none（关闭思考）",
+    "default": "服务端默认",
+}
+
+
+def normalize_reasoning_effort(raw: Any, *, default: str = "auto_max") -> str:
+    """规范化并校验用户选择的 thinking / reasoning effort 档位。"""
+    if raw is None:
+        return default
+    s = str(raw).strip().lower()
+    if not s:
+        return default
+    if s not in REASONING_EFFORT_CHOICES:
+        raise ValueError(
+            "Thinking Effort 档位无效，可选：" + ", ".join(REASONING_EFFORT_CHOICES)
+        )
+    return s
+
+
 KEYRING_ATTRIBUTES = {"application": "robot-harness", "purpose": "aspire-model-api"}
 JSON_FENCE = re.compile(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n[ \t]*```", re.IGNORECASE | re.DOTALL)
 PROFILE_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
@@ -37,6 +78,72 @@ def _is_local_or_private_host(hostname: str) -> bool:
         return ip.is_loopback or ip.is_private
     except ValueError:
         return False
+
+
+_SECRET_REDACT_RE = re.compile(r"(?:Bearer\s+[A-Za-z0-9._\-+/=]{8,}|sk-[A-Za-z0-9._\-]{8,})", re.IGNORECASE)
+
+
+def build_api_opener(url: str, *, active_conns: list[Any] | None = None):
+    """构建 HTTP opener：本机/内网地址强制绕过系统代理；可选登记底层连接以支持思考中立即断流中止。"""
+    hostname = urlsplit(url).hostname or ""
+    handlers: list[Any] = [NoRedirect()]
+    if _is_local_or_private_host(hostname):
+        handlers.append(ProxyHandler({}))
+    if active_conns is not None:
+        class _TrackHTTP(HTTPHandler):
+            def do_open(self, http_class, req, **http_conn_args):
+                def _factory(*a, **kw):
+                    conn = http_class(*a, **kw)
+                    active_conns.append(conn)
+                    return conn
+                return super().do_open(_factory, req, **http_conn_args)
+
+        class _TrackHTTPS(HTTPSHandler):
+            def do_open(self, http_class, req, **http_conn_args):
+                def _factory(*a, **kw):
+                    conn = http_class(*a, **kw)
+                    active_conns.append(conn)
+                    return conn
+                return super().do_open(_factory, req, **http_conn_args)
+
+        handlers.extend([_TrackHTTP(), _TrackHTTPS()])
+    return build_opener(*handlers)
+
+
+def extract_http_error_detail(exc: HTTPError, *, max_chars: int = 280) -> str:
+    """安全提取 HTTP 错误体里的可读报错（优先解析 JSON error.message，自动脱敏密钥并关闭连接）。"""
+    raw = ""
+    try:
+        raw = exc.read(4096).decode("utf-8", errors="replace").strip()
+    except Exception:
+        raw = ""
+    finally:
+        try:
+            exc.close()
+        except Exception:
+            pass
+    if not raw:
+        return ""
+    detail = raw
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            err_obj = parsed.get("error")
+            if isinstance(err_obj, dict) and err_obj.get("message"):
+                detail = str(err_obj["message"])
+            elif isinstance(err_obj, str) and err_obj.strip():
+                detail = err_obj
+            elif parsed.get("message"):
+                detail = str(parsed["message"])
+            elif parsed.get("detail"):
+                detail = str(parsed["detail"])
+    except (ValueError, TypeError):
+        pass
+    detail = " ".join(detail.split())
+    detail = _SECRET_REDACT_RE.sub("[REDACTED]", detail)
+    if len(detail) > max_chars:
+        detail = detail[: max_chars - 1] + "…"
+    return detail
 
 
 def normalize_base_url(raw_url: str) -> tuple[str, bool]:
@@ -122,12 +229,17 @@ def _find_saved_profile(store: dict[str, Any], profile_id: str) -> dict[str, Any
 
 def _public_profile_view(p: dict[str, Any], *, builtin: bool = False) -> dict[str, Any]:
     key = str(p.get("api_key") or "")
+    try:
+        effort = normalize_reasoning_effort(p.get("reasoning_effort"))
+    except ValueError:
+        effort = "auto_max"
     return {
         "id": str(p["id"]),
         "name": str(p.get("name") or p["id"]),
         "base_url": str(p.get("base_url") or ""),
         "model": str(p.get("model") or ""),
         "models": list(p.get("models") or ([p["model"]] if p.get("model") else [])),
+        "reasoning_effort": effort,
         "has_key": bool(key),
         "key_masked": mask_api_key(key),
         "builtin": builtin,
@@ -193,6 +305,7 @@ def save_model_profile(body: dict[str, Any], store_path: Path | None = None) -> 
         raise ValueError("配置 ID 格式无效")
 
     existing = _find_saved_profile(store, req_id) if req_id else None
+    copy_from = str(body.get("copy_key_from") or "").strip()
     raw_key = body.get("api_key")
     if raw_key is not None and (not isinstance(raw_key, str) or len(raw_key) > 512 or "\n" in raw_key or "\r" in raw_key):
         raise ValueError("API Key 格式无效")
@@ -203,6 +316,14 @@ def save_model_profile(body: dict[str, Any], store_path: Path | None = None) -> 
         api_key = raw_key.strip()
     elif existing is not None:
         api_key = str(existing.get("api_key") or "")
+    elif copy_from == KEYRING_PROFILE_ID:
+        try:
+            api_key = str(keyring_configuration().get("KUAVO_ASPIRE_API_KEY") or "").strip()
+        except ValueError:
+            api_key = ""
+    elif copy_from:
+        src_prof = _find_saved_profile(store, copy_from)
+        api_key = str(src_prof.get("api_key") or "") if src_prof is not None else ""
     else:
         api_key = ""
 
@@ -219,6 +340,16 @@ def save_model_profile(body: dict[str, Any], store_path: Path | None = None) -> 
     if model not in models:
         models.insert(0, model)
 
+    if "reasoning_effort" in body and body.get("reasoning_effort") is not None:
+        reasoning_effort = normalize_reasoning_effort(body.get("reasoning_effort"))
+    elif existing is not None:
+        try:
+            reasoning_effort = normalize_reasoning_effort(existing.get("reasoning_effort"))
+        except ValueError:
+            reasoning_effort = "auto_max"
+    else:
+        reasoning_effort = "auto_max"
+
     prof_id = req_id or f"prof_{int(time.time() * 1000)}"
     record = {
         "id": prof_id,
@@ -227,6 +358,7 @@ def save_model_profile(body: dict[str, Any], store_path: Path | None = None) -> 
         "api_key": api_key,
         "model": model,
         "models": models[:200],
+        "reasoning_effort": reasoning_effort,
         "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
 
@@ -270,6 +402,81 @@ def delete_model_profile(profile_id: str, store_path: Path | None = None) -> dic
     return list_model_profiles(store_path)
 
 
+_REASONING_EFFORT_ORDER = ("max", "xhigh", "very_high", "high", "medium", "low", "minimal", "none")
+_MODEL_EFFORT_CACHE: dict[tuple[str, str], tuple[float, str | None]] = {}
+
+
+def pick_highest_reasoning_effort(model_meta: dict[str, Any]) -> str | None:
+    """从 /models 单条元数据中选出模型支持的最高 reasoning_effort 档位。"""
+    if not isinstance(model_meta, dict):
+        return "high"
+    if model_meta.get("reasoning") is False:
+        return None
+    raw_levels: list[str] = []
+    for item in model_meta.get("reasoning_levels") or []:
+        if isinstance(item, str) and item.strip():
+            raw_levels.append(item.strip().lower())
+    for item in model_meta.get("supported_reasoning_levels") or []:
+        if isinstance(item, dict) and isinstance(item.get("effort"), str) and item["effort"].strip():
+            raw_levels.append(item["effort"].strip().lower())
+        elif isinstance(item, str) and item.strip():
+            raw_levels.append(item.strip().lower())
+    if not raw_levels:
+        return "high"
+    for tier in _REASONING_EFFORT_ORDER:
+        if tier in raw_levels:
+            return None if tier == "none" else tier
+    return raw_levels[-1]
+
+
+def resolve_highest_reasoning_effort(
+    endpoint: str,
+    model: str,
+    api_key: str = "",
+    *,
+    timeout_s: int = 4,
+    cache_ttl_s: float = 300.0,
+) -> str | None:
+    """探测模型在服务端 /models 声明的最高 thinking/reasoning effort 档位（失败时回退为 'high'）。"""
+    base = endpoint.rstrip("/")
+    if base.endswith("/chat/completions"):
+        base = base[: -len("/chat/completions")].rstrip("/")
+    cache_key = (base, model)
+    now = time.monotonic()
+    cached = _MODEL_EFFORT_CACHE.get(cache_key)
+    if cached is not None and (now - cached[0]) < cache_ttl_s:
+        return cached[1]
+
+    candidates = [base + "/models"]
+    if not base.endswith("/v1"):
+        candidates.append(base + "/v1/models")
+
+    opener = build_api_opener(base)
+    effort: str | None = "high"
+    for models_url in candidates:
+        req = Request(models_url, headers={"Accept": "application/json", "User-Agent": "kuavo-aspire/1.0"})
+        if api_key:
+            req.add_header("Authorization", "Bearer " + api_key)
+        try:
+            with opener.open(req, timeout=timeout_s) as resp:
+                raw = resp.read(2 * 1024 * 1024).decode("utf-8", errors="replace")
+            parsed = json.loads(raw)
+            entries = parsed.get("data") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
+            if isinstance(entries, list):
+                matched = next(
+                    (e for e in entries if isinstance(e, dict) and str(e.get("id") or e.get("name") or "").strip() == model),
+                    None,
+                )
+                if matched is not None:
+                    effort = pick_highest_reasoning_effort(matched)
+                    break
+        except (HTTPError, URLError, OSError, ValueError):
+            continue
+
+    _MODEL_EFFORT_CACHE[cache_key] = (now, effort)
+    return effort
+
+
 def _extract_model_ids(payload: Any) -> list[str]:
     found: list[str] = []
 
@@ -303,6 +510,45 @@ def _extract_model_ids(payload: Any) -> list[str]:
     return sorted(found)
 
 
+def _extract_model_reasoning_levels(payload: Any) -> dict[str, list[str]]:
+    """从 /models 响应中提取各模型声明支持的 reasoning_effort 档位。"""
+    entries: list[Any] = []
+    if isinstance(payload, dict):
+        for key in ("data", "models"):
+            if isinstance(payload.get(key), list):
+                entries.extend(payload[key])
+    elif isinstance(payload, list):
+        entries.extend(payload)
+
+    out: dict[str, list[str]] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        mid = str(entry.get("id") or entry.get("name") or entry.get("model") or "").strip()
+        if not mid:
+            continue
+        levels: list[str] = []
+        for item in entry.get("reasoning_levels") or []:
+            if isinstance(item, str) and item.strip():
+                lvl = item.strip().lower()
+                if lvl not in levels:
+                    levels.append(lvl)
+        for item in entry.get("supported_reasoning_levels") or []:
+            if isinstance(item, dict) and isinstance(item.get("effort"), str) and item["effort"].strip():
+                lvl = item["effort"].strip().lower()
+                if lvl not in levels:
+                    levels.append(lvl)
+            elif isinstance(item, str) and item.strip():
+                lvl = item.strip().lower()
+                if lvl not in levels:
+                    levels.append(lvl)
+        if levels:
+            out[mid] = levels
+        elif entry.get("reasoning") is False:
+            out[mid] = ["none"]
+    return out
+
+
 def detect_remote_models(base_url: str, api_key: str = "", *, timeout_s: int = 15) -> dict[str, Any]:
     """向 OpenAI 兼容服务端拉取 /models（自动兼容是否带 /v1），返回可用模型列表。"""
     base, local_ok = normalize_base_url(base_url)
@@ -314,7 +560,7 @@ def detect_remote_models(base_url: str, api_key: str = "", *, timeout_s: int = 1
     if not base.endswith("/v1"):
         candidates.append(base + "/v1/models")
 
-    opener = build_opener(NoRedirect())
+    opener = build_api_opener(base)
     last_err = "模型列表接口无响应"
     for endpoint in candidates:
         req = Request(endpoint, headers={"Accept": "application/json", "User-Agent": "kuavo-aspire/1.0"})
@@ -326,14 +572,20 @@ def detect_remote_models(base_url: str, api_key: str = "", *, timeout_s: int = 1
             parsed = json.loads(raw)
             models = _extract_model_ids(parsed)
             if models:
-                return {"base_url": base, "endpoint": endpoint, "models": models, "count": len(models)}
+                return {
+                    "base_url": base,
+                    "endpoint": endpoint,
+                    "models": models,
+                    "model_efforts": _extract_model_reasoning_levels(parsed),
+                    "count": len(models),
+                }
             last_err = f"{endpoint} 返回成功但未解析到模型列表"
         except HTTPError as exc:
             code = exc.code
-            exc.close()
+            detail = extract_http_error_detail(exc)
             if code in (401, 403):
-                raise RuntimeError(f"认证失败（HTTP {code}），请检查 API Key 是否有效") from None
-            last_err = f"{endpoint} 返回 HTTP {code}"
+                raise RuntimeError(f"认证失败（HTTP {code}），请检查 API Key 是否有效" + (f"：{detail}" if detail else "")) from None
+            last_err = f"{endpoint} 返回 HTTP {code}" + (f"（{detail}）" if detail else "")
         except (URLError, OSError, ValueError) as exc:
             last_err = f"{endpoint} 请求失败：{exc}"
     raise RuntimeError(f"自动检测模型失败：{last_err}（也可直接手动输入模型名保存）")
@@ -344,16 +596,18 @@ def detect_models_for_profile(body: dict[str, Any], store_path: Path | None = No
     if not isinstance(body, dict):
         raise ValueError("请求体无效")
     req_id = str(body.get("id") or "").strip()
+    copy_from = str(body.get("copy_key_from") or "").strip()
     base_url = str(body.get("base_url") or "").strip()
     api_key = str(body.get("api_key") or "").strip()
 
     store = _read_store(store_path)
-    if req_id == KEYRING_PROFILE_ID:
+    source_id = req_id or copy_from
+    if source_id == KEYRING_PROFILE_ID:
         kr = keyring_configuration()
         base_url = base_url or kr.get("KUAVO_ASPIRE_API_BASE_URL", "")
         api_key = api_key or kr.get("KUAVO_ASPIRE_API_KEY", "")
-    elif req_id:
-        existing = _find_saved_profile(store, req_id)
+    elif source_id:
+        existing = _find_saved_profile(store, source_id)
         if existing:
             base_url = base_url or str(existing.get("base_url") or "")
             api_key = api_key or str(existing.get("api_key") or "")
@@ -404,11 +658,54 @@ def model_settings(config: dict[str, str] | None = None, *, store_path: Path | N
     return base.rstrip("/") + "/chat/completions", model, key
 
 
+def model_reasoning_effort(store_path: Path | None = None) -> str:
+    """读取当前生效配置的 thinking / reasoning effort 档位（默认 auto_max）。"""
+    env_val = os.environ.get(REASONING_EFFORT_ENV, "").strip()
+    if env_val:
+        try:
+            return normalize_reasoning_effort(env_val)
+        except ValueError:
+            return "auto_max"
+    if any(os.environ.get(name, "").strip() for name in CONFIG_NAMES):
+        return "auto_max"
+
+    store = _read_store(store_path)
+    active_id = store.get("active_id", KEYRING_PROFILE_ID)
+    if active_id != KEYRING_PROFILE_ID:
+        saved = _find_saved_profile(store, active_id)
+        if saved is not None:
+            try:
+                return normalize_reasoning_effort(saved.get("reasoning_effort"))
+            except ValueError:
+                return "auto_max"
+
+    try:
+        kr = keyring_configuration()
+    except ValueError:
+        kr = {}
+    if kr:
+        return "auto_max"
+
+    if store["profiles"]:
+        try:
+            return normalize_reasoning_effort(store["profiles"][0].get("reasoning_effort"))
+        except ValueError:
+            return "auto_max"
+    return "auto_max"
+
+
 def model_status(store_path: Path | None = None) -> dict[str, Any]:
     try:
         endpoint, model, _ = model_settings(store_path=store_path)
     except ValueError as error:
-        return {"ready": False, "message": str(error), "model": "", "base_url": "", "active_name": ""}
+        return {
+            "ready": False,
+            "message": str(error),
+            "model": "",
+            "base_url": "",
+            "active_name": "",
+            "reasoning_effort": "auto_max",
+        }
 
     active_name = "环境变量配置"
     if not any(os.environ.get(name, "").strip() for name in CONFIG_NAMES):
@@ -420,13 +717,16 @@ def model_status(store_path: Path | None = None) -> dict[str, Any]:
         else:
             active_name = "本机密钥环默认配置"
 
+    effort = model_reasoning_effort(store_path=store_path)
+    effort_label = REASONING_EFFORT_LABELS.get(effort, effort)
     base_url = endpoint[: -len("/chat/completions")] if endpoint.endswith("/chat/completions") else endpoint
     return {
         "ready": True,
         "model": model,
         "base_url": base_url,
         "active_name": active_name,
-        "message": f"当前生效：{active_name} · {model}",
+        "reasoning_effort": effort,
+        "message": f"当前生效：{active_name} · {model} · 思考={effort_label}",
     }
 
 
@@ -457,7 +757,7 @@ def propose(settings, parents, count):
         "Parenthesize every comparison. No calls, imports, indexing or assignments. "
         "Use development IoU, false positive and false negative feedback to revise the parent code."
     )
-    opener = build_opener(NoRedirect())
+    opener = build_api_opener(endpoint)
     messages = [
         {"role": "system", "content": prompt},
         {"role": "user", "content": json.dumps(parents, ensure_ascii=False)},
@@ -474,8 +774,9 @@ def propose(settings, parents, count):
             with opener.open(request, timeout=25) as response:
                 return decode_candidates(response.read(128 * 1024 + 1), count)
         except HTTPError as error:
-            error.close()
-            raise RuntimeError(f"模型 API 返回 HTTP {error.code}") from None
+            code = error.code
+            detail = extract_http_error_detail(error)
+            raise RuntimeError(f"模型 API 返回 HTTP {code}" + (f"：{detail}" if detail else "")) from None
         except (URLError, OSError):
             raise RuntimeError("模型 API 连接失败或超时") from None
         except (ValueError, TypeError, KeyError, IndexError):

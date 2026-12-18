@@ -154,6 +154,9 @@ h2:first-child { margin-top: 0; }
 .aspire-cal-box strong { display: block; font-size: 11.5px; color: var(--muted); margin-bottom: 2px; }
 .aspire-rounds { display: grid; gap: 14px; margin-top: 12px; }
 .aspire-round-card { border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; background: var(--bg); }
+.aspire-round-card[data-live="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent); }
+.aspire-live-banner { padding: 8px 12px; border-radius: 8px; background: color-mix(in srgb, var(--accent) 12%, var(--panel)); border-left: 3px solid var(--accent); font-size: 13px; font-weight: 600; color: var(--ink); margin: 6px 0 8px; }
+.aspire-live-think { margin: 0 0 10px; padding: 9px 11px; border-radius: 8px; background: var(--code); border: 1px solid var(--line); max-height: 170px; overflow: auto; font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); }
 .aspire-round-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
 .aspire-round-title { font-weight: 680; font-size: 14.5px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .aspire-diag { padding: 9px 12px; border-radius: 8px; background: var(--panel); border-left: 3px solid var(--accent); font-size: 13.5px; line-height: 1.55; margin: 8px 0 10px; color: var(--ink); }
@@ -175,6 +178,109 @@ h2:first-child { margin-top: 0; }
 .aspire-model-form { display: grid; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
 .aspire-detect-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
 @media (max-width: 960px) { .aspire-model-grid { grid-template-columns: minmax(0, 1fr); } }
+
+/* ASPIRE 视图切换 */
+.aspire-viewtabs { display: inline-flex; gap: 4px; padding: 4px; margin: 0 0 16px; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); box-shadow: var(--shadow); }
+.aspire-viewtabs button { border: 0; background: transparent; color: var(--muted); padding: 6px 14px; border-radius: 8px; font-size: 13.5px; font-weight: 600; transition: background .15s, color .15s; }
+.aspire-viewtabs button[aria-selected="true"] { background: var(--soft); color: var(--accent); }
+#aspire[data-view="prompts"] > :not(.aspire-hero):not(.aspire-viewtabs):not(#aspire-prompts-view):not(dialog) { display: none !important; }
+#aspire[data-view="caltool"] > :not(.aspire-hero):not(.aspire-viewtabs):not(#aspire-caltool-view):not(dialog) { display: none !important; }
+/* 相机外参 6 图点选标定工具 */
+.aspire-caltool-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+@media (max-width: 1000px) { .aspire-caltool-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 640px) { .aspire-caltool-grid { grid-template-columns: minmax(0, 1fr); } }
+.aspire-cal-tile { border: 1px solid var(--line); border-radius: 10px; background: var(--bg); overflow: hidden; display: grid; }
+.aspire-cal-tile-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 6px 9px; font-size: 12px; border-bottom: 1px solid var(--line); }
+.aspire-cal-canvas-wrap { position: relative; background: #0c1118; cursor: crosshair; aspect-ratio: 4/3; overflow: hidden; }
+.aspire-cal-canvas-wrap canvas { width: 100%; height: 100%; display: block; }
+.aspire-cal-checks { display: grid; gap: 6px; margin: 10px 0; }
+.aspire-cal-check-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); font-size: 12.5px; }
+.aspire-cal-check-row[data-ok="true"] { border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+.aspire-cal-check-row[data-ok="false"] { border-color: color-mix(in srgb, var(--bad) 55%, var(--line)); background: color-mix(in srgb, var(--bad) 7%, var(--bg)); }
+.aspire-cal-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+@media (max-width: 900px) { .aspire-cal-compare { grid-template-columns: minmax(0, 1fr); } }
+.aspire-cal-compare figure { margin: 0; border: 1px solid var(--line); border-radius: 10px; padding: 8px; background: var(--bg); }
+.aspire-cal-compare img { width: 100%; border-radius: 6px; cursor: zoom-in; display: block; }
+/* 丝滑流式思考面板 */
+.aspire-think { margin: 4px 0 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--code); overflow: hidden; }
+.aspire-think[data-live="true"] { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.aspire-think-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; font-size: 12.5px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--panel) 70%, var(--code)); position: sticky; top: 0; }
+.aspire-think-stats { color: var(--muted); font-variant-numeric: tabular-nums; }
+.aspire-think-spacer { flex: 1 1 auto; }
+.aspire-think-btn { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 7px; padding: 2px 9px; font-size: 11.5px; }
+.aspire-think-btn:hover { border-color: var(--accent); color: var(--accent); }
+.aspire-think-btn[data-act="follow"] { border-color: var(--accent); color: var(--accent); }
+.aspire-think-pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: 0 0 auto; }
+.aspire-think[data-live="true"] .aspire-think-pulse { background: var(--accent); animation: aspire-pulse 1.3s ease-in-out infinite; }
+@keyframes aspire-pulse { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); } 50% { box-shadow: 0 0 0 5px transparent; } }
+.aspire-think-pane { max-height: 340px; overflow: auto; padding: 10px 12px; font-size: 12.5px; line-height: 1.62; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); overscroll-behavior: contain; scroll-behavior: auto; }
+.aspire-think-pane[data-empty]::before { content: attr(data-empty); color: var(--muted); font-style: italic; opacity: .8; }
+.aspire-think-code { max-height: 260px; color: var(--ink); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; border-top: 1px dashed var(--line); }
+.aspire-think-sub { padding: 6px 12px 0; font-size: 11.5px; font-weight: 650; color: var(--accent); border-top: 1px solid var(--line); }
+.aspire-think.is-expanded .aspire-think-pane { max-height: 72vh; }
+.aspire-think.is-expanded .aspire-think-code { max-height: 50vh; }
+.aspire-think-caret { display: none; width: 7px; height: 1.05em; margin-left: 1px; vertical-align: -2px; background: var(--accent); border-radius: 1px; animation: aspire-blink 1s steps(2, start) infinite; }
+.aspire-think[data-live="true"][data-stage="thinking"] [data-pane="r"] .aspire-think-caret,
+.aspire-think[data-live="true"][data-stage="continuing"] [data-pane="r"] .aspire-think-caret,
+.aspire-think[data-live="true"][data-stage="compile_retry"] [data-pane="r"] .aspire-think-caret { display: inline-block; }
+@keyframes aspire-blink { to { visibility: hidden; } }
+.aspire-think-archive { margin: 4px 0 10px; }
+.aspire-think-archive > summary { font-size: 12.5px; font-weight: 600; color: var(--accent); margin-bottom: 6px; }
+.aspire-round-card.is-new { animation: aspire-fade-in .35s ease-out; }
+@keyframes aspire-fade-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .aspire-round-card.is-new, .aspire-think-pulse, .aspire-think-caret { animation: none !important; } }
+/* 指令发射台历史 */
+.aspire-prompt-wrap { position: relative; }
+.aspire-prompt-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 2px 0 4px; font-size: 12px; color: var(--muted); }
+.aspire-prompt-bar button { padding: 3px 10px; font-size: 12px; }
+.aspire-hist-count { display: inline-block; min-width: 18px; margin-left: 4px; padding: 0 6px; border-radius: 999px; background: var(--soft); color: var(--accent); font-size: 11px; font-weight: 650; }
+.aspire-hist-count:empty { display: none; }
+.aspire-hist { position: absolute; z-index: 30; left: 0; right: 0; top: 30px; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); box-shadow: 0 12px 36px #0b142a2e; }
+.aspire-hist input[type="search"] { width: 100%; margin-bottom: 8px; }
+.aspire-hist-list { display: grid; gap: 6px; max-height: 360px; overflow: auto; overscroll-behavior: contain; }
+.aspire-hist-item { display: flex; align-items: stretch; gap: 4px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); }
+.aspire-hist-item[data-pinned="true"] { border-color: color-mix(in srgb, var(--warn) 55%, var(--line)); }
+.aspire-hist-main { flex: 1 1 auto; min-width: 0; text-align: left; border: 0; background: transparent; color: var(--ink); padding: 7px 10px; display: grid; gap: 2px; border-radius: 9px; }
+.aspire-hist-main:hover { background: var(--soft); }
+.aspire-hist-text { font-size: 13px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.aspire-hist-meta { font-size: 11px; color: var(--muted); }
+.aspire-hist-act { flex: 0 0 auto; border: 0; background: transparent; color: var(--muted); padding: 0 9px; font-size: 14px; border-radius: 8px; }
+.aspire-hist-act:hover { color: var(--accent); background: var(--soft); }
+.aspire-hist-empty { margin: 6px 2px; font-size: 12.5px; color: var(--muted); }
+.aspire-prompt.is-flash { animation: aspire-flash .6s ease-out; }
+@keyframes aspire-flash { from { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent); } to { box-shadow: 0 0 0 0 transparent; } }
+/* 系统提示词编辑器 */
+.aspire-pe { display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 18px; align-items: start; }
+.aspire-pe-side h3 { margin: 0 0 6px; }
+.aspire-pe-side h4 { margin: 18px 0 8px; font-size: 13px; color: var(--muted); }
+.aspire-pe-side > p { font-size: 12.5px; color: var(--muted); margin: 0 0 10px; }
+.aspire-pe-list { display: grid; gap: 8px; }
+.aspire-pe-item { text-align: left; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--ink); padding: 9px 11px; display: grid; gap: 3px; }
+.aspire-pe-item[aria-current="true"] { border-color: var(--accent); background: var(--soft); }
+.aspire-pe-item-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 13px; }
+.aspire-pe-item-sub { font-size: 11.5px; color: var(--muted); }
+.aspire-pe-dirty { font-size: 11.5px; color: var(--warn); font-weight: 650; }
+.aspire-pe-history { display: grid; gap: 6px; max-height: 340px; overflow: auto; }
+.aspire-pe-hist-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 9px; font-size: 12px; }
+.aspire-pe-hist-item strong { display: block; font-size: 12px; }
+.aspire-pe-hist-item span { color: var(--muted); }
+.aspire-pe-hist-item button { padding: 3px 9px; font-size: 11.5px; flex: 0 0 auto; }
+.aspire-pe-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 10px; }
+.aspire-pe-toolbar strong { font-size: 15px; }
+.aspire-pe-meta { font-size: 12px; color: var(--muted); margin-top: 3px; overflow-wrap: anywhere; }
+.aspire-pe-text { width: 100%; min-height: 62vh; resize: vertical; padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--code); color: var(--ink); font: 13px/1.65 ui-monospace, SFMono-Regular, Menlo, "PingFang SC", monospace; tab-size: 2; }
+.aspire-pe-text:focus { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 1px; }
+.aspire-pe-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 8px; }
+.aspire-pe-foot input { flex: 1 1 320px; }
+.aspire-pe-foot span { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.aspire-pe-diffview { margin-top: 10px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.aspire-pe-diff-head { padding: 7px 12px; font-size: 12px; font-weight: 600; background: var(--panel); border-bottom: 1px solid var(--line); }
+.aspire-pe-diff-body { max-height: 46vh; overflow: auto; background: var(--code); font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.aspire-pe-diff-line { padding: 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.aspire-pe-diff-line[data-op="+"] { background: color-mix(in srgb, var(--ok) 16%, transparent); }
+.aspire-pe-diff-line[data-op="-"] { background: color-mix(in srgb, var(--bad) 15%, transparent); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--bad) 60%, transparent); }
+.aspire-pe-diff-skip { padding: 2px 12px; color: var(--muted); font-style: italic; background: var(--panel); }
+@media (max-width: 960px) { .aspire-pe { grid-template-columns: minmax(0, 1fr); } }
 .aspire-dialog { border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px; background: var(--panel); color: var(--ink); max-width: 520px; width: calc(100vw - 32px); box-shadow: 0 20px 50px #0004; }
 .aspire-dialog::backdrop, .aspire-lightbox::backdrop { background: #070d19b8; backdrop-filter: blur(2px); }
 .aspire-dialog h3 { margin: 0 0 8px; font-size: 17px; }
@@ -764,6 +870,11 @@ figure[data-camera="head_cam_h"] .camera-image img,
         <button type="button" class="ghost" id="aspire-real-refresh">刷新全部状态</button>
       </div>
     </div>
+    <div class="aspire-viewtabs" role="tablist" aria-label="ASPIRE 视图">
+      <button type="button" role="tab" data-aspire-view="bench" aria-selected="true">真机工作台</button>
+      <button type="button" role="tab" data-aspire-view="caltool" aria-selected="false">相机外参标定</button>
+      <button type="button" role="tab" data-aspire-view="prompts" aria-selected="false">Harness 系统提示词</button>
+    </div>
 
     <div class="aspire-kpis">
       <div class="aspire-kpi">
@@ -824,6 +935,21 @@ figure[data-camera="head_cam_h"] .camera-image img,
           <label>选用模型 ID（可从上方下拉选择，也可手动填写）
             <input id="aspire-model-select-name" type="text" required maxlength="160" placeholder="例如：workbuddy-ai/deepseek-v4.1-flash 或 deepseek-chat">
           </label>
+          <label>思考强度（Thinking Effort）
+            <select id="aspire-model-effort">
+              <option value="auto_max">自动按模型最高挡（默认）</option>
+              <option value="max">max（极深思考）</option>
+              <option value="xhigh">xhigh（超高思考）</option>
+              <option value="very_high">very_high（极高思考）</option>
+              <option value="high">high（高）</option>
+              <option value="medium">medium（中 · 速度与深度均衡）</option>
+              <option value="low">low（低 · 快速响应）</option>
+              <option value="minimal">minimal（极低）</option>
+              <option value="none">none（关闭思考）</option>
+              <option value="default">不传参（由服务端默认决定）</option>
+            </select>
+            <span id="aspire-model-effort-hint" style="display:block;margin-top:4px;font-size:12px;color:var(--muted)">默认自动探测模型最高挡；如需提速可选 medium / low，不需要深度思考可选 none。</span>
+          </label>
           <div class="row">
             <button type="submit" class="act" id="aspire-model-save">保存并设为当前</button>
             <button type="button" class="ghost" id="aspire-model-reset-form">清空表单</button>
@@ -838,9 +964,19 @@ figure[data-camera="head_cam_h"] .camera-image img,
         <h3>1. 任务指令与真机 ASPIRE 进化发射台</h3>
         <p>选择场景预设或直接用中文描述任意桌面任务（如叠衣服、整理物体）。建议每次先点<strong>「仅规划预演」</strong>看清 3D 落点，再启动真机执行。</p>
         <div class="aspire-presets" id="aspire-presets"></div>
-        <label>任务指令（自然语言，直接发给 DeepSeek-V4.1-Flash）
+        <div class="aspire-prompt-wrap">
+          <div class="aspire-prompt-bar">
+            <label for="aspire-task-prompt" style="margin:0;font-size:13.5px;color:var(--ink)">任务指令（自然语言，直接发给大模型）</label>
+            <span>Alt+↑/↓ 翻历史 · Ctrl/⌘+Enter 预演
+              <button type="button" class="ghost" id="aspire-hist-toggle" aria-expanded="false" aria-controls="aspire-hist-panel">历史指令<span class="aspire-hist-count" id="aspire-hist-count"></span></button>
+            </span>
+          </div>
+          <div class="aspire-hist" id="aspire-hist-panel" hidden>
+            <input id="aspire-hist-search" type="search" placeholder="搜索发送过的指令，回车填入第一条…" autocomplete="off">
+            <div class="aspire-hist-list" id="aspire-hist-list"></div>
+          </div>
           <textarea id="aspire-task-prompt" class="aspire-prompt" maxlength="1500" placeholder="例如：把桌面上铺开的 T 恤先将左袖向中心对折，再将右袖向中心对折，最后下摆向上折整齐…"></textarea>
-        </label>
+        </div>
         <div class="aspire-form-row-3">
           <label>进化引擎模式
             <select id="aspire-real-engine">
@@ -867,8 +1003,21 @@ figure[data-camera="head_cam_h"] .camera-image img,
         <div class="aspire-actions">
           <button type="button" class="act" id="aspire-btn-dryrun">仅规划预演（零运动 Dry-Run）</button>
           <button type="button" class="aspire-danger" id="aspire-btn-live">启动真机自进化执行…</button>
+          <button type="button" class="aspire-danger" id="aspire-btn-abort-think" disabled title="仅在模型思考/采图等机械臂静止阶段可用，立刻断流中止任务">立即中断思考并停止</button>
           <button type="button" class="ghost" id="aspire-btn-stop" disabled>安全停止（结束下轮）</button>
         </div>
+        <form id="aspire-guidance-form" style="margin-top:12px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg)">
+          <div class="row aspire-toolbar" style="margin-bottom:6px">
+            <strong style="font-size:13px">执行中实时引导 Prompt（自动注入模型下一次思考）</strong>
+            <span class="aspire-badge" id="aspire-guidance-badge">任务运行中可用</span>
+          </div>
+          <div class="row" style="gap:8px;align-items:stretch">
+            <input id="aspire-guidance-input" list="aspire-guidance-history" autocomplete="off" type="text" maxlength="600" disabled placeholder="任务运行期间随时输入引导，例如：刚才手偏左 1.5 cm，下次思考往右修并下探深 5 mm…" style="flex:1 1 260px">
+            <button type="submit" class="act" id="aspire-guidance-send" disabled>加入下次思考</button>
+          </div>
+          <datalist id="aspire-guidance-history"></datalist>
+          <div id="aspire-guidance-pending" style="margin-top:6px;font-size:12px;color:var(--muted)"></div>
+        </form>
         <div class="aspire-posture-bar">
           <span>快捷运维：</span>
           <button type="button" class="ghost" id="aspire-btn-snapshot">拍静态体检帧</button>
@@ -933,6 +1082,7 @@ figure[data-camera="head_cam_h"] .camera-image img,
             <div class="row">
               <button type="submit" class="ghost">应用安全微调</button>
               <button type="button" class="ghost" id="aspire-cal-reset">恢复实机验证默认值</button>
+              <button type="button" class="ghost" id="aspire-open-caltool">打开相机外参 6 图点选标定 / 备份回滚 →</button>
             </div>
             <p id="aspire-cal-msg" role="status"></p>
           </form>
@@ -957,13 +1107,17 @@ figure[data-camera="head_cam_h"] .camera-image img,
         <h3>4. 本机持久化反思记忆库（ASPIRE 跨任务沉淀经验）</h3>
         <span class="aspire-badge" id="aspire-mem-count">0 条经验</span>
       </div>
-      <p>L2 模式下，ASPIRE 每轮真机执行后都会自己反思失败根因并把可复用经验写入这里；未来任何新任务（如换物体、叠衣服）都会自动带着这些本机教训进化。</p>
+      <p>遵循原版 ASPIRE 技能演化机制：模型新总结的经验默认标记为<strong>「待验证假设 (candidate)」</strong>，后续经真机实拍验证有效才晋升为<strong>「已实机验证 (verified)」</strong>；若被实拍证伪，大模型会自主原地修正或删除旧记忆（旧版本归档至下方修订日志）。你手动补充的<strong>人工铁律</strong>默认受只读保护。</p>
       <form id="aspire-mem-form" class="row" style="margin-top:8px">
-        <input id="aspire-mem-input" type="text" maxlength="300" placeholder="也可手动补充一条现场物理经验（如：黄方块表面光滑需全指满程捏紧）…" style="flex:1 1 320px">
-        <button type="submit" class="ghost">补充经验</button>
+        <input id="aspire-mem-input" type="text" maxlength="320" placeholder="也可手动补充一条人工铁律（默认已验证且对大模型只读保护）…" style="flex:1 1 320px">
+        <button type="submit" class="ghost">补充人工铁律</button>
       </form>
       <p id="aspire-mem-msg" role="status"></p>
       <div id="aspire-mem-list" class="aspire-mem-list"></div>
+      <details id="aspire-mem-changelog-box" style="margin-top:12px">
+        <summary style="font-size:12.5px;color:var(--muted);cursor:pointer">查看记忆库自主修订 / 晋升 / 淘汰日志（Changelog）</summary>
+        <div id="aspire-mem-changelog" style="margin-top:8px;display:grid;gap:6px;font-size:12px;color:var(--muted)"></div>
+      </details>
     </div>
 
     <details class="card aspire-legacy">
@@ -1061,6 +1215,123 @@ figure[data-camera="head_cam_h"] .camera-image img,
         </div>
       </div>
     </details>
+
+    <div id="aspire-prompts-view" hidden>
+      <div class="card aspire-pe">
+        <aside class="aspire-pe-side">
+          <h3>Harness 系统提示词</h3>
+          <p>这里编辑真机闭环发给大模型的系统提示词。保存后写入本机 <code>runs/aspire/system_prompts.json</code>（不进 git），模型下一次思考起生效；代码里的内置版本保持不变，随时可恢复。</p>
+          <div class="aspire-pe-list" id="aspire-pe-list"></div>
+          <h4>历史版本</h4>
+          <div class="aspire-pe-history" id="aspire-pe-history"></div>
+        </aside>
+        <div class="aspire-pe-main">
+          <div class="aspire-pe-toolbar">
+            <div>
+              <strong id="aspire-pe-title">读取中…</strong>
+              <span class="aspire-badge" id="aspire-pe-badge"></span>
+              <div class="aspire-pe-meta" id="aspire-pe-meta"></div>
+            </div>
+            <div class="row" style="gap:6px">
+              <button type="button" class="ghost" id="aspire-pe-diff">对比内置默认</button>
+              <button type="button" class="ghost" id="aspire-pe-revert" disabled>撤销未保存修改</button>
+              <button type="button" class="ghost" id="aspire-pe-reset">恢复内置默认…</button>
+              <button type="button" class="act" id="aspire-pe-save" disabled>保存（Ctrl+S）</button>
+            </div>
+          </div>
+          <textarea id="aspire-pe-text" class="aspire-pe-text" spellcheck="false" aria-label="系统提示词内容"></textarea>
+          <div class="aspire-pe-foot">
+            <input id="aspire-pe-note" type="text" maxlength="200" placeholder="修改备注（可选），例如：强调抓取前先确认腕部离桌高度">
+            <span id="aspire-pe-count"></span>
+          </div>
+          <div class="aspire-pe-diffview" id="aspire-pe-diffview" hidden></div>
+          <p id="aspire-pe-msg" role="status"></p>
+        </div>
+      </div>
+    </div>
+
+    <div id="aspire-caltool-view" hidden>
+      <div class="card">
+        <div class="row aspire-toolbar">
+          <div>
+            <h3 style="margin:0">相机外参 3+3 解耦标定（无标定板 · 6 图点选 + 质量验收 + 备份回滚）</h3>
+            <p style="margin:4px 0 0;font-size:12.5px;color:var(--muted)">桌面深度平面 + 卷尺桌高锁定俯仰/横滚/高度（固定 depth_scale=1.0），手臂关键点锁定偏航/X/Y；先离线生成候选并对比三份叠加图，确认无误再启用。</p>
+          </div>
+          <div class="row" style="gap:6px">
+            <button type="button" class="ghost" id="aspire-ct-refresh">刷新标定数据</button>
+            <button type="button" class="ghost" id="aspire-ct-capture-live">现场采集新 6 姿态数据…</button>
+          </div>
+        </div>
+
+        <div class="aspire-form-row" style="margin-top:12px">
+          <label>选择 6 姿态采集数据集
+            <select id="aspire-ct-capture"></select>
+          </label>
+          <label>肩关节转轴到桌面竖直距离 (cm，卷尺实测)
+            <input id="aspire-ct-shoulder-cm" type="number" step="0.1" min="18" max="40" value="29.0">
+            <span id="aspire-ct-tablez-hint" style="font-size:11.5px;color:var(--muted)">对应 table_z ≈ 0.1345 m（0.4245 − 0.290）</span>
+          </label>
+          <label>手臂参与模式
+            <select id="aspire-ct-arm-mode">
+              <option value="both">双臂联合（自动核查左/右臂零点一致性）</option>
+              <option value="right">仅右臂（左臂机械零点异常时临时使用）</option>
+              <option value="left">仅左臂</option>
+            </select>
+          </label>
+          <label>固定深度比例 depth_scale
+            <input id="aspire-ct-scale" type="number" step="0.005" min="0.85" max="1.20" value="1.000">
+          </label>
+        </div>
+
+        <div class="row" style="margin-top:10px;align-items:center;gap:8px;flex-wrap:wrap">
+          <strong style="font-size:13px">人工点选关键点（可选，点击下方 6 图放置，右键清除）：</strong>
+          <label style="margin:0;display:inline-flex;align-items:center;gap:4px;font-size:12.5px">
+            <input type="radio" name="aspire-ct-joint" value="wrist" checked> 腕部中心 (wrist)
+          </label>
+          <label style="margin:0;display:inline-flex;align-items:center;gap:4px;font-size:12.5px">
+            <input type="radio" name="aspire-ct-joint" value="tcp"> 指尖中心 (tcp)
+          </label>
+          <label style="margin:0;display:inline-flex;align-items:center;gap:4px;font-size:12.5px">
+            <input type="radio" name="aspire-ct-joint" value="pinch"> 三指捏合点 (pinch)
+          </label>
+          <span class="aspire-badge" id="aspire-ct-kp-count">已点 0 个点（0 点则走自动轮廓+深度）</span>
+          <button type="button" class="ghost" id="aspire-ct-clear-kps" style="padding:4px 10px;font-size:12px">清空全部点选</button>
+        </div>
+
+        <div id="aspire-ct-grid" class="aspire-caltool-grid"></div>
+
+        <div class="row" style="margin-top:14px;gap:8px;align-items:center;flex-wrap:wrap">
+          <button type="button" class="act" id="aspire-ct-solve">离线解算候选外参（不覆盖当前）</button>
+          <button type="button" class="ghost" id="aspire-ct-apply" disabled>确认启用候选外参（自动备份旧值）</button>
+          <label style="margin:0;display:inline-flex;align-items:center;gap:5px;font-size:12.5px;color:var(--muted)">
+            <input type="checkbox" id="aspire-ct-force"> 未过门禁时允许人工强制启用
+          </label>
+        </div>
+        <p id="aspire-ct-msg" role="status" style="margin-top:8px"></p>
+      </div>
+
+      <div class="card" id="aspire-ct-result-card" hidden>
+        <div class="row aspire-toolbar">
+          <h3 style="margin:0">候选外参验收报告与三份外参叠加对比</h3>
+          <span class="aspire-badge" id="aspire-ct-pass-badge">—</span>
+        </div>
+        <div id="aspire-ct-summary" class="aspire-cal-grid" style="margin-top:10px"></div>
+        <div id="aspire-ct-checks" class="aspire-cal-checks"></div>
+        <div id="aspire-ct-warnings" style="color:var(--warn);font-size:12.5px"></div>
+        <div class="aspire-cal-compare" id="aspire-ct-images"></div>
+      </div>
+
+      <div class="card">
+        <div class="row aspire-toolbar">
+          <h3 style="margin:0">历史外参备份一键回滚</h3>
+          <span style="font-size:12px;color:var(--muted)">每次启用或回滚前都会先把当前外参备份到 runs/aspire/calibration/backups/</span>
+        </div>
+        <div class="row" style="margin-top:10px;gap:8px;align-items:center">
+          <select id="aspire-ct-backups" style="flex:1 1 360px"></select>
+          <button type="button" class="ghost" id="aspire-ct-rollback">回滚到选中备份</button>
+        </div>
+      </div>
+    </div>
 
     <dialog id="aspire-confirm-dialog" class="aspire-dialog">
       <h3 id="aspire-confirm-title">真机运动人工安全确认</h3>

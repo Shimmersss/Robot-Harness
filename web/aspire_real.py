@@ -26,14 +26,20 @@ import time
 from typing import Any
 
 from pipeline.aspire.agent_api import model_status
+from pipeline.aspire.memory_store import ReflectionMemoryStore
 from web import robot_ssh
 
 DEFAULT_CAMERA_CAL_PATH = Path("runs/aspire/calibration/head_camera_to_base_calibrated.json")
+DEFAULT_CANDIDATE_CAL_PATH = Path("runs/aspire/calibration/candidate_camera_to_base.json")
 DEFAULT_HAND_CAL_PATH = Path("runs/aspire/calibration/hand_tcp_calibrated.json")
+DEFAULT_LIVE_TABLE_PATH = Path("runs/aspire/calibration/live_table_z.json")
 DEFAULT_MEMORY_PATH = Path("runs/aspire/reflection_memory.json")
+SHOULDER_Z_IN_BASE_M = 0.4245
+CAPTURE_ID_RE = re.compile(r"^[A-Za-z0-9_.-]+/round_[0-9]{2}$")
+CAL_FILE_RE = re.compile(r"^[A-Za-z0-9_.-]+[.](?:jpg|jpeg|png)$")
 DEFAULT_PINCH_LOCAL = {
-    "left": [0.015, -0.040, -0.138],
-    "right": [0.015, 0.040, -0.138],
+    "left": [0.035, -0.020, -0.168],
+    "right": [0.035, 0.020, -0.168],
 }
 PINCH_MAX_DELTA_M = 0.045
 RAY_BOUNDS_M = (0.0, 0.045)
@@ -58,10 +64,14 @@ JOB_STATE: dict[str, Any] = {
     "error": "",
     "stop_requested": False,
     "stop_file": None,
+    "guidance_file": None,
+    "pending_guidance": [],
     "started_at": None,
     "finished_at": None,
 }
 LATEST_SNAPSHOT: dict[str, Any] | None = None
+_ACTIVE_SUBPROC: subprocess.Popen[str] | None = None
+_MOTION_STAGES = frozenset({"executing", "calibrating"})
 
 TASK_PRESETS: list[dict[str, Any]] = [
     {
@@ -95,12 +105,20 @@ TASK_PRESETS: list[dict[str, Any]] = [
 
 # 纯只读下位机健康体检与头图抓拍脚本（含在远端直接转正 180° 避免本机依赖 PIL）
 _REMOTE_SNAPSHOT_SCRIPT = r"""
-import base64, io, json
+import base64, io, json, os, sys
 import numpy as np
 import rospy
 from sensor_msgs.msg import CompressedImage, Image, JointState
 from std_msgs.msg import Float64MultiArray
 from kuavo_msgs.msg import sensorsData
+
+cal_cfg = {}
+try:
+    raw_in = sys.stdin.read().strip()
+    if raw_in:
+        cal_cfg = json.loads(raw_in)
+except Exception:
+    cal_cfg = {}
 
 rospy.init_node("aspire_web_readonly_snap", anonymous=True)
 
@@ -149,12 +167,64 @@ if rgb is not None:
         out["upright_b64"] = base64.b64encode(buf.getvalue()).decode("ascii")
     except Exception:
         out["upright_b64"] = out["rgb_b64"]
+if dep is not None and cal_cfg.get("camera_to_base") is not None:
+    try:
+        arr_m = np.frombuffer(dep.data, dtype=np.uint16).reshape(int(dep.height), int(dep.width)).astype(np.float64) / 1000.0
+        d_scale = float(cal_cfg.get("depth_scale", 1.0))
+        cal_z = float(cal_cfg.get("table_z_base_m", 0.0884))
+        fx = float(cal_cfg["fx"])
+        fy = float(cal_cfg["fy"])
+        cx = float(cal_cfg["cx"])
+        cy = float(cal_cfg["cy"])
+        t_c2b = np.asarray(cal_cfg["camera_to_base"], dtype=np.float64)
+        ys, xs = np.mgrid[0:arr_m.shape[0], 0:arr_m.shape[1]]
+        d = arr_m * d_scale
+        valid = (d > 0.30) & (d < 1.60)
+        if np.any(valid):
+            pts_c = np.stack([(xs[valid] - cx) * d[valid] / fx, (ys[valid] - cy) * d[valid] / fy, d[valid]], axis=-1)
+            pts_b = pts_c @ t_c2b[:3, :3].T + t_c2b[:3, 3]
+            z_lo, z_hi = max(-0.05, cal_z - 0.085), min(0.45, cal_z + 0.085)
+            roi = (
+                (pts_b[:, 0] > 0.35)
+                & (pts_b[:, 0] < 0.72)
+                & (np.abs(pts_b[:, 1]) < 0.44)
+                & (pts_b[:, 2] >= z_lo)
+                & (pts_b[:, 2] <= z_hi)
+            )
+            zs = pts_b[roi, 2]
+            if zs.size >= 800:
+                bins = np.arange(z_lo, z_hi + 0.002, 0.002)
+                hist, edges = np.histogram(zs, bins=bins)
+                if hist.size > 0:
+                    peak_idx = int(np.argmax(hist))
+                    peak_z = 0.5 * float(edges[peak_idx] + edges[peak_idx + 1])
+                    inliers = zs[np.abs(zs - peak_z) <= 0.012]
+                    if inliers.size >= 800:
+                        live_z = float(np.median(inliers))
+                        std_m = float(np.std(inliers))
+                        if std_m <= 0.015:
+                            out["live_table_z"] = {
+                                "live_measured": True,
+                                "table_z_m": round(live_z, 5),
+                                "calibrated_table_z_m": round(cal_z, 5),
+                                "delta_mm": round((live_z - cal_z) * 1000.0, 2),
+                                "std_mm": round(std_m * 1000.0, 2),
+                                "inliers": int(inliers.size),
+                            }
+    except Exception:
+        pass
 if wrist_l is not None:
     out["wrist_left_b64"] = base64.b64encode(bytes(wrist_l.data)).decode("ascii")
 if wrist_r is not None:
     out["wrist_right_b64"] = base64.b64encode(bytes(wrist_r.data)).decode("ascii")
 out["ok"] = all([out["has_sensors"], out["has_error_code"], out["has_rgb"], out["has_depth"]])
-print("__ASPIRE_SNAP__" + json.dumps(out, ensure_ascii=False))
+print("__ASPIRE_SNAP__" + json.dumps(out, ensure_ascii=False), flush=True)
+sys.stderr.flush()
+try:
+    rospy.signal_shutdown("done")
+except Exception:
+    pass
+os._exit(0)
 """
 
 
@@ -181,7 +251,7 @@ def _load_hand_cal_dict(hand_path: Path) -> dict[str, Any]:
         "left_pinch_local": [round(float(v), 5) for v in data.get("left_pinch_local", DEFAULT_PINCH_LOCAL["left"])],
         "right_pinch_local": [round(float(v), 5) for v in data.get("right_pinch_local", DEFAULT_PINCH_LOCAL["right"])],
         "surface_ray_offset_m": round(float(data.get("surface_ray_offset_m", 0.026)), 5),
-        "grasp_z_above_table_m": round(float(data.get("grasp_z_above_table_m", 0.020)), 5),
+        "grasp_z_above_table_m": round(float(data.get("grasp_z_above_table_m", 0.015)), 5),
         "history": list(data.get("history", [])),
     }
 
@@ -194,7 +264,9 @@ def _save_hand_cal_dict(hand_path: Path, data: dict[str, Any]) -> None:
 def calibration_summary(root: Path) -> dict[str, Any]:
     cam_path = root / DEFAULT_CAMERA_CAL_PATH
     hand_path = root / DEFAULT_HAND_CAL_PATH
+    live_tbl_path = root / DEFAULT_LIVE_TABLE_PATH
     cam_data = _read_json_safe(cam_path)
+    live_tbl = _read_json_safe(live_tbl_path)
     hand_dict = _load_hand_cal_dict(hand_path)
     cam_info: dict[str, Any] = {"ready": cam_data is not None, "path": str(DEFAULT_CAMERA_CAL_PATH)}
     if cam_data:
@@ -214,6 +286,18 @@ def calibration_summary(root: Path) -> dict[str, Any]:
                 cam_info[key] = cam_data[key]
         if "table_std_mm" not in cam_info and "table_z_std_mm" in cam_info:
             cam_info["table_std_mm"] = cam_info["table_z_std_mm"]
+    if live_tbl and live_tbl.get("table_z_base_m") is not None:
+        live_z = float(live_tbl["table_z_base_m"])
+        cam_info["live_table_z_m"] = round(live_z, 5)
+        cam_info["live_table_std_mm"] = round(float(live_tbl.get("table_std_mm", 0.0)), 2)
+        if cam_info.get("table_z_base_m") is not None:
+            cam_info["live_table_delta_mm"] = round((live_z - float(cam_info["table_z_base_m"])) * 1000.0, 2)
+        else:
+            cam_info["live_table_delta_mm"] = round(float(live_tbl.get("delta_mm", 0.0)), 2)
+        if live_tbl.get("measured_at"):
+            cam_info["live_table_measured_at"] = str(live_tbl["measured_at"])
+        if live_tbl.get("source"):
+            cam_info["live_table_source"] = str(live_tbl["source"])
     return {
         "camera": cam_info,
         "hand": hand_dict,
@@ -259,9 +343,41 @@ def load_run_detail(root: Path, run_id: str) -> dict[str, Any]:
 
     summary = _read_json_safe(run_dir / "run_summary.json")
     if summary and isinstance(summary.get("history"), list):
+        with STATE_LOCK:
+            is_live_job = bool(JOB_STATE.get("status") == "running" and JOB_STATE.get("run_id") == run_id)
+        raw_status = str(summary.get("status", "finished"))
         rounds = []
+        has_stale_in_progress = False
         for entry in summary["history"]:
             e = dict(entry)
+            if e.get("in_progress") and not is_live_job:
+                has_stale_in_progress = True
+                stale_stage = str(e.get("live_stage") or "running")
+                for k in (
+                    "in_progress",
+                    "live_stage",
+                    "live_status_text",
+                    "live_reasoning_chars",
+                    "live_content_chars",
+                    "live_segment",
+                    "live_max_segments",
+                    "live_reasoning_tail",
+                ):
+                    e.pop(k, None)
+                e["interrupted_stage"] = stale_stage
+                if not e.get("error"):
+                    stage_cn = {
+                        "executing": "真机执行",
+                        "thinking": "大模型思考",
+                        "continuing": "大模型续想",
+                        "compile_retry": "沙盒改代码重试",
+                        "capturing": "场景采图",
+                        "calibrating": "双臂标定",
+                    }.get(stale_stage, stale_stage)
+                    e["error"] = (
+                        f"该轮在「{stage_cn}」阶段因本机工作台服务重启或进程中断未能回传结果"
+                        "（若机器人当时正在运动，下位机脚本通常会自行走完并回垂；请先点击「只读体检」确认当前状态）。"
+                    )
             ex = e.get("execution") or {}
             for img_key, path_key in (
                 ("summary_grid_image", "summary_grid_path"),
@@ -276,14 +392,18 @@ def load_run_detail(root: Path, run_id: str) -> dict[str, Any]:
                     if p.is_file() and run_dir in p.parents:
                         e[img_key] = str(p.relative_to(run_dir))
             rounds.append(e)
+        effective_status = raw_status
+        if (raw_status == "running" or has_stale_in_progress) and not is_live_job:
+            effective_status = "interrupted"
         return {
             "run_id": run_id,
             "timestamp": summary.get("timestamp_utc") or datetime.fromtimestamp(run_dir.stat().st_mtime).isoformat(),
             "task_prompt": summary.get("task_prompt") or "桌面抓取与放盒",
-            "status": summary.get("status", "finished"),
+            "status": effective_status,
             "dry_run": bool(summary.get("dry_run", False)),
             "rounds_executed": len(rounds),
             "rounds": rounds,
+            "calibration": calibration_summary(root),
         }
 
     round_dirs = sorted([p for p in run_dir.glob("round_*") if p.is_dir()])
@@ -332,6 +452,27 @@ def list_real_runs(root: Path) -> list[dict[str, Any]]:
     return [item[1] for item in entries[:30]]
 
 
+def read_live_stream(root: Path, run_id: str, rnd: Any, r_off: Any = 0, c_off: Any = 0) -> dict[str, Any]:
+    """按字节偏移增量读取某轮大模型思考 / 正文全文（只读）。"""
+    from pipeline.aspire.live_stream import read_stream
+
+    if not isinstance(run_id, str) or not RUN_ID_RE.fullmatch(run_id) or run_id.startswith("_"):
+        raise FileNotFoundError("运行记录编号无效")
+    base = _real_loop_root(root).resolve()
+    run_dir = (base / run_id).resolve()
+    if not run_dir.is_dir() or base not in run_dir.parents:
+        raise FileNotFoundError("真机运行记录不存在")
+    try:
+        rnd_i = int(rnd)
+        r_i = int(r_off or 0)
+        c_i = int(c_off or 0)
+    except (TypeError, ValueError) as exc:
+        raise FileNotFoundError("轮次或偏移参数无效") from exc
+    if not 1 <= rnd_i <= 99:
+        raise FileNotFoundError("轮次参数无效")
+    return read_stream(run_dir, rnd_i, r_i, c_i)
+
+
 def read_run_image(root: Path, run_id: str, rel_path: str) -> tuple[bytes, str]:
     if run_id == "_latest_snapshot":
         base = (_real_loop_root(root) / "_latest_snapshot").resolve()
@@ -351,54 +492,60 @@ def read_run_image(root: Path, run_id: str, rel_path: str) -> tuple[bytes, str]:
 
 def job_status() -> dict[str, Any]:
     with STATE_LOCK:
-        return {k: v for k, v in JOB_STATE.items() if k != "stop_file"} | {"events": list(JOB_STATE["events"])}
+        return (
+            {k: v for k, v in JOB_STATE.items() if k not in ("stop_file", "guidance_file")}
+            | {"events": list(JOB_STATE["events"]), "pending_guidance": list(JOB_STATE.get("pending_guidance") or [])}
+        )
 
 
 def list_reflection_memory(root: Path) -> list[dict[str, Any]]:
-    path = root / DEFAULT_MEMORY_PATH
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(data, list):
-            return [x for x in data if isinstance(x, dict) and x.get("lesson")]
-    except (OSError, ValueError):
-        pass
-    return []
+    return ReflectionMemoryStore(root / DEFAULT_MEMORY_PATH).load()
 
 
-def save_reflection_memory_list(root: Path, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    path = root / DEFAULT_MEMORY_PATH
-    path.parent.mkdir(parents=True, exist_ok=True)
-    trimmed = items[:30]
-    path.write_text(json.dumps(trimmed, ensure_ascii=False, indent=2), encoding="utf-8")
-    return trimmed
+def list_reflection_changelog(root: Path, limit: int = 30) -> list[dict[str, Any]]:
+    return ReflectionMemoryStore(root / DEFAULT_MEMORY_PATH).load_changelog(limit=limit)
 
 
 def add_reflection_memory(root: Path, body: dict[str, Any]) -> list[dict[str, Any]]:
     lesson = str(body.get("lesson") or "").strip()
-    if not 4 <= len(lesson) <= 300:
-        raise ValueError("经验教训须为 4–300 个字符")
-    root_cause = str(body.get("root_cause") or "").strip()[:240]
-    task_tag = str(body.get("task_tag") or "人工补充").strip()[:60]
-    items = list_reflection_memory(root)
-    if not any(str(it.get("lesson", "")).strip() == lesson for it in items):
-        items.insert(
-            0,
-            {
-                "id": f"mem_{int(time.time() * 1000)}_{len(items)}",
-                "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                "task_tag": task_tag,
-                "root_cause": root_cause,
-                "lesson": lesson,
-                "source": "human",
-            },
-        )
-    return save_reflection_memory_list(root, items)
+    if not 4 <= len(lesson) <= 320:
+        raise ValueError("经验教训须为 4–320 个字符")
+    store = ReflectionMemoryStore(root / DEFAULT_MEMORY_PATH)
+    store.add_lesson(
+        lesson,
+        root_cause=str(body.get("root_cause") or "").strip()[:240],
+        task_tag=str(body.get("task_tag") or "人工铁律").strip()[:60],
+        source="human",
+        topic=str(body.get("topic") or "general"),
+        trigger=str(body.get("trigger") or ""),
+        status="verified",
+    )
+    return store.load()
+
+
+def update_reflection_memory(root: Path, body: dict[str, Any]) -> list[dict[str, Any]]:
+    lid = str(body.get("id") or "").strip()
+    if not lid:
+        raise ValueError("缺少记忆条目 ID")
+    store = ReflectionMemoryStore(root / DEFAULT_MEMORY_PATH)
+    updated = store.update_lesson(
+        lid,
+        lesson=body.get("lesson") if "lesson" in body else None,
+        trigger=body.get("trigger") if "trigger" in body else None,
+        topic=body.get("topic") if "topic" in body else None,
+        status=body.get("status") if "status" in body else None,
+        reason=str(body.get("reason") or "人工审校更新"),
+        actor="human",
+    )
+    if updated is None:
+        raise ValueError("指定的记忆条目不存在")
+    return store.load()
 
 
 def delete_reflection_memory(root: Path, lesson_id: str) -> list[dict[str, Any]]:
     lid = str(lesson_id or "").strip()
-    items = [it for it in list_reflection_memory(root) if it.get("id") != lid]
-    return save_reflection_memory_list(root, items)
+    store = ReflectionMemoryStore(root / DEFAULT_MEMORY_PATH)
+    return store.delete_lesson(lid, actor="human", reason="人工删除")
 
 
 def overview(root: Path, selected_robot: dict[str, Any] | None) -> dict[str, Any]:
@@ -422,6 +569,7 @@ def overview(root: Path, selected_robot: dict[str, Any] | None) -> dict[str, Any
         "job": job_status(),
         "runs": list_real_runs(root),
         "memory": list_reflection_memory(root),
+        "memory_changelog": list_reflection_changelog(root),
     }
 
 
@@ -438,7 +586,16 @@ def capture_readonly_snapshot(root: Path, selected_robot: dict[str, Any] | None)
     remote_cmd = (
         f"bash -lc {shlex.quote(ros_setup + ' && python3 -c ' + shlex.quote(f'import base64; exec(base64.b64decode({script_b64!r}).decode())'))}"
     )
-    proc = subprocess.run([*ssh_cmd, remote_cmd], capture_output=True, text=True, timeout=25, env=ssh_env)
+    cam_data = _read_json_safe(root / DEFAULT_CAMERA_CAL_PATH)
+    stdin_cal = json.dumps(cam_data, ensure_ascii=False) if isinstance(cam_data, dict) else "{}"
+    proc = subprocess.run(
+        [*ssh_cmd, remote_cmd],
+        input=stdin_cal,
+        capture_output=True,
+        text=True,
+        timeout=25,
+        env=ssh_env,
+    )
     if proc.returncode != 0:
         raise RuntimeError(f"下位机只读体检失败：{(proc.stderr or proc.stdout).strip()[-500:]}")
     marker = "__ASPIRE_SNAP__"
@@ -446,6 +603,24 @@ def capture_readonly_snapshot(root: Path, selected_robot: dict[str, Any] | None)
     if idx < 0:
         raise RuntimeError(f"下位机未返回体检数据：{proc.stdout[-400:]}")
     data = json.loads(proc.stdout[idx + len(marker) :].strip())
+
+    live_tbl = data.get("live_table_z")
+    if isinstance(live_tbl, dict) and live_tbl.get("live_measured") and live_tbl.get("table_z_m") is not None:
+        live_payload = {
+            "table_z_base_m": round(float(live_tbl["table_z_m"]), 5),
+            "calibrated_table_z_m": round(float(live_tbl.get("calibrated_table_z_m", live_tbl["table_z_m"])), 5),
+            "delta_mm": round(float(live_tbl.get("delta_mm", 0.0)), 2),
+            "table_std_mm": round(float(live_tbl.get("std_mm", 0.0)), 2),
+            "inliers": int(live_tbl.get("inliers", 0)),
+            "source": "readonly_snapshot",
+            "measured_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "updated_utc": datetime.now(timezone.utc).isoformat(),
+        }
+        lt_path = root / DEFAULT_LIVE_TABLE_PATH
+        lt_path.parent.mkdir(parents=True, exist_ok=True)
+        lt_tmp = lt_path.with_suffix(".json.tmp")
+        lt_tmp.write_text(json.dumps(live_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        lt_tmp.replace(lt_path)
 
     snap_dir = _real_loop_root(root) / "_latest_snapshot"
     snap_dir.mkdir(parents=True, exist_ok=True)
@@ -479,6 +654,7 @@ def capture_readonly_snapshot(root: Path, selected_robot: dict[str, Any] | None)
         "image_url": f"/api/aspire/real/image?run=_latest_snapshot&path=head_rgb_upright.jpg&t={stamp}" if has_img else None,
         "wrist_left_url": f"/api/aspire/real/image?run=_latest_snapshot&path=wrist_left.jpg&t={stamp}" if has_wl else None,
         "wrist_right_url": f"/api/aspire/real/image?run=_latest_snapshot&path=wrist_right.jpg&t={stamp}" if has_wr else None,
+        "calibration": calibration_summary(root),
     }
     (snap_dir / "snapshot.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     with STATE_LOCK:
@@ -486,11 +662,13 @@ def capture_readonly_snapshot(root: Path, selected_robot: dict[str, Any] | None)
     return summary
 
 
-def stop_real_loop() -> dict[str, Any]:
+def stop_real_loop(body: dict[str, Any] | None = None) -> dict[str, Any]:
+    abort_thinking = isinstance(body, dict) and body.get("abort_thinking") is True
+    proc_to_terminate: subprocess.Popen[str] | None = None
     with STATE_LOCK:
         if JOB_STATE["status"] == "running":
             JOB_STATE["stop_requested"] = True
-            JOB_STATE["message"] = "已请求安全停止：等待当前阶段收尾后中止下一轮。"
+            stage = str(JOB_STATE.get("stage") or "")
             sf = JOB_STATE.get("stop_file")
             if sf:
                 try:
@@ -498,6 +676,22 @@ def stop_real_loop() -> dict[str, Any]:
                     Path(sf).write_text("stop", encoding="utf-8")
                 except OSError:
                     pass
+            if abort_thinking and stage in _MOTION_STAGES:
+                msg = "机械臂正在运动，已拒绝强制中断；已切换为安全停止，将在本轮动作平稳收尾后中止。"
+            elif abort_thinking:
+                msg = "正在立即中断模型思考并停止任务（机器人未运动）…"
+                if _ACTIVE_SUBPROC is not None and _ACTIVE_SUBPROC.poll() is None:
+                    proc_to_terminate = _ACTIVE_SUBPROC
+            else:
+                msg = "已请求安全停止：等待当前阶段收尾后中止下一轮。"
+            JOB_STATE["message"] = msg
+            JOB_STATE["events"].append({"time": datetime.now().strftime("%H:%M:%S"), "stage": "stopping", "message": msg})
+            JOB_STATE["events"] = JOB_STATE["events"][-40:]
+    if proc_to_terminate is not None:
+        try:
+            proc_to_terminate.terminate()
+        except OSError:
+            pass
     return job_status()
 
 
@@ -544,6 +738,7 @@ def start_real_loop(root: Path, selected_robot: dict[str, Any] | None, body: dic
     run_id = datetime.now().strftime("web_%Y%m%d_%H%M%S") + ("_dry" if dry_run else "_live")
     run_dir = _real_loop_root(root) / run_id
     stop_file = run_dir / ".stop_requested"
+    guidance_file = run_dir / ".human_guidance.jsonl"
 
     with STATE_LOCK:
         if JOB_STATE["status"] == "running":
@@ -563,24 +758,36 @@ def start_real_loop(root: Path, selected_robot: dict[str, Any] | None, body: dic
             error="",
             stop_requested=False,
             stop_file=str(stop_file),
+            guidance_file=str(guidance_file),
+            pending_guidance=[],
             started_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             finished_at=None,
         )
 
     def _record_event(ev: dict[str, Any]) -> None:
         with STATE_LOCK:
-            JOB_STATE["stage"] = ev.get("stage", JOB_STATE["stage"])
+            stage = ev.get("stage", JOB_STATE["stage"])
+            JOB_STATE["stage"] = stage
             if "round" in ev:
                 JOB_STATE["round"] = int(ev["round"])
-            JOB_STATE["message"] = str(ev.get("message", ""))
-            JOB_STATE["events"].append(
-                {
-                    "time": datetime.now().strftime("%H:%M:%S"),
-                    "stage": ev.get("stage", "info"),
-                    "message": str(ev.get("message", "")),
-                }
-            )
-            JOB_STATE["events"] = JOB_STATE["events"][-40:]
+            if stage == "guidance_consumed":
+                done_ids = set(ev.get("consumed_ids") or [])
+                if done_ids:
+                    JOB_STATE["pending_guidance"] = [
+                        g for g in (JOB_STATE.get("pending_guidance") or []) if g.get("id") not in done_ids
+                    ]
+            msg = str(ev.get("message", ""))
+            JOB_STATE["message"] = msg
+            entry = {
+                "time": datetime.now().strftime("%H:%M:%S"),
+                "stage": stage,
+                "message": msg,
+            }
+            if ev.get("replace_last") and JOB_STATE["events"] and JOB_STATE["events"][-1].get("stage") == stage:
+                JOB_STATE["events"][-1] = entry
+            else:
+                JOB_STATE["events"].append(entry)
+                JOB_STATE["events"] = JOB_STATE["events"][-40:]
 
     def _worker() -> None:
         try:
@@ -606,6 +813,7 @@ def start_real_loop(root: Path, selected_robot: dict[str, Any] | None, body: dic
                         dry_run=dry_run,
                         stop_check=lambda: bool(JOB_STATE["stop_requested"]),
                         on_event=_record_event,
+                        guidance_file=guidance_file,
                     )
                 else:
                     from pipeline.aspire.real_agent_loop import run_general_multimodal_aspire_loop
@@ -622,6 +830,7 @@ def start_real_loop(root: Path, selected_robot: dict[str, Any] | None, body: dic
                         dry_run=dry_run,
                         stop_check=lambda: bool(JOB_STATE["stop_requested"]),
                         on_event=_record_event,
+                        guidance_file=guidance_file,
                     )
             else:
                 assert uv_bin is not None
@@ -662,6 +871,8 @@ def start_real_loop(root: Path, selected_robot: dict[str, Any] | None, body: dic
                     str(run_dir),
                     "--stop-file",
                     str(stop_file),
+                    "--guidance-file",
+                    str(guidance_file),
                     "--robot-xml",
                     str(robot_xml),
                     "--hand-xml",
@@ -673,6 +884,7 @@ def start_real_loop(root: Path, selected_robot: dict[str, Any] | None, body: dic
                     selected_robot,
                     extra={"PYTHONPATH": f"{root}:{root / '.venv/aspire-upstream/src'}"},
                 )
+                global _ACTIVE_SUBPROC
                 proc = subprocess.Popen(
                     cmd,
                     cwd=root,
@@ -681,24 +893,34 @@ def start_real_loop(root: Path, selected_robot: dict[str, Any] | None, body: dic
                     stderr=subprocess.STDOUT,
                     text=True,
                 )
+                with STATE_LOCK:
+                    _ACTIVE_SUBPROC = proc
                 tail_lines: list[str] = []
                 assert proc.stdout is not None
-                for raw_line in proc.stdout:
-                    line = raw_line.strip()
-                    if not line:
-                        continue
-                    if line.startswith("__ASPIRE_EVENT__"):
-                        try:
-                            _record_event(json.loads(line[len("__ASPIRE_EVENT__") :]))
+                try:
+                    for raw_line in proc.stdout:
+                        line = raw_line.strip()
+                        if not line:
                             continue
-                        except ValueError:
-                            pass
-                    tail_lines.append(line)
-                    tail_lines = tail_lines[-20:]
-                rc = proc.wait()
-                if rc != 0:
+                        if line.startswith("__ASPIRE_EVENT__"):
+                            try:
+                                _record_event(json.loads(line[len("__ASPIRE_EVENT__") :]))
+                                continue
+                            except ValueError:
+                                pass
+                        tail_lines.append(line)
+                        tail_lines = tail_lines[-20:]
+                    rc = proc.wait()
+                finally:
+                    with STATE_LOCK:
+                        if _ACTIVE_SUBPROC is proc:
+                            _ACTIVE_SUBPROC = None
+                if rc != 0 and not JOB_STATE.get("stop_requested"):
                     raise RuntimeError("\n".join(tail_lines) or f"子进程退出码 {rc}")
-                summary = _read_json_safe(run_dir / "run_summary.json") or {"status": "finished", "rounds_executed": 0}
+                summary = _read_json_safe(run_dir / "run_summary.json") or {
+                    "status": "stopped_by_user" if JOB_STATE.get("stop_requested") else "finished",
+                    "rounds_executed": JOB_STATE.get("round", 0),
+                }
 
             with STATE_LOCK:
                 JOB_STATE["status"] = "finished"
@@ -706,6 +928,32 @@ def start_real_loop(root: Path, selected_robot: dict[str, Any] | None, body: dic
                 JOB_STATE["message"] = f"运行结束（{summary.get('status')}），共执行 {summary.get('rounds_executed', 0)} 轮。"
                 JOB_STATE["finished_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         except Exception as exc:
+            # 兜底：若子进程或闭环在写最终状态前异常退出，确保 run_summary.json 不滞留在 running
+            try:
+                s_path = run_dir / "run_summary.json"
+                s_data = _read_json_safe(s_path)
+                if isinstance(s_data, dict) and s_data.get("status") == "running":
+                    s_data["status"] = "failed"
+                    s_data["error"] = str(exc)
+                    hist = s_data.get("history")
+                    if isinstance(hist, list) and hist and isinstance(hist[-1], dict) and hist[-1].get("in_progress"):
+                        for k in (
+                            "in_progress",
+                            "live_stage",
+                            "live_status_text",
+                            "live_reasoning_chars",
+                            "live_content_chars",
+                            "live_segment",
+                            "live_max_segments",
+                            "live_reasoning_tail",
+                        ):
+                            hist[-1].pop(k, None)
+                        hist[-1]["error"] = str(exc)
+                    tmp_path = run_dir / "run_summary.json.tmp"
+                    tmp_path.write_text(json.dumps(s_data, ensure_ascii=False, indent=2), encoding="utf-8")
+                    tmp_path.replace(s_path)
+            except OSError:
+                pass
             with STATE_LOCK:
                 JOB_STATE["status"] = "failed"
                 JOB_STATE["stage"] = "error"
@@ -816,6 +1064,38 @@ def run_arm_posture(root: Path, selected_robot: dict[str, Any] | None, body: dic
     return job_status()
 
 
+def enqueue_live_guidance(body: dict[str, Any]) -> dict[str, Any]:
+    """在多轮 ASPIRE 任务执行期间追加人工引导 Prompt，将在模型下一次思考时自动注入。"""
+    text = str(body.get("text") or "").strip()
+    if not 1 <= len(text) <= 600:
+        raise ValueError("实时引导内容须为 1–600 个字符")
+    with STATE_LOCK:
+        if JOB_STATE["status"] != "running" or JOB_STATE.get("kind") != "aspire_loop":
+            raise ValueError("当前没有正在运行的 ASPIRE 任务；未启动前可直接修改上方主任务指令")
+        gfile_str = JOB_STATE.get("guidance_file")
+        if not gfile_str:
+            raise ValueError("当前任务未启用实时引导通道")
+        entry = {
+            "id": f"guide_{int(time.time() * 1000)}_{len(JOB_STATE.get('pending_guidance') or [])}",
+            "time": datetime.now().strftime("%H:%M:%S"),
+            "text": text,
+        }
+        gpath = Path(gfile_str)
+        gpath.parent.mkdir(parents=True, exist_ok=True)
+        with gpath.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        JOB_STATE.setdefault("pending_guidance", []).append(entry)
+        JOB_STATE["events"].append(
+            {
+                "time": entry["time"],
+                "stage": "guidance",
+                "message": f"已添加实时引导（将在模型下次思考生效）：{text}",
+            }
+        )
+        JOB_STATE["events"] = JOB_STATE["events"][-40:]
+    return job_status()
+
+
 def update_hand_calibration(root: Path, body: dict[str, Any]) -> dict[str, Any]:
     """重置或带硬限幅微调手部标定参数（与 HandCalibrationParams 限幅一致，零重型依赖）。"""
     hand_path = root / DEFAULT_HAND_CAL_PATH
@@ -824,7 +1104,7 @@ def update_hand_calibration(root: Path, body: dict[str, Any]) -> dict[str, Any]:
             "left_pinch_local": list(DEFAULT_PINCH_LOCAL["left"]),
             "right_pinch_local": list(DEFAULT_PINCH_LOCAL["right"]),
             "surface_ray_offset_m": 0.026,
-            "grasp_z_above_table_m": 0.020,
+            "grasp_z_above_table_m": 0.015,
             "history": [],
         }
         _save_hand_cal_dict(hand_path, cal)
@@ -861,3 +1141,360 @@ def update_hand_calibration(root: Path, body: dict[str, Any]) -> dict[str, Any]:
     cal["history"] = [*cal.get("history", []), entry][-30:]
     _save_hand_cal_dict(hand_path, cal)
     return calibration_summary(root)
+
+
+# --- 相机外参 3+3 解耦标定 / 6 图点选 / 质量验收 / 备份回滚工具 ---
+
+
+def _resolve_capture_dir(root: Path, capture_id: str) -> Path:
+    cid = str(capture_id or "").strip()
+    if not CAPTURE_ID_RE.fullmatch(cid):
+        raise FileNotFoundError(f"无效的标定采集编号：{cid}")
+    base = _real_loop_root(root).resolve()
+    cal_dir = (base / cid / "bimanual_cal").resolve()
+    if not cal_dir.is_dir() or base not in cal_dir.parents or not (cal_dir / "cal_meta.json").is_file():
+        raise FileNotFoundError(f"标定采集目录不存在：{cid}")
+    return cal_dir
+
+
+def _compact_cam_cal(data: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(data, dict) or not isinstance(data.get("camera_to_base"), list):
+        return None
+    t_mat = data["camera_to_base"]
+    pos = None
+    try:
+        pos = [round(float(t_mat[0][3]), 4), round(float(t_mat[1][3]), 4), round(float(t_mat[2][3]), 4)]
+    except Exception:
+        pos = None
+    return {
+        "method": data.get("method", ""),
+        "arm_mode": data.get("arm_mode", ""),
+        "depth_scale": data.get("depth_scale"),
+        "table_z_base_m": data.get("table_z_base_m"),
+        "trusted_table_z_m": data.get("trusted_table_z_m"),
+        "table_std_mm": data.get("table_std_mm"),
+        "table_normal_tilt_deg": data.get("table_normal_tilt_deg"),
+        "pitch_down_deg": data.get("pitch_down_deg"),
+        "yaw_deg": data.get("yaw_deg"),
+        "roll_deg": data.get("roll_deg"),
+        "pos_in_base": pos,
+        "head_rad": data.get("head_rad"),
+        "updated_utc": data.get("updated_utc"),
+        "quality_report": data.get("quality_report"),
+    }
+
+
+def list_bimanual_captures(root: Path) -> list[dict[str, Any]]:
+    base = _real_loop_root(root)
+    if not base.is_dir():
+        return []
+    out: list[tuple[float, dict[str, Any]]] = []
+    for meta_p in base.glob("*/round_*/bimanual_cal/cal_meta.json"):
+        cal_dir = meta_p.parent
+        round_dir = cal_dir.parent
+        run_dir = round_dir.parent
+        cid = f"{run_dir.name}/{round_dir.name}"
+        if not CAPTURE_ID_RE.fullmatch(cid):
+            continue
+        meta = _read_json_safe(meta_p) or {}
+        caps = [c for c in (meta.get("captures") or []) if str(c.get("tag") or "").startswith("cal_")]
+        kps_saved = _read_json_safe(cal_dir / "clicked_keypoints.json")
+        n_kps = len(kps_saved.get("keypoints") or []) if isinstance(kps_saved, dict) else 0
+        mtime = meta_p.stat().st_mtime
+        out.append((
+            mtime,
+            {
+                "id": cid,
+                "run_id": run_dir.name,
+                "round": round_dir.name,
+                "captured_at": datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M:%S"),
+                "n_poses": len(caps),
+                "n_clicked_keypoints": n_kps,
+                "head_rad": caps[0].get("head_rad") if caps else None,
+            },
+        ))
+    out.sort(key=lambda item: item[0], reverse=True)
+    return [item[1] for item in out[:20]]
+
+
+def calibration_tool_state(root: Path) -> dict[str, Any]:
+    cam_path = root / DEFAULT_CAMERA_CAL_PATH
+    cand_path = root / DEFAULT_CANDIDATE_CAL_PATH
+    cur_data = _read_json_safe(cam_path)
+    cand_data = _read_json_safe(cand_path)
+    backup_dir = cam_path.parent / "backups"
+    backups: list[dict[str, Any]] = []
+    if backup_dir.is_dir():
+        for bp in sorted(backup_dir.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+            bd = _read_json_safe(bp) or {}
+            backups.append({
+                "name": bp.name,
+                "mtime": datetime.fromtimestamp(bp.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+                "depth_scale": bd.get("depth_scale"),
+                "table_z_base_m": bd.get("table_z_base_m"),
+                "pitch_down_deg": bd.get("pitch_down_deg"),
+                "yaw_deg": bd.get("yaw_deg"),
+                "method": bd.get("method", ""),
+            })
+    # 默认参考桌高（优先读当前/候选中有效 trusted_table_z_m，否则 0.135 m = 0.4245 - 0.29）
+    ref_z = 0.135
+    for src in (cand_data, cur_data):
+        if isinstance(src, dict):
+            raw = src.get("trusted_table_z_m")
+            if raw is not None and 0.02 <= float(raw) <= 0.25:
+                ref_z = float(raw)
+                break
+    cmp_img = cam_path.parent / "candidate_compare.jpg"
+    proof_img = cam_path.parent / "candidate_proof.jpg"
+    stamp = int(cmp_img.stat().st_mtime) if cmp_img.is_file() else int(time.time())
+    return {
+        "captures": list_bimanual_captures(root),
+        "backups": backups[:20],
+        "current": _compact_cam_cal(cur_data),
+        "candidate": _compact_cam_cal(cand_data),
+        "candidate_capture_id": cand_data.get("source_capture_id") if isinstance(cand_data, dict) else None,
+        "compare_image_url": f"/api/aspire/real/calibration/image?id=_cal_artifacts&file=candidate_compare.jpg&t={stamp}" if cmp_img.is_file() else None,
+        "proof_image_url": f"/api/aspire/real/calibration/image?id=_cal_artifacts&file=candidate_proof.jpg&t={stamp}" if proof_img.is_file() else None,
+        "default_table_z_m": round(ref_z, 4),
+        "default_shoulder_to_table_cm": round((SHOULDER_Z_IN_BASE_M - ref_z) * 100.0, 1),
+        "shoulder_z_in_base_m": SHOULDER_Z_IN_BASE_M,
+    }
+
+
+def load_bimanual_capture(root: Path, capture_id: str) -> dict[str, Any]:
+    cal_dir = _resolve_capture_dir(root, capture_id)
+    meta = _read_json_safe(cal_dir / "cal_meta.json") or {}
+    saved_kps = _read_json_safe(cal_dir / "clicked_keypoints.json")
+    kps = list(saved_kps.get("keypoints") or []) if isinstance(saved_kps, dict) else []
+    poses: list[dict[str, Any]] = []
+    for cap in meta.get("captures") or []:
+        tag = str(cap.get("tag") or "")
+        if not tag.startswith("cal_"):
+            continue
+        rgb_name = f"{tag}_head_rgb.jpg"
+        if not (cal_dir / rgb_name).is_file():
+            continue
+        poses.append({
+            "tag": tag,
+            "arm": "left" if tag.startswith("cal_l") else "right",
+            "head_rad": cap.get("head_rad"),
+            "image_url": f"/api/aspire/real/calibration/image?id={capture_id}&file={rgb_name}&upright=1",
+        })
+    return {
+        "capture_id": capture_id,
+        "width": int((meta.get("depth_shape") or [480, 640])[1]),
+        "height": int((meta.get("depth_shape") or [480, 640])[0]),
+        "poses": poses,
+        "keypoints": kps,
+    }
+
+
+def read_calibration_image(root: Path, capture_id: str, filename: str, *, upright: bool = False) -> tuple[bytes, str]:
+    if not CAL_FILE_RE.fullmatch(str(filename or "")):
+        raise FileNotFoundError("图像文件名无效")
+    if capture_id == "_cal_artifacts":
+        base = (root / DEFAULT_CAMERA_CAL_PATH).parent.resolve()
+        target = (base / filename).resolve()
+    else:
+        base = _resolve_capture_dir(root, capture_id).resolve()
+        target = (base / filename).resolve()
+    if not target.is_file() or base not in target.parents:
+        raise FileNotFoundError("标定图像不存在")
+    mime = "image/png" if target.suffix.lower() == ".png" else "image/jpeg"
+    if not upright:
+        return target.read_bytes(), mime
+    try:
+        import io
+        from PIL import Image as PILImage
+
+        buf = io.BytesIO()
+        with PILImage.open(target) as im:
+            im.convert("RGB").rotate(180).save(buf, format="JPEG", quality=92)
+        return buf.getvalue(), "image/jpeg"
+    except Exception:
+        return target.read_bytes(), mime
+
+
+def solve_calibration_candidate(root: Path, body: dict[str, Any]) -> dict[str, Any]:
+    """用 3+3 解耦求解器离线生成候选外参 + 质量验收报告 + 三份外参叠加对比图（绝不覆盖生效外参）。"""
+    capture_id = str(body.get("capture_id") or "").strip()
+    cal_dir = _resolve_capture_dir(root, capture_id)
+    arm_mode = str(body.get("arm_mode") or "both").strip().lower()
+    if arm_mode not in ("both", "left", "right"):
+        raise ValueError("arm_mode 仅支持 both / left / right")
+    fixed_scale = float(body.get("fixed_depth_scale", 1.0))
+    if not (0.85 <= fixed_scale <= 1.20):
+        raise ValueError("fixed_depth_scale 须在 0.85 ~ 1.20 之间")
+
+    table_z_ref: float | None = None
+    if body.get("table_z_ref_m") not in (None, ""):
+        table_z_ref = float(body["table_z_ref_m"])
+    elif body.get("shoulder_to_table_cm") not in (None, ""):
+        table_z_ref = SHOULDER_Z_IN_BASE_M - float(body["shoulder_to_table_cm"]) / 100.0
+    if table_z_ref is not None and not (0.02 <= table_z_ref <= 0.25):
+        raise ValueError(f"计算得到的桌面高度 {table_z_ref:.4f} m 超出合理物理范围 [0.02, 0.25] m")
+
+    raw_kps = body.get("keypoints")
+    keypoints = [kp for kp in raw_kps if isinstance(kp, dict)] if isinstance(raw_kps, list) else []
+    (cal_dir / "clicked_keypoints.json").write_text(
+        json.dumps({"updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "keypoints": keypoints}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+    robot_xml = root / ".venv/kuavo-assets/xml/biped_s45.xml"
+    hand_xml = root / ".venv/kuavo-hand-s49/xml/biped_s49.xml"
+    if not robot_xml.is_file() or not hand_xml.is_file():
+        raise ValueError("本机缺少 Kuavo 运动学 XML 模型（.venv/kuavo-assets 或 .venv/kuavo-hand-s49）")
+    if not _has_inprocess_runtime():
+        raise RuntimeError("当前 Web 进程缺少 mujoco/scipy/cv2，请使用 uv run 依赖环境启动 web/server.py")
+
+    from pipeline.aspire.handeye_calibration import (
+        render_calibration_comparison_grid,
+        solve_bimanual_calibration_from_dir,
+    )
+    from pipeline.aspire.kuavo_real_aspire import KuavoKinematicsSolver
+
+    cam_path = root / DEFAULT_CAMERA_CAL_PATH
+    cand_path = root / DEFAULT_CANDIDATE_CAL_PATH
+    proof_path = cam_path.parent / "candidate_proof.jpg"
+    cmp_path = cam_path.parent / "candidate_compare.jpg"
+
+    kin = KuavoKinematicsSolver(robot_xml, hand_xml)
+    cand = solve_bimanual_calibration_from_dir(
+        cal_dir,
+        kin,
+        output_json=cam_path,
+        proof_image_path=proof_path,
+        table_z_ref_m=table_z_ref,
+        fixed_depth_scale=fixed_scale,
+        keypoints=keypoints if len(keypoints) >= 3 else None,
+        arm_mode=arm_mode,
+        write_output=False,
+        enforce_quality_gate=False,
+    )
+    cand["source_capture_id"] = capture_id
+    cand["clicked_keypoints"] = keypoints
+    cand_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cand_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(cand, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(cand_path)
+
+    cur_data = _read_json_safe(cam_path)
+    old_data = None
+    backup_dir = cam_path.parent / "backups"
+    if backup_dir.is_dir():
+        bps = sorted(backup_dir.glob("head_camera_to_base_calibrated_*.json"))
+        if bps:
+            old_data = _read_json_safe(bps[0])
+    render_calibration_comparison_grid(
+        cal_dir,
+        kin,
+        candidate_cal=cand,
+        current_cal=cur_data,
+        old_cal=old_data,
+        keypoints=keypoints,
+        out_path=cmp_path,
+    )
+    state = calibration_tool_state(root)
+    state["calibration"] = calibration_summary(root)
+    return state
+
+
+def apply_calibration_candidate(root: Path, body: dict[str, Any]) -> dict[str, Any]:
+    """将已确认的候选外参覆盖写入生效文件（覆盖前自动备份旧外参）。"""
+    cam_path = root / DEFAULT_CAMERA_CAL_PATH
+    cand_path = root / DEFAULT_CANDIDATE_CAL_PATH
+    cand = _read_json_safe(cand_path)
+    if not cand or "camera_to_base" not in cand:
+        raise ValueError("尚未生成候选外参，请先点击「离线解算候选外参」")
+    qrep = cand.get("quality_report") or {}
+    if qrep and qrep.get("passed") is False and body.get("force") is not True:
+        fails = "；".join(qrep.get("failures") or ["未通过质量门禁"])
+        raise ValueError(f"候选外参未通过自动质量验收：{fails}（如确认仅用单臂或已核验叠加图，请勾选强制启用）")
+
+    from pipeline.aspire.handeye_calibration import write_camera_calibration_with_backup
+
+    write_camera_calibration_with_backup(cand, cam_path, source="manual_candidate_apply")
+    state = calibration_tool_state(root)
+    state["calibration"] = calibration_summary(root)
+    return state
+
+
+def rollback_camera_calibration(root: Path, body: dict[str, Any]) -> dict[str, Any]:
+    """一键回滚到历史备份外参（回滚前同样备份当前文件）。"""
+    backup_name = str(body.get("backup_name") or "").strip()
+    if not backup_name:
+        raise ValueError("请选择要回滚的外参备份文件")
+    from pipeline.aspire.handeye_calibration import rollback_calibration_backup
+
+    rollback_calibration_backup(backup_name, camera_cal_path=root / DEFAULT_CAMERA_CAL_PATH)
+    state = calibration_tool_state(root)
+    state["calibration"] = calibration_summary(root)
+    return state
+
+
+def start_bimanual_capture_job(root: Path, selected_robot: dict[str, Any] | None, body: dict[str, Any]) -> dict[str, Any]:
+    """在人工 3 项安全确认后，采集一套新的 6 姿态双臂标定数据（仅采图落盘，绝不自动覆盖生效外参）。"""
+    if body.get("confirmed") is not True:
+        raise ValueError("真机 6 姿态标定采图必须先通过现场安全确认勾选")
+    ssh_cmd = robot_ssh.ssh_args(selected_robot)
+    ssh_env = robot_ssh.ssh_env(selected_robot)
+    robot_xml = root / ".venv/kuavo-assets/xml/biped_s45.xml"
+    hand_xml = root / ".venv/kuavo-hand-s49/xml/biped_s49.xml"
+    if not robot_xml.is_file() or not hand_xml.is_file():
+        raise ValueError("本机缺少 Kuavo 运动学 XML 模型")
+    if not _has_inprocess_runtime():
+        raise ValueError("当前 Web 进程缺少 mujoco/scipy/cv2，请使用 uv run 环境启动服务")
+
+    run_id = datetime.now().strftime("cal_%Y%m%d_%H%M%S")
+    cal_dir = _real_loop_root(root) / run_id / "round_01/bimanual_cal"
+
+    with STATE_LOCK:
+        if JOB_STATE["status"] == "running":
+            raise ValueError("已有真机任务在运行，请等待完成")
+        JOB_STATE.update(
+            status="running",
+            kind="bimanual_capture",
+            run_id=run_id,
+            dry_run=False,
+            task_prompt="双臂 6 点直腕高空标定采图（仅采图，人工审核后再启用）",
+            arm="both",
+            round=1,
+            max_rounds=1,
+            stage="calibrating",
+            message="正在下位机执行 6 点直腕高空双臂采图（完成后自动回垂，不覆盖现有外参）…",
+            events=[{"time": datetime.now().strftime("%H:%M:%S"), "stage": "calibrating", "message": f"开始采集 {run_id}/round_01"}],
+            error="",
+            stop_requested=False,
+            stop_file=None,
+            started_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            finished_at=None,
+        )
+
+    def _worker() -> None:
+        try:
+            from pipeline.aspire.handeye_calibration import build_bimanual_calibration_plan
+            from pipeline.aspire.kuavo_real_aspire import KuavoKinematicsSolver
+            from pipeline.aspire.real_robot_runner import SSHRealRobotBackend
+
+            kin = KuavoKinematicsSolver(robot_xml, hand_xml)
+            plan = build_bimanual_calibration_plan(kin)
+            backend = SSHRealRobotBackend(ssh_cmd, ssh_env=ssh_env)
+            backend.run_bimanual_calibration(plan, cal_dir)
+            with STATE_LOCK:
+                JOB_STATE["status"] = "finished"
+                JOB_STATE["stage"] = "done"
+                JOB_STATE["message"] = f"6 姿态采图完成（{run_id}/round_01），请在外参标定页点选关键点或离线解算候选外参。"
+                JOB_STATE["events"].append({"time": datetime.now().strftime("%H:%M:%S"), "stage": "done", "message": JOB_STATE["message"]})
+                JOB_STATE["finished_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        except Exception as exc:
+            with STATE_LOCK:
+                JOB_STATE["status"] = "failed"
+                JOB_STATE["stage"] = "error"
+                JOB_STATE["error"] = str(exc)
+                JOB_STATE["message"] = f"6 姿态采图失败：{exc}"
+                JOB_STATE["events"].append({"time": datetime.now().strftime("%H:%M:%S"), "stage": "error", "message": str(exc)})
+                JOB_STATE["finished_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    Thread(target=_worker, daemon=True).start()
+    return job_status()

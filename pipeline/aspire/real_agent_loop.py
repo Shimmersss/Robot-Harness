@@ -22,21 +22,34 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
+import socket
+import threading
+import time
 from typing import Any, Callable, Protocol
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, build_opener
+from urllib.request import Request
 
 import mujoco
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from scipy.optimize import least_squares
 
-from pipeline.aspire.agent_api import NoRedirect, model_settings
+from pipeline.aspire.agent_api import (
+    build_api_opener,
+    extract_http_error_detail,
+    model_reasoning_effort,
+    model_settings,
+    resolve_highest_reasoning_effort,
+)
+from pipeline.aspire.live_stream import LiveStreamWriter
+from pipeline.aspire.prompt_store import resolve_system_prompt
 from pipeline.aspire.handeye_calibration import (
+    CalibrationRejectedError,
     DEFAULT_CAMERA_CAL_PATH,
     DEFAULT_HAND_CAL_PATH,
     HandCalibrationParams,
     build_bimanual_calibration_plan,
+    save_live_table_z,
     solve_bimanual_calibration_from_dir,
 )
 from pipeline.aspire.kuavo_real_aspire import (
@@ -362,14 +375,14 @@ def plan_guarded_bimanual_grasp(
 
     limits = kin.arm_limits[arm]
     if arm == "left":
-        lo = np.maximum(limits[0, :5], np.array([-2.2, -0.05, -1.50, -2.5, -1.45]))
-        hi = np.minimum(limits[1, :5], np.array([1.2, 0.52, 0.60, -0.15, -0.25]))
-        seed_side = np.array([-0.50, 0.25, -0.35, -1.35, -0.95, 0.0, 0.0])
+        lo = np.maximum(limits[0, :5], np.array([-2.2, -0.05, -1.50, -2.5, -1.00]))
+        hi = np.minimum(limits[1, :5], np.array([1.2, 0.72, 0.60, -0.05, -0.25]))
+        seed_side = np.array([-0.55, 0.35, -0.65, -1.15, -0.78, 0.0, 0.0])
         seed_box = np.array([-1.35, 0.10, -1.25, -1.10, -0.35, 0.0, 0.0])
     else:
         lo = np.maximum(limits[0, :5], np.array([-2.2, -0.24, -0.60, -2.5, 0.25]))
-        hi = np.minimum(limits[1, :5], np.array([1.2, 0.20, 1.50, -0.15, 1.45]))
-        seed_side = np.array([-0.35, -0.22, 0.22, -1.48, 1.22, 0.0, 0.0])
+        hi = np.minimum(limits[1, :5], np.array([1.2, 0.20, 1.50, -0.05, 1.00]))
+        seed_side = np.array([-0.35, -0.22, 0.22, -1.48, 0.85, 0.0, 0.0])
         seed_box = np.array([-1.35, -0.15, 1.35, -1.22, 0.35, 0.0, 0.0])
 
     def _solve(tgt: np.ndarray, seed: np.ndarray, *, want_down: float = -0.10) -> tuple[np.ndarray, np.ndarray, float, float]:
@@ -379,13 +392,13 @@ def plan_guarded_bimanual_grasp(
             q7 = np.array([*q5, 0.0, 0.0], dtype=np.float64)
             pinch, _, r_mat, curl_nz, my = _fk(q7)
             fing_z = float(-r_mat[2, 2])
-            up_pen = max(0.0, fing_z) * 18.0
+            up_pen = max(0.0, fing_z) * 20.0
             wall_pen = max(0.0, my - 0.352) * 140.0 if arm == "right" else 0.0
             return np.concatenate(
                 [
-                    (pinch - tgt) * 150.0,
-                    np.array([(curl_nz - (-0.98)) * 7.0, (fing_z - want_down) * 4.0, up_pen, wall_pen]),
-                    (q5 - q0) * 0.08,
+                    (pinch - tgt) * 220.0,
+                    np.array([(curl_nz - (-0.98)) * 7.0, (fing_z - want_down) * 2.0, up_pen, wall_pen]),
+                    (q5 - q0) * 0.04,
                 ]
             )
 
@@ -480,17 +493,192 @@ def _parse_json_response(content: str) -> dict[str, Any]:
     return obj
 
 
+class UserStoppedError(RuntimeError):
+    """用户在模型流式思考或规划重试期间主动点击安全停止时抛出。"""
+
+
+def consume_guidance_queue(guidance_file: Path | None, cursor: dict[str, int]) -> list[dict[str, Any]]:
+    """消费本轮之前操作员新追加的实时引导（JSONL 文件队列），返回本次新增条目并推进游标。"""
+    if guidance_file is None or not Path(guidance_file).is_file():
+        return []
+    try:
+        lines = Path(guidance_file).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    start = int(cursor.get("lines", 0))
+    if start >= len(lines):
+        return []
+    out: list[dict[str, Any]] = []
+    for raw in lines[start:]:
+        s = raw.strip()
+        if not s:
+            continue
+        try:
+            obj = json.loads(s)
+            if isinstance(obj, dict) and str(obj.get("text") or "").strip():
+                out.append({
+                    "id": str(obj.get("id") or f"g_{start}"),
+                    "time": str(obj.get("time") or ""),
+                    "text": str(obj.get("text")).strip()[:600],
+                })
+        except ValueError:
+            out.append({"id": f"g_{start}", "time": "", "text": s[:600]})
+    cursor["lines"] = len(lines)
+    return out
+
+
+def _step_down_reasoning_effort(current: str | None) -> str | None:
+    """当上游接口不支持当前 reasoning_effort 枚举值时逐级回退。"""
+    if current == "very_high":
+        return "high"
+    chain = ("max", "xhigh", "high", None)
+    if current in chain:
+        idx = chain.index(current)
+        return chain[idx + 1] if idx + 1 < len(chain) else None
+    return None
+
+
+def _trim_reasoning_for_continuation(text: str, max_chars: int = 24000) -> str:
+    """保留思维链开头要点与最近尾部上下文，避免多次续想撑爆上下文窗口。"""
+    s = (text or "").strip()
+    if len(s) <= max_chars:
+        return s
+    head = s[:4000].rstrip()
+    tail = s[-(max_chars - 4050) :].lstrip()
+    return f"{head}\n\n...（中段已省略，以下为最近推理进度）...\n\n{tail}"
+
+
+def _read_chat_completion_response(
+    resp: Any,
+    *,
+    stream: bool,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
+    stop_check: Callable[[], bool] | None = None,
+) -> tuple[str, str, str]:
+    """统一读取 SSE 流式或常规 JSON Chat Completions 响应，返回 (content, reasoning, finish_reason)。"""
+    headers = getattr(resp, "headers", None)
+    ctype = ""
+    if headers is not None and hasattr(headers, "get"):
+        ctype = str(headers.get("Content-Type") or "").lower()
+
+    # 若服务端返回常规 JSON（或测试替身未提供行迭代），按非流式 JSON 解析
+    is_sse = stream and ("text/event-stream" in ctype or (not ctype and hasattr(resp, "__iter__")))
+    if not is_sse:
+        raw = resp.read(8 * 1024 * 1024).decode("utf-8", errors="replace")
+        parsed = json.loads(raw)
+        choice = parsed["choices"][0]
+        msg = choice.get("message") or {}
+        content = str(msg.get("content") or "")
+        reasoning = str(msg.get("reasoning_content") or msg.get("reasoning") or "")
+        finish = str(choice.get("finish_reason") or "")
+        return content, reasoning, finish
+
+    r_parts: list[str] = []
+    c_parts: list[str] = []
+    finish = ""
+    r_len = 0
+    c_len = 0
+    last_emit = 0.0
+    sent = {"r": 0, "c": 0}
+    non_sse_lines: list[str] = []
+    saw_sse = False
+
+    def _reasoning_tail(limit: int = 1200) -> str:
+        out: list[str] = []
+        n = 0
+        for part in reversed(r_parts):
+            out.append(part)
+            n += len(part)
+            if n >= limit:
+                break
+        return "".join(reversed(out))[-limit:]
+
+    def _emit_progress() -> None:
+        # 每次只携带上次以来新增的思考 / 正文片段，供闭环原样追加落盘、网页实时增量拉取
+        r_delta = "".join(r_parts[sent["r"] :])
+        c_delta = "".join(c_parts[sent["c"] :])
+        sent["r"], sent["c"] = len(r_parts), len(c_parts)
+        on_progress({
+            "event": "streaming",
+            "reasoning_chars": r_len,
+            "content_chars": c_len,
+            "reasoning_delta": r_delta,
+            "content_delta": c_delta,
+            "reasoning_tail": _reasoning_tail(),
+        })
+
+    for raw_line in resp:
+        if stop_check and stop_check():
+            raise UserStoppedError("已收到用户停止请求，已即时中止模型流式思考。")
+        line = raw_line.decode("utf-8", errors="replace").strip() if isinstance(raw_line, (bytes, bytearray)) else str(raw_line).strip()
+        if not line:
+            continue
+        if not line.startswith("data:"):
+            if not saw_sse:
+                non_sse_lines.append(line)
+            continue
+        saw_sse = True
+        data_str = line[5:].strip()
+        if data_str == "[DONE]":
+            break
+        try:
+            chunk = json.loads(data_str)
+        except ValueError:
+            continue
+        if isinstance(chunk, dict) and isinstance(chunk.get("error"), dict):
+            err_msg = str(chunk["error"].get("message") or chunk["error"])
+            raise RuntimeError(f"多模态模型流式返回错误：{err_msg[:280]}")
+        choices = chunk.get("choices") or []
+        if not choices:
+            continue
+        ch = choices[0] or {}
+        if ch.get("finish_reason"):
+            finish = str(ch["finish_reason"])
+        delta = ch.get("delta") or ch.get("message") or {}
+        r_tok = delta.get("reasoning_content") or delta.get("reasoning") or ""
+        c_tok = delta.get("content") or ""
+        if isinstance(r_tok, str) and r_tok:
+            r_parts.append(r_tok)
+            r_len += len(r_tok)
+        if isinstance(c_tok, str) and c_tok:
+            c_parts.append(c_tok)
+            c_len += len(c_tok)
+        now = time.monotonic()
+        if on_progress and (last_emit == 0.0 or (now - last_emit) >= 0.12):
+            last_emit = now
+            _emit_progress()
+
+    if not saw_sse and non_sse_lines:
+        parsed = json.loads("\n".join(non_sse_lines))
+        choice = parsed["choices"][0]
+        msg = choice.get("message") or {}
+        return (
+            str(msg.get("content") or ""),
+            str(msg.get("reasoning_content") or msg.get("reasoning") or ""),
+            str(choice.get("finish_reason") or ""),
+        )
+
+    if on_progress and (sent["r"] < len(r_parts) or sent["c"] < len(c_parts)):
+        _emit_progress()
+    return "".join(c_parts), "".join(r_parts), finish
+
+
 def call_multimodal_deepseek(
     payload_dict: dict[str, Any],
     images: list[tuple[str, Path]],
     *,
     settings: tuple[str, str, str] | None = None,
-    timeout_s: int = 60,
+    timeout_s: int = 240,
     system_prompt: str = REAL_MULTIMODAL_SYSTEM_PROMPT,
-    max_tokens: int = 1400,
+    max_tokens: int = 32768,
     raw_text: bool = False,
+    reasoning_effort: str | None = "profile",
+    stream: bool = True,
+    max_continuations: int = 4,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
+    stop_check: Callable[[], bool] | None = None,
 ) -> Any:
-    """调用多模态 Chat Completions 接口（默认本机配置的模型）。"""
+    """调用多模态 Chat Completions 接口：默认流式输出（SSE）、max_tokens=32768、读取当前 API 配置的 think effort，思维链被截断时自动带着已有思考续想。"""
     endpoint, model, key = settings or model_settings()
     content_parts: list[dict[str, Any]] = [
         {"type": "text", "text": json.dumps(payload_dict, ensure_ascii=False, indent=2)}
@@ -501,37 +689,247 @@ def call_multimodal_deepseek(
             content_parts.append({"type": "text", "text": f"[图像：{label}]"})
             content_parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
 
-    messages = [
+    messages: list[dict[str, Any]] = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": content_parts},
     ]
-    opener = build_opener(NoRedirect())
-    for attempt in range(2):
-        req = Request(
-            endpoint,
-            json.dumps({"model": model, "messages": messages, "temperature": 0.15, "max_tokens": int(max_tokens)}).encode("utf-8"),
-            {"Content-Type": "application/json"},
-        )
+    active_conns: list[Any] = []
+    opener = build_api_opener(endpoint, active_conns=active_conns)
+    cur_max_tokens = max(512, int(max_tokens))
+    eff_req = reasoning_effort
+    if eff_req == "profile":
+        eff_req = model_reasoning_effort() if settings is None else "auto_max"
+    if eff_req == "auto_max":
+        cur_reasoning_effort = resolve_highest_reasoning_effort(endpoint, model, key)
+    elif eff_req in (None, "", "default"):
+        cur_reasoning_effort = None
+    else:
+        cur_reasoning_effort = str(eff_req).strip().lower()
+    cur_stream = bool(stream)
+    max_segs = max(1, int(max_continuations) + 1)
+
+    total_reasoning: list[str] = []
+    stitched_content: list[str] = []
+    seg_idx = 0
+    transient_retries = 0
+    json_retries = 0
+    last_http_err: str | None = None
+
+    def _abort_in_flight(resp_holder: list[Any]) -> None:
+        for conn in list(active_conns):
+            try:
+                sock = getattr(conn, "sock", None)
+                if sock is not None:
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                conn.close()
+            except Exception:
+                pass
+        for r_obj in list(resp_holder):
+            try:
+                r_obj.close()
+            except Exception:
+                pass
+
+    while seg_idx < max_segs:
+        if stop_check and stop_check():
+            raise UserStoppedError("已收到用户停止请求，已中止模型调用。")
+
+        body: dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "temperature": 0.15,
+            "max_tokens": cur_max_tokens,
+            "stream": cur_stream,
+        }
+        if cur_reasoning_effort:
+            body["reasoning_effort"] = cur_reasoning_effort
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream" if cur_stream else "application/json",
+        }
+        req = Request(endpoint, json.dumps(body).encode("utf-8"), headers)
         if key:
             req.add_header("Authorization", "Bearer " + key)
+
+        def _seg_progress(info: dict[str, Any]) -> None:
+            if on_progress:
+                prev_r = sum(len(x) for x in total_reasoning)
+                prev_c = sum(len(x) for x in stitched_content)
+                on_progress(
+                    {
+                        **info,
+                        "segment": seg_idx + 1,
+                        "max_segments": max_segs,
+                        "total_reasoning_chars": prev_r + int(info.get("reasoning_chars", 0)),
+                        "total_content_chars": prev_c + int(info.get("content_chars", 0)),
+                    }
+                )
+
+        active_conns.clear()
+        resp_holder: list[Any] = []
+        watch_done = threading.Event()
+        if stop_check is not None:
+            def _watch_stop() -> None:
+                while not watch_done.wait(0.2):
+                    try:
+                        if stop_check():
+                            _abort_in_flight(resp_holder)
+                            return
+                    except Exception:
+                        return
+            threading.Thread(target=_watch_stop, daemon=True).start()
+
         try:
             with opener.open(req, timeout=timeout_s) as resp:
-                raw = resp.read(1024 * 1024).decode("utf-8")
-            reply = json.loads(raw)["choices"][0]["message"]["content"]
-            if raw_text:
-                return reply
-            return _parse_json_response(reply)
+                resp_holder.append(resp)
+                content, reasoning, finish_reason = _read_chat_completion_response(
+                    resp,
+                    stream=cur_stream,
+                    on_progress=_seg_progress if on_progress else None,
+                    stop_check=stop_check,
+                )
+        except UserStoppedError:
+            raise
         except HTTPError as exc:
-            exc.close()
-            raise RuntimeError(f"多模态模型 API 返回 HTTP {exc.code}") from None
-        except (URLError, OSError) as exc:
+            watch_done.set()
+            if stop_check and stop_check():
+                raise UserStoppedError("已收到用户停止请求，已立即中断模型思考。") from None
+            code = exc.code
+            detail = extract_http_error_detail(exc)
+            detail_l = detail.lower()
+            last_http_err = f"多模态模型 API 返回 HTTP {code}" + (f"：{detail}" if detail else "")
+
+            # 若上游接口不支持 stream=true，自动降级为非流式重试
+            if code in (400, 422) and cur_stream and "stream" in detail_l:
+                cur_stream = False
+                continue
+
+            # 若上游接口不认识当前 reasoning_effort 档位，逐级降档（max -> xhigh -> high -> 移除）后重试
+            if (
+                code in (400, 422)
+                and cur_reasoning_effort
+                and any(tok in detail_l for tok in ("reasoning_effort", "reasoning", "effort", "unknown", "unsupported", "unrecognized", "extra_forbidden", "invalid"))
+            ):
+                cur_reasoning_effort = _step_down_reasoning_effort(cur_reasoning_effort)
+                continue
+
+            # 若部分外部模型 max_tokens 上限小于 32768，自动降一档（32768 -> 16384 -> 8192）重试
+            if (
+                code in (400, 422)
+                and cur_max_tokens > 8192
+                and any(tok in detail_l for tok in ("max_tokens", "max_completion_tokens", "maximum", "exceeds", "range"))
+            ):
+                cur_max_tokens = max(8192, cur_max_tokens // 2)
+                continue
+
+            # 若非流式仍遇到推理耗尽型 502 空回复，确保额度并重试
+            if (
+                transient_retries < 2
+                and code in (502, 503, 504)
+                and any(tok in detail_l for tok in ("reasoning", "empty reply", "cut at its length", "max_tokens"))
+            ):
+                transient_retries += 1
+                cur_max_tokens = min(65536, max(cur_max_tokens * 2, 32768))
+                messages.append({"role": "user", "content": "请务必在输出额度内完成推理并给出最终要求的 JSON 与代码。"})
+                continue
+
+            # 偶发网关 429/502/503/504 短暂退避重试
+            if transient_retries < 2 and code in (429, 502, 503, 504):
+                transient_retries += 1
+                time.sleep(1.5 * transient_retries)
+                continue
+            raise RuntimeError(last_http_err) from None
+        except (URLError, OSError, ValueError) as exc:
+            watch_done.set()
+            if stop_check and stop_check():
+                raise UserStoppedError("已收到用户停止请求，已立即中断模型思考。") from None
+            if transient_retries < 2:
+                transient_retries += 1
+                time.sleep(1.5)
+                continue
             raise RuntimeError(f"多模态模型 API 连接失败或超时：{exc}") from None
+        except Exception:
+            watch_done.set()
+            if stop_check and stop_check():
+                raise UserStoppedError("已收到用户停止请求，已立即中断模型思考。") from None
+            raise
+        finally:
+            watch_done.set()
+
+        if reasoning:
+            total_reasoning.append(reasoning)
+        if content:
+            stitched_content.append(content)
+
+        # 情况 1：思维链太长被截断（正文为空），带着已流式收到的完整思维链继续想！
+        full_content = "".join(stitched_content)
+        if not full_content.strip():
+            if seg_idx + 1 < max_segs:
+                seg_idx += 1
+                accum_r = "\n".join(total_reasoning).strip()
+                if on_progress:
+                    on_progress(
+                        {
+                            "event": "continuing_reasoning",
+                            "segment": seg_idx + 1,
+                            "max_segments": max_segs,
+                            "total_reasoning_chars": len(accum_r),
+                            "total_content_chars": 0,
+                        }
+                    )
+                if accum_r:
+                    messages.append({"role": "assistant", "content": f"<thinking>\n{_trim_reasoning_for_continuation(accum_r)}\n</thinking>"})
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": "你的思维链刚才因达到单次输出长度上限被截断了。请紧接上面的思考结论继续往下想（不要从头重复已经推过的内容），完成思考后直接输出最终要求的 JSON 与代码。",
+                        }
+                    )
+                else:
+                    messages.append({"role": "user", "content": "刚才未收到有效正文输出，请继续完成思考并输出最终要求的 JSON 与代码。"})
+                continue
+            raise RuntimeError(f"多模态模型连续 {max_segs} 段思考后仍未输出正文（已累计思考 {sum(len(x) for x in total_reasoning)} 字）")
+
+        # 情况 2：正文输出一半被 finish_reason == "length" 截断，紧接着续写剩余正文！
+        if finish_reason == "length" and seg_idx + 1 < max_segs:
+            seg_idx += 1
+            if on_progress:
+                on_progress(
+                    {
+                        "event": "continuing_content",
+                        "segment": seg_idx + 1,
+                        "max_segments": max_segs,
+                        "total_reasoning_chars": sum(len(x) for x in total_reasoning),
+                        "total_content_chars": len(full_content),
+                    }
+                )
+            messages.append({"role": "assistant", "content": full_content[-16000:]})
+            messages.append(
+                {
+                    "role": "user",
+                    "content": "你的最终输出刚才因达到长度上限被截断了。请直接从刚才截断的位置无缝续写剩余部分（不要重复前面已经输出的内容）。",
+                }
+            )
+            continue
+
+        # 情况 3：完整收到正文！
+        if raw_text:
+            return full_content
+        try:
+            return _parse_json_response(full_content)
         except (ValueError, KeyError, IndexError):
-            if attempt == 0:
-                messages.append({"role": "user", "content": "请只返回严格合法的 JSON 对象，不要附加任何解释或代码块。"})
+            if json_retries < 1:
+                json_retries += 1
+                stitched_content.clear()
+                messages.append({"role": "assistant", "content": full_content[-4000:]})
+                messages.append({"role": "user", "content": "请只返回严格合法的 JSON 对象，不要附加任何解释或多余文本。"})
                 continue
             raise RuntimeError("多模态模型未返回合法 JSON 决策")
-    raise RuntimeError("多模态模型调用失败")
+
+    raise RuntimeError(last_http_err or "多模态模型调用失败")
 
 
 def run_multimodal_real_aspire_loop(
@@ -783,6 +1181,134 @@ def _load_ui_font(size: int = 14) -> ImageFont.FreeTypeFont | ImageFont.ImageFon
     return ImageFont.load_default()
 
 
+def estimate_live_table_z(
+    depth_m: np.ndarray,
+    *,
+    intr: Any,
+    t_c2b: np.ndarray,
+    depth_scale: float,
+    calibrated_table_z_m: float,
+    max_abs_delta_m: float = 0.035,
+) -> tuple[float, dict[str, Any]]:
+    """从当帧头部深度图实时估计桌面在 base_link 下的真实高度（2 mm 直方图众数峰值抗箱体/地面干扰，带漂移上限门禁）。"""
+    cal_z = float(calibrated_table_z_m)
+    h_img, w_img = depth_m.shape
+    ys, xs = np.mgrid[0:h_img, 0:w_img]
+    d = depth_m.astype(np.float64) * float(depth_scale)
+    valid = (d > 0.30) & (d < 1.60)
+    if not np.any(valid):
+        return cal_z, {"live_measured": False, "table_z_m": round(cal_z, 5), "calibrated_table_z_m": round(cal_z, 5), "reason": "no_valid_depth"}
+
+    pts_c = np.stack([(xs[valid] - intr.cx) * d[valid] / intr.fx, (ys[valid] - intr.cy) * d[valid] / intr.fy, d[valid]], axis=-1)
+    pts_b = pts_c @ t_c2b[:3, :3].T + t_c2b[:3, 3]
+    # 搜索窗口始终跟随标定值对称展开（移除旧的 0.22 m 写死上限，避免标定偏高时搜索区间变空）
+    z_lo, z_hi = max(-0.05, cal_z - 0.085), min(0.45, cal_z + 0.085)
+    roi = (
+        (pts_b[:, 0] > 0.35)
+        & (pts_b[:, 0] < 0.72)
+        & (np.abs(pts_b[:, 1]) < 0.44)
+        & (pts_b[:, 2] >= z_lo)
+        & (pts_b[:, 2] <= z_hi)
+    )
+    zs = pts_b[roi, 2]
+    if zs.size < 800:
+        return cal_z, {"live_measured": False, "table_z_m": round(cal_z, 5), "calibrated_table_z_m": round(cal_z, 5), "reason": f"too_few_pts({zs.size})"}
+
+    bins = np.arange(z_lo, z_hi + 0.002, 0.002)
+    hist, edges = np.histogram(zs, bins=bins)
+    if hist.size == 0:
+        return cal_z, {"live_measured": False, "table_z_m": round(cal_z, 5), "calibrated_table_z_m": round(cal_z, 5), "reason": "empty_hist"}
+    peak_idx = int(np.argmax(hist))
+    peak_z = 0.5 * float(edges[peak_idx] + edges[peak_idx + 1])
+    inliers = zs[np.abs(zs - peak_z) <= 0.012]
+    if inliers.size < 800:
+        return cal_z, {"live_measured": False, "table_z_m": round(cal_z, 5), "calibrated_table_z_m": round(cal_z, 5), "reason": f"weak_peak({inliers.size})"}
+
+    live_z = float(np.median(inliers))
+    std_m = float(np.std(inliers))
+    if std_m > 0.015:
+        return cal_z, {"live_measured": False, "table_z_m": round(cal_z, 5), "calibrated_table_z_m": round(cal_z, 5), "reason": f"high_std({std_m*1000:.1f}mm)"}
+
+    delta_m = live_z - cal_z
+    delta_mm = round(delta_m * 1000.0, 1)
+    if not (0.02 <= live_z <= 0.25) or abs(delta_m) > float(max_abs_delta_m):
+        return cal_z, {
+            "live_measured": False,
+            "drift_rejected": True,
+            "table_z_m": round(cal_z, 5),
+            "measured_table_z_m": round(live_z, 5),
+            "calibrated_table_z_m": round(cal_z, 5),
+            "delta_mm": delta_mm,
+            "inliers": int(inliers.size),
+            "std_mm": round(std_m * 1000.0, 2),
+            "reason": f"drift_exceeds_limit({delta_mm:+.1f}mm, measured={live_z:.4f}m)",
+        }
+
+    return live_z, {
+        "live_measured": True,
+        "table_z_m": round(live_z, 5),
+        "calibrated_table_z_m": round(cal_z, 5),
+        "delta_mm": delta_mm,
+        "inliers": int(inliers.size),
+        "std_mm": round(std_m * 1000.0, 2),
+    }
+
+
+def check_head_pose_drift(
+    telemetry: dict[str, Any] | None,
+    cam_meta: dict[str, Any] | None,
+    *,
+    warn_deg: float = 1.5,
+    block_deg: float = 2.5,
+) -> dict[str, Any]:
+    """核对当前头部双关节角与外参标定时的 head_rad，检测头部是否被转动导致外参失效。"""
+    cur_raw = None
+    if isinstance(telemetry, dict):
+        cur_raw = telemetry.get("head_q") if telemetry.get("head_q") is not None else telemetry.get("head_rad")
+    cal_raw = cam_meta.get("head_rad") if isinstance(cam_meta, dict) else None
+    if (
+        not isinstance(cur_raw, (list, tuple))
+        or not isinstance(cal_raw, (list, tuple))
+        or len(cur_raw) < 2
+        or len(cal_raw) < 2
+    ):
+        return {"checked": False, "ok": True, "blocked": False, "max_diff_deg": 0.0, "message": ""}
+    cur = [float(cur_raw[0]), float(cur_raw[1])]
+    cal = [float(cal_raw[0]), float(cal_raw[1])]
+    diff_deg = [round(float(np.degrees(cur[0] - cal[0])), 2), round(float(np.degrees(cur[1] - cal[1])), 2)]
+    max_diff = max(abs(diff_deg[0]), abs(diff_deg[1]))
+    ok = max_diff <= float(warn_deg)
+    blocked = max_diff > float(block_deg)
+    msg = ""
+    if blocked:
+        msg = (
+            f"头部关节角相对标定时偏转 {max_diff:.2f}°（yaw {diff_deg[0]:+.2f}°, pitch {diff_deg[1]:+.2f}° > {block_deg:.1f}°），"
+            "当前头部外参已失效，已拦截运动！请将头部回正或先做外参重标定。"
+        )
+    elif not ok:
+        msg = (
+            f"提示：头部关节角相对标定时偏移 {max_diff:.2f}°（yaw {diff_deg[0]:+.2f}°, pitch {diff_deg[1]:+.2f}°），"
+            "3D 落点可能存在轻微漂移。"
+        )
+    return {
+        "checked": True,
+        "ok": ok,
+        "blocked": blocked,
+        "max_diff_deg": round(max_diff, 2),
+        "diff_deg": diff_deg,
+        "current_head_rad": [round(cur[0], 5), round(cur[1], 5)],
+        "calibrated_head_rad": [round(cal[0], 5), round(cal[1], 5)],
+        "message": msg,
+    }
+
+
+def _is_hand_flexion_closing(cmd: Any, threshold: float = 60.0) -> bool:
+    """判断 6 维强脑手指令是否处于真实弯曲闭合（排除 index=1 拇指对掌 CMC 通道，防止 [0,100,0,0,0,0] 被误判为闭合）。"""
+    if not isinstance(cmd, (list, tuple)) or len(cmd) < 6:
+        return False
+    return max(float(cmd[0]), float(cmd[2]), float(cmd[3]), float(cmd[4]), float(cmd[5])) >= float(threshold)
+
+
 def refine_pick_object_3d(
     u_1000: float,
     v_1000: float,
@@ -841,11 +1367,13 @@ def refine_pick_object_3d(
     ray_u = ray / max(1e-6, float(np.linalg.norm(ray)))
     p_ray = p_surf + float(surface_ray_offset_m) * ray_u
     pick_xyz = np.array([float(p_ray[0]), float(p_ray[1]), float(table_z_m + target_z_above_table_m)], dtype=np.float64)
+    top_z = float(np.percentile(sel[:, 2], 95))
     return pick_xyz, {
         "refined": True,
         "area_px": area,
         "snap_dist_px": round(dist_px, 1),
-        "top_z_m": round(float(np.percentile(sel[:, 2], 95)), 4),
+        "top_z_m": round(top_z, 4),
+        "object_height_m": round(max(0.0, top_z - float(table_z_m)), 4),
     }
 
 
@@ -905,15 +1433,16 @@ def diagnose_hand_grasp_feedback(exec_res: dict[str, Any]) -> dict[str, Any]:
     at_grasp = next((e.get("fb") for e in events if e.get("at") == "grasp" and isinstance(e.get("fb"), list)), None)
     at_lift = next((e.get("fb") for e in events if e.get("at") == "lift_post_grasp" and isinstance(e.get("fb"), list)), None)
     if at_grasp is None:
-        # L2 模式：找最近一次闭合手指令 (max(cmd) >= 60) 及其后的第一个抬升/移动反馈
+        # L2 模式：找最近一次真实弯曲闭合手指令（排除第 2 维拇指对掌 CMC 通道）及其后的第一个抬升/移动反馈
         for idx, ev in enumerate(events):
             cmd = ev.get("cmd")
             fb = ev.get("fb")
-            if isinstance(cmd, list) and len(cmd) >= 6 and max(float(x) for x in cmd) >= 60.0 and isinstance(fb, list):
+            if _is_hand_flexion_closing(cmd, 60.0) and isinstance(fb, list):
                 at_grasp = fb
+                at_lift = None
                 if idx + 1 < len(events) and isinstance(events[idx + 1].get("fb"), list):
                     nxt_cmd = events[idx + 1].get("cmd")
-                    if not isinstance(nxt_cmd, list) or max(float(x) for x in nxt_cmd) >= 60.0:
+                    if not isinstance(nxt_cmd, list) or _is_hand_flexion_closing(nxt_cmd, 60.0):
                         at_lift = events[idx + 1]["fb"]
     if not at_grasp or len(at_grasp) < 6:
         return {"grasp_status": "UNKNOWN", "detail": "本轮无闭合抓取动作或缺少手指阻滞反馈"}
@@ -1161,14 +1690,14 @@ def plan_guarded_primitive_motion(
 
     limits = kin.arm_limits[arm_norm]
     if arm_norm == "left":
-        lo = np.maximum(limits[0, :5], np.array([-2.2, -0.05, -1.50, -2.5, -1.45]))
-        hi = np.minimum(limits[1, :5], np.array([1.2, 0.52, 0.60, -0.15, -0.25]))
-        seed_side = np.array([-0.50, 0.25, -0.35, -1.35, -0.95, 0.0, 0.0])
+        lo = np.maximum(limits[0, :5], np.array([-2.2, -0.05, -1.50, -2.5, -1.00]))
+        hi = np.minimum(limits[1, :5], np.array([1.2, 0.72, 0.60, -0.05, -0.25]))
+        seed_side = np.array([-0.55, 0.35, -0.65, -1.15, -0.78, 0.0, 0.0])
         seed_mid = np.array([-1.20, 0.12, -1.10, -1.15, -0.40, 0.0, 0.0])
     else:
         lo = np.maximum(limits[0, :5], np.array([-2.2, -0.24, -0.60, -2.5, 0.25]))
-        hi = np.minimum(limits[1, :5], np.array([1.2, 0.20, 1.50, -0.15, 1.45]))
-        seed_side = np.array([-0.35, -0.22, 0.22, -1.48, 1.22, 0.0, 0.0])
+        hi = np.minimum(limits[1, :5], np.array([1.2, 0.20, 1.50, -0.05, 1.00]))
+        seed_side = np.array([-0.35, -0.22, 0.22, -1.48, 0.85, 0.0, 0.0])
         seed_mid = np.array([-1.20, -0.15, 1.15, -1.20, 0.40, 0.0, 0.0])
 
     def _solve(tgt: np.ndarray, seed: np.ndarray, *, want_down: float = -0.10) -> tuple[np.ndarray, np.ndarray, float, float]:
@@ -1178,13 +1707,13 @@ def plan_guarded_primitive_motion(
             q7 = np.array([*q5, 0.0, 0.0], dtype=np.float64)
             pinch, _, r_mat, curl_nz, my = _fk(q7)
             fing_z = float(-r_mat[2, 2])
-            up_pen = max(0.0, fing_z) * 18.0
+            up_pen = max(0.0, fing_z) * 20.0
             wall_pen = max(0.0, my - 0.352) * 140.0 if arm_norm == "right" else 0.0
             return np.concatenate(
                 [
-                    (pinch - tgt) * 150.0,
-                    np.array([(curl_nz - (-0.98)) * 7.0, (fing_z - want_down) * 4.0, up_pen, wall_pen]),
-                    (q5 - q0) * 0.08,
+                    (pinch - tgt) * 220.0,
+                    np.array([(curl_nz - (-0.98)) * 7.0, (fing_z - want_down) * 2.0, up_pen, wall_pen]),
+                    (q5 - q0) * 0.04,
                 ]
             )
 
@@ -1276,35 +1805,111 @@ def run_general_multimodal_aspire_loop(
     model_fn: Callable[[dict[str, Any], list[tuple[str, Path]]], dict[str, Any]] | None = None,
     stop_check: Callable[[], bool] | None = None,
     on_event: Callable[[dict[str, Any]], None] | None = None,
+    guidance_file: Path | None = None,
 ) -> dict[str, Any]:
     """通用多模态 DeepSeek-V4.1-Flash 真机 ASPIRE 进化闭环（支持任意自然语言任务与叠衣服多步折衣）。"""
     run_dir.mkdir(parents=True, exist_ok=True)
     hand_cal = HandCalibrationParams.load(hand_cal_path)
-    llm_call = model_fn or (
-        lambda payload, imgs: call_multimodal_deepseek(payload, imgs, system_prompt=GENERAL_MULTIMODAL_SYSTEM_PROMPT)
-    )
     emit = on_event or (lambda _ev: None)
-
     history: list[dict[str, Any]] = []
     last_images: list[tuple[str, Path]] = []
     final_status = "dry_run_completed" if dry_run else "max_rounds_reached"
     max_r = 1 if dry_run else max(1, min(10, int(max_rounds)))
+    live_state: dict[str, Any] = {"rnd": 0, "rec": None}
+    guidance_cursor: dict[str, int] = {"lines": 0}
+    stream_log = LiveStreamWriter(run_dir)
+    save_gate: dict[str, float] = {"t": 0.0}
 
-    def _save_summary(status_str: str) -> dict[str, Any]:
+    def _save_summary(status_str: str, live_rec: dict[str, Any] | None = None) -> dict[str, Any]:
+        rounds_all = list(history)
+        if live_rec is not None:
+            rounds_all.append(dict(live_rec))
         summary = {
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
             "task_prompt": task_prompt,
             "arm_preference": arm_preference,
             "dry_run": bool(dry_run),
             "status": status_str,
-            "rounds_executed": len(history),
+            "rounds_executed": len(rounds_all),
             "final_hand_calibration": hand_cal.to_dict(),
-            "history": history,
+            "history": rounds_all,
         }
-        (run_dir / "run_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+        target = run_dir / "run_summary.json"
+        pending = run_dir / "run_summary.json.tmp"
+        pending.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+        pending.replace(target)
         return summary
 
+    def _on_stream_progress(info: dict[str, Any]) -> None:
+        rnd_now = int(live_state["rnd"])
+        ev_type = info.get("event")
+        seg = info.get("segment", 1)
+        max_seg = info.get("max_segments", 5)
+        r_ch = info.get("total_reasoning_chars", 0)
+        c_ch = info.get("total_content_chars", 0)
+        stream_log.append(rnd_now, str(info.get("reasoning_delta") or ""), str(info.get("content_delta") or ""))
+        if ev_type == "continuing_reasoning":
+            stream_log.marker(rnd_now, f"思维链达到单次上限，自动续想第 {seg}/{max_seg} 段")
+        elif ev_type == "continuing_content":
+            stream_log.marker(rnd_now, f"正文达到长度上限，自动续写第 {seg}/{max_seg} 段")
+        now_t = time.monotonic()
+        if ev_type not in ("continuing_reasoning", "continuing_content") and now_t - save_gate["t"] < 1.0:
+            return
+        save_gate["t"] = now_t
+        if ev_type == "continuing_reasoning":
+            msg = f"第 {rnd_now}/{max_r} 轮：思维链达到单次 32768 上限（已保留 {r_ch} 字思考），正在自动续想（第 {seg}/{max_seg} 段）…"
+            emit({"stage": "thinking", "round": rnd_now, "message": msg})
+        elif ev_type == "continuing_content":
+            msg = f"第 {rnd_now}/{max_r} 轮：正文输出达到长度上限（已收 {c_ch} 字），正在自动续写（第 {seg}/{max_seg} 段）…"
+            emit({"stage": "thinking", "round": rnd_now, "message": msg})
+        else:
+            msg = f"第 {rnd_now}/{max_r} 轮：流式深度思考中（第 {seg}/{max_seg} 段 · 思考 {r_ch} 字 / 正文 {c_ch} 字）…"
+            emit({"stage": "thinking_stream", "round": rnd_now, "replace_last": True, "message": msg})
+        lrec = live_state.get("rec")
+        if isinstance(lrec, dict):
+            lrec.update({
+                "in_progress": True,
+                "live_stage": "continuing" if ev_type in ("continuing_reasoning", "continuing_content") else "thinking",
+                "live_status_text": msg,
+                "live_reasoning_chars": r_ch,
+                "live_content_chars": c_ch,
+                "live_segment": seg,
+                "live_max_segments": max_seg,
+            })
+            if info.get("reasoning_tail"):
+                lrec["live_reasoning_tail"] = str(info["reasoning_tail"])[-1200:]
+            _save_summary("running", lrec)
+
+    llm_call = model_fn or (
+        lambda payload, imgs: call_multimodal_deepseek(
+            payload,
+            imgs,
+            system_prompt=resolve_system_prompt("l1", GENERAL_MULTIMODAL_SYSTEM_PROMPT)[0],
+            timeout_s=240,
+            max_tokens=32768,
+            reasoning_effort="profile",
+            stream=True,
+            max_continuations=4,
+            on_progress=_on_stream_progress,
+            stop_check=stop_check,
+        )
+    )
+
+    def _finalize_rec(r_obj: dict[str, Any]) -> None:
+        for k in ("in_progress", "live_stage", "live_status_text", "live_reasoning_chars", "live_content_chars", "live_segment", "live_max_segments", "live_reasoning_tail"):
+            r_obj.pop(k, None)
+
+    def _fail_and_save(r_obj: dict[str, Any], exc: Exception) -> None:
+        stage_before = str(r_obj.get("live_stage") or "")
+        _finalize_rec(r_obj)
+        r_obj["error"] = str(exc)
+        if stage_before:
+            r_obj["failed_stage"] = stage_before
+        live_state["rec"] = None
+        _save_summary("failed", r_obj)
+
     for rnd in range(1, max_r + 1):
+        live_state["rnd"] = rnd
         if stop_check and stop_check():
             final_status = "stopped_by_user"
             emit({"stage": "stopped", "round": rnd, "message": "已收到用户停止请求，安全结束轮次。"})
@@ -1312,13 +1917,38 @@ def run_general_multimodal_aspire_loop(
 
         rdir = run_dir / f"round_{rnd:02d}"
         rdir.mkdir(parents=True, exist_ok=True)
+        rec: dict[str, Any] = {
+            "round": rnd,
+            "in_progress": True,
+            "live_stage": "capturing",
+            "live_status_text": f"第 {rnd}/{max_r} 轮：正在采集真机头部 RGB-D 与遥测…",
+            "action": "in_progress",
+        }
+        live_state["rec"] = rec
+        _save_summary("running", rec)
         emit({"stage": "capturing", "round": rnd, "message": f"第 {rnd}/{max_r} 轮：正在采集真机头部 RGB-D 与遥测…"})
 
-        raw_rgb, raw_depth, telemetry = backend.capture_scene(rdir)
+        try:
+            raw_rgb, raw_depth, telemetry = backend.capture_scene(rdir)
+        except Exception as exc:
+            _fail_and_save(rec, exc)
+            raise
         intr, t_c2b, cam_meta = load_camera_calibration_full(camera_cal_path)
         depth_scale = float(cam_meta.get("depth_scale", 1.0))
-        table_z = float(cam_meta["table_z_base_m"]) if cam_meta.get("table_z_base_m") is not None else 0.0884
+        cal_table_z = float(cam_meta["table_z_base_m"]) if cam_meta.get("table_z_base_m") is not None else 0.0884
         depth_m = np.load(raw_depth).astype(np.float64) / 1000.0
+        table_z, live_tbl_meta = estimate_live_table_z(
+            depth_m,
+            intr=intr,
+            t_c2b=t_c2b,
+            depth_scale=depth_scale,
+            calibrated_table_z_m=cal_table_z,
+        )
+        save_live_table_z(live_tbl_meta, camera_cal_path=camera_cal_path, source="l1_round")
+        head_drift = check_head_pose_drift(telemetry, cam_meta)
+        if head_drift.get("checked") and not head_drift.get("ok"):
+            rec["head_pose_drift"] = head_drift
+            emit({"stage": "warning", "round": rnd, "message": head_drift["message"]})
 
         grid_img = render_grid_overlay_image(raw_rgb, rdir / "scene_grid.jpg")
         # 仍附带一份可选的方块辅助感知，若任务涉及方块入盒可供参考
@@ -1338,31 +1968,62 @@ def run_general_multimodal_aspire_loop(
             "dry_run": bool(dry_run),
             "robot_telemetry": telemetry,
             "camera_calibration_meta": cam_meta,
+            "head_pose_drift": head_drift,
             "hand_calibration": hand_cal.to_dict(),
             "optional_block_box_hint": aux_scene.to_dict(),
             "previous_rounds": history[-3:],
         }
         imgs_for_llm: list[tuple[str, Path]] = [("当前带0-1000网格转正头部实拍图", grid_img), *last_images]
 
-        emit({"stage": "thinking", "round": rnd, "message": f"第 {rnd}/{max_r} 轮：正在请求 DeepSeek-V4.1-Flash 多模态决策…"})
+        rec["grid_image"] = str(grid_img.relative_to(run_dir))
+        rec["live_stage"] = "thinking"
+        rec["live_status_text"] = f"第 {rnd}/{max_r} 轮：已采集最新场景，大模型正在流式深度思考…"
+        _save_summary("running", rec)
+        emit({"stage": "thinking", "round": rnd, "message": f"第 {rnd}/{max_r} 轮：正在请求多模态模型流式决策…"})
         planning_feedback: list[dict[str, Any]] = []
         decision: dict[str, Any] = {}
         action = "execute_primitive"
         diagnosis = ""
         task_stage = ""
-        rec: dict[str, Any] = {"round": rnd, "grid_image": str(grid_img.relative_to(run_dir))}
         plan_dict: dict[str, Any] | None = None
 
         # 同轮最多 2 次纯思考反思重试：若规划被物理安全护栏拦截，立刻把具体 3D 越界原因反馈给模型当场修正，绝不浪费真机轮次！
+        stopped_mid_think = False
+        round_guidances: list[dict[str, Any]] = []
         for retry_idx in range(3):
+            if stop_check and stop_check():
+                stopped_mid_think = True
+                break
+            new_guides = consume_guidance_queue(guidance_file, guidance_cursor)
+            if new_guides:
+                round_guidances.extend(new_guides)
+                prompt_payload["human_guidance_for_next_thought"] = [g["text"] for g in round_guidances]
+                rec["human_guidance_received"] = list(round_guidances)
+                _save_summary("running", rec)
+                emit({
+                    "stage": "guidance_consumed",
+                    "round": rnd,
+                    "consumed_ids": [g["id"] for g in new_guides],
+                    "message": f"第 {rnd}/{max_r} 轮已载入 {len(new_guides)} 条现场人工引导：{' ｜ '.join(g['text'] for g in new_guides)}",
+                })
             if planning_feedback:
                 prompt_payload["planning_retry_feedback"] = planning_feedback
-                emit({
-                    "stage": "thinking",
-                    "round": rnd,
-                    "message": f"第 {rnd}/{max_r} 轮（同轮反思第 {retry_idx} 次）：正在根据安全护栏反馈修正落点/选臂…",
-                })
-            decision = llm_call(prompt_payload, imgs_for_llm)
+                retry_msg = f"第 {rnd}/{max_r} 轮（同轮反思第 {retry_idx} 次）：正在根据安全护栏反馈修正落点/选臂…"
+                rec["live_stage"] = "compile_retry"
+                rec["live_status_text"] = retry_msg
+                _save_summary("running", rec)
+                emit({"stage": "thinking", "round": rnd, "message": retry_msg})
+            stream_log.begin_call(rnd, "首次思考" if not retry_idx else f"护栏打回 · 第 {retry_idx} 次修正")
+            rec["stream_available"] = True
+            rec["system_prompt_info"] = resolve_system_prompt("l1", GENERAL_MULTIMODAL_SYSTEM_PROMPT)[1]
+            try:
+                decision = llm_call(prompt_payload, imgs_for_llm)
+            except UserStoppedError:
+                stopped_mid_think = True
+                break
+            except Exception as exc:
+                _fail_and_save(rec, exc)
+                raise
             (rdir / "deepseek_decision.json").write_text(json.dumps(decision, ensure_ascii=False, indent=2), encoding="utf-8")
 
             action = str(decision.get("action", "execute_primitive")).strip()
@@ -1564,11 +2225,18 @@ def run_general_multimodal_aspire_loop(
                 "hint": "右臂安全可达域约 x∈[0.36,0.59], y∈[-0.36,0.02]；左臂约 x∈[0.36,0.59], y∈[-0.02,0.36]。若落点 x 偏远请略微减小 x 或增大 v_1000 向近端微调。",
             })
 
+        if stopped_mid_think or (stop_check and stop_check()):
+            final_status = "stopped_by_user"
+            emit({"stage": "stopped", "round": rnd, "message": "已收到用户停止请求，中止本轮思考与执行（机器人未运动）。"})
+            break
+
         if action == "done":
             final_status = "done_verified_by_model"
             rec["stop_reason"] = str(decision.get("stop_reason", "模型视觉确认任务已完成"))
             rec["preview_image"] = str(grid_img.relative_to(run_dir))
+            _finalize_rec(rec)
             history.append(rec)
+            live_state["rec"] = None
             _save_summary(final_status)
             emit({"stage": "done", "round": rnd, "message": f"第 {rnd} 轮 DeepSeek 视觉终验完成：{rec['stop_reason']}"})
             break
@@ -1576,16 +2244,37 @@ def run_general_multimodal_aspire_loop(
         if action == "run_bimanual_calibration":
             if dry_run:
                 rec["dry_run_note"] = "当前为仅规划预演（Dry-Run），已记录模型建议重做双臂 6 点标定，未触发真机运动。"
+                _finalize_rec(rec)
                 history.append(rec)
+                live_state["rec"] = None
                 _save_summary(final_status)
                 break
+            rec["live_stage"] = "calibrating"
+            rec["live_status_text"] = f"第 {rnd} 轮：正在执行双臂 6 点直腕手眼精标定…"
+            _save_summary("running", rec)
             emit({"stage": "calibrating", "round": rnd, "message": f"第 {rnd} 轮：DeepSeek 触发双臂 6 点直腕手眼精标定…"})
             cal_plan = build_bimanual_calibration_plan(kin)
-            cal_dir = backend.run_bimanual_calibration(cal_plan, rdir / "bimanual_cal")
             proof_path = rdir / "bimanual_cal_proof.jpg"
-            new_cal = solve_bimanual_calibration_from_dir(
-                cal_dir, kin, output_json=camera_cal_path, proof_image_path=proof_path
-            )
+            try:
+                cal_dir = backend.run_bimanual_calibration(cal_plan, rdir / "bimanual_cal")
+                new_cal = solve_bimanual_calibration_from_dir(
+                    cal_dir, kin, output_json=camera_cal_path, proof_image_path=proof_path
+                )
+            except CalibrationRejectedError as exc:
+                rec["plan_rejected"] = str(exc)
+                rec["calibration_rejected"] = exc.report
+                if proof_path.is_file():
+                    rec["preview_image"] = str(proof_path.relative_to(run_dir))
+                _finalize_rec(rec)
+                history.append(rec)
+                live_state["rec"] = None
+                _save_summary("calibration_rejected")
+                emit({"stage": "rejected", "round": rnd, "message": str(exc)})
+                final_status = "calibration_rejected"
+                break
+            except Exception as exc:
+                _fail_and_save(rec, exc)
+                raise
             rec["new_camera_calibration"] = {
                 "depth_scale": new_cal["depth_scale"],
                 "table_z_base_m": new_cal["table_z_base_m"],
@@ -1595,13 +2284,17 @@ def run_general_multimodal_aspire_loop(
             }
             rec["preview_image"] = str(proof_path.relative_to(run_dir))
             last_images = [("最新双臂6点标定骨架验证图", proof_path)]
+            _finalize_rec(rec)
             history.append(rec)
+            live_state["rec"] = None
             _save_summary("running")
             continue
 
         if action in ("execute_primitive", "execute_grasp"):
             if plan_dict is None:
+                _finalize_rec(rec)
                 history.append(rec)
+                live_state["rec"] = None
                 _save_summary(final_status if dry_run else "running")
                 emit({"stage": "rejected", "round": rnd, "message": f"第 {rnd} 轮重试后仍被安全护栏拦截：{rec.get('plan_rejected')}"})
                 continue
@@ -1611,13 +2304,33 @@ def run_general_multimodal_aspire_loop(
 
             if dry_run:
                 rec["dry_run_note"] = "仅规划预演（Dry-Run）通过所有物理安全护栏，未向真机发送运动指令。"
+                _finalize_rec(rec)
                 history.append(rec)
+                live_state["rec"] = None
                 _save_summary("dry_run_completed")
                 emit({"stage": "dry_run_done", "round": rnd, "message": "仅规划预演完成！请检查 3D 预览落点与安全指标。"})
                 break
 
-            emit({"stage": "executing", "round": rnd, "message": f"第 {rnd}/{max_r} 轮：正在真机安全执行（{plan_dict['arm']}臂 · {plan_dict['primitive']}）…"})
-            exec_res = backend.execute_grasp_plan(plan_dict, rdir / "exec")
+            if head_drift.get("blocked"):
+                rec["plan_rejected"] = head_drift["message"]
+                _finalize_rec(rec)
+                history.append(rec)
+                live_state["rec"] = None
+                final_status = "head_pose_drift_blocked"
+                _save_summary(final_status)
+                emit({"stage": "rejected", "round": rnd, "message": head_drift["message"]})
+                break
+
+            exec_msg = f"第 {rnd}/{max_r} 轮：正在真机安全执行（{plan_dict['arm']}臂 · {plan_dict['primitive']}）…"
+            rec["live_stage"] = "executing"
+            rec["live_status_text"] = exec_msg
+            _save_summary("running", rec)
+            emit({"stage": "executing", "round": rnd, "message": exec_msg})
+            try:
+                exec_res = backend.execute_grasp_plan(plan_dict, rdir / "exec")
+            except Exception as exc:
+                _fail_and_save(rec, exc)
+                raise
             rec["execution"] = exec_res
             rec["grasp_feedback_diagnosis"] = diagnose_hand_grasp_feedback(exec_res)
             next_imgs: list[tuple[str, Path]] = []
@@ -1633,12 +2346,16 @@ def run_general_multimodal_aspire_loop(
                 if p_str and Path(p_str).is_file():
                     next_imgs.append((lbl, Path(p_str)))
             last_images = next_imgs
+            _finalize_rec(rec)
             history.append(rec)
+            live_state["rec"] = None
             _save_summary("running")
             continue
 
         rec["unknown_action"] = action
+        _finalize_rec(rec)
         history.append(rec)
+        live_state["rec"] = None
         _save_summary("running")
 
     return _save_summary(final_status)
