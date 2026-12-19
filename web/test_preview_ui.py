@@ -1,0 +1,115 @@
+"""隔离验收的接口约定，直接调用处理函数，不监听端口。"""
+
+import json
+import unittest
+from html.parser import HTMLParser
+from types import SimpleNamespace
+from xml.etree import ElementTree
+
+from web.preview_ui import ASSETS, Preview
+
+
+class _Page(HTMLParser):
+    def __init__(self, doc):
+        super().__init__()
+        self.ids = []
+        self.targets = []
+        self.tabs = []
+        self.files = set()
+        self.icons = set()
+        self.feed(doc)
+
+    def handle_starttag(self, tag, attrs):
+        node = dict(attrs)
+        if "id" in node:
+            self.ids.append(node["id"])
+        if "data-tab" in node:
+            self.tabs.append(node["data-tab"])
+        for key in ("data-open-tab", "aria-controls", "aria-labelledby"):
+            self.targets.extend(node.get(key, "").split())
+        if tag == "link":
+            self.files.add(node["href"])
+        if tag == "script" and "src" in node:
+            self.files.add(node["src"])
+        if tag == "use":
+            self.icons.add(node["href"].partition("#")[2])
+
+
+def request(path, method="GET", mode="sample"):
+    # 不提供 rfile。测试也能发现 POST 误读请求体的回归。
+    result = {}
+    handler = SimpleNamespace(
+        path=path,
+        server=SimpleNamespace(mode=mode),
+        send=lambda data, mime, status=200: result.update(
+            data=data, mime=mime, status=status
+        ),
+    )
+    getattr(Preview, "do_" + method)(handler)
+    return result
+
+
+class PreviewTest(unittest.TestCase):
+    def test_resources_and_links(self):
+        page = request("/")["data"].decode()
+        self.assertIn('data-preview="true"', page)
+        self.assertNotIn('id="preview-flag" hidden', page)
+        self.assertNotIn('data-preview="true"', ASSETS["/"].read_text())
+        doc = _Page(page)
+        self.assertEqual(len(set(doc.ids)), len(doc.ids))
+        self.assertFalse(set(doc.targets + doc.tabs) - set(doc.ids))
+        self.assertFalse(doc.files - set(ASSETS))
+        self.assertTrue(all(item.is_file() for item in ASSETS.values()))
+        symbols = ElementTree.fromstring(request("/icons.svg")["data"])
+        ids = {node.get("id") for node in symbols.iter()}
+        aliases = {node.get("href")[1:] for node in symbols.iter() if node.get("href")}
+        self.assertFalse((doc.icons | aliases) - ids)
+
+    def test_preview_rejects_commands_and_unknown_files(self):
+        for path in (
+            "/api/robot/execute",
+            "/api/aspire/real/run",
+            "/api/training/start",
+        ):
+            self.assertEqual(request(path, "POST")["status"], 403)
+        for path in ("/server.py", "/../README.md", "/api/unknown"):
+            self.assertEqual(request(path)["status"], 404)
+        template = json.loads(request("/api/overview")["data"])["templates"]
+        for card in template.values():
+            self.assertFalse({"argv", "cwd", "command", "env"} & set(card))
+
+    def test_modes(self):
+        for mode in ("sample", "offline", "empty"):
+            overview = json.loads(request("/api/overview", mode=mode)["data"])
+            self.assertTrue(overview["preview"])
+            self.assertEqual(bool(overview["datasets"]), mode != "empty")
+            live = json.loads(request("/api/live", mode=mode)["data"])
+            self.assertEqual(live["state"] == "connected", mode == "sample")
+            steps = json.loads(request("/api/pipeline", mode=mode)["data"])["steps"]
+            self.assertEqual(len(steps), 9)
+
+    def test_wrist_keys_are_mapped_once(self):
+        for live, episode, name in (("r", "l", "左腕"), ("l", "r", "右腕")):
+            a = request("/api/live/image?camera=wrist_cam_" + live)["data"]
+            b = request("/api/episode/image?camera=wrist_cam_" + episode)["data"]
+            self.assertEqual(a, b)
+            self.assertIn(name, a.decode())
+        self.assertIn(
+            b"rotate(180", request("/api/live/image?camera=head_cam_h")["data"]
+        )
+        self.assertNotIn(
+            b"rotate(180", request("/api/live/image?camera=head_snapshot")["data"]
+        )
+
+    def test_collection_is_idle_in_preview(self):
+        state = json.loads(request("/api/aspire/real/overview")["data"])
+        self.assertTrue(state["capabilities"]["foam_collection"])
+        self.assertEqual(state["job"]["status"], "idle")
+        self.assertEqual(
+            json.loads(request("/api/aspire/real/job")["data"])["job"], state["job"]
+        )
+        self.assertEqual(request("/api/aspire/real/start", "POST")["status"], 403)
+
+
+if __name__ == "__main__":
+    unittest.main()

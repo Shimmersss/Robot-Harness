@@ -4,632 +4,145 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="modulepreload" href="/assets/three/viewer.min.js">
-<title>夸父具身训练台</title>
-<style>
-:root {
-  color-scheme: light;
-  --bg: #f4f6fa; --panel: #fff; --ink: #162139; --muted: #53627a; --line: #dce3ee;
-  --accent: #294cc5; --accent-ink: #fff; --soft: #edf2ff;
-  --ok: #13714f; --warn: #8a510d; --bad: #ae293b; --code: #edf1f7;
-  --shadow: 0 2px 4px #18284a05, 0 8px 22px #18284a06;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --bg: #101624; --panel: #181f30; --ink: #edf1fa; --muted: #a8b6ce; --line: #303b50;
-    --accent: #a2b6ff; --accent-ink: #111d40; --soft: #243452;
-    --ok: #79d5ad; --warn: #f5bb71; --bad: #ff9ba9; --code: #202a3e;
-    --shadow: none;
-  }
-}
-* { box-sizing: border-box; }
-[hidden] { display: none !important; }
-body { margin: 0; background: var(--bg); color: var(--ink);
-  font: 15px/1.55 Geist, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; }
-button, input, select { font: inherit; }
-button, select, summary { cursor: pointer; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-.app { min-height: 100vh; display: grid; grid-template-columns: 218px minmax(0, 1fr); }
-.sidebar { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; padding: 24px 16px;
-  background: var(--panel); border-right: 1px solid var(--line); }
-.brand { display: flex; align-items: center; gap: 11px; padding: 2px 8px; margin-bottom: 37px; }
-.brand-mark { flex: 0 0 36px; height: 36px; display: grid; place-items: center; border-radius: 10px;
-  background: #294cc5; color: white; font-size: 20px; font-weight: 750; }
-.brand h1 { margin: 0; font-size: 17px; letter-spacing: -.025em; white-space: nowrap; }
-nav { display: grid; gap: 4px; }
-nav button { display: flex; align-items: center; gap: 11px; width: 100%; padding: 10px 12px;
-  border: 1px solid transparent; border-radius: 9px; background: none; text-align: left; white-space: nowrap;
-  color: var(--muted); font-size: 14px; font-weight: 520; }
-nav button span { width: 18px; font-size: 17px; text-align: center; line-height: 1; }
-nav button:hover { background: var(--bg); color: var(--ink); }
-nav button[aria-selected=true] { background: var(--soft); color: var(--accent); font-weight: 680; }
-.workspace { min-width: 0; }
-.topline { min-height: 67px; padding: 12px clamp(20px, 3.5vw, 48px); border-bottom: 1px solid var(--line);
-  display: flex; justify-content: space-between; align-items: center; gap: 12px; background: var(--panel); }
-.location { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); }
-.location strong { color: var(--ink); font-weight: 650; }
-.connection { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; white-space: nowrap; }
-.connection::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-.connection[data-state=online] { color: var(--ok); }
-.connection[data-state=offline] { color: var(--bad); }
-main { width: 100%; max-width: 1480px; margin: 0 auto; padding: 34px clamp(20px, 3.5vw, 48px) 60px; }
-main section { scroll-margin-top: 110px; }
-h2 { font-size: 20px; margin: 28px 0 12px; line-height: 1.3; letter-spacing: -.025em; }
-main section > h2:first-child, #live > .row > h2 { font-size: clamp(24px, 3vw, 32px); margin: 0 0 18px; }
-h2:first-child { margin-top: 0; }
-.grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr)); }
-.card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 19px 20px; box-shadow: var(--shadow); min-width: 0; }
-.card h3 { margin: 0 0 6px; font-size: 15px; }
-.card p { margin: 5px 0; color: var(--muted); font-size: 13.5px; overflow-wrap: anywhere; }
-.card ol { margin: 8px 0 0; padding-left: 20px; font-size: 13px; color: var(--muted); }
-.kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 16px; font-size: 14px; margin: 0; }
-.kv dt { color: var(--muted); }
-.kv dd { margin: 0; overflow-wrap: anywhere; }
-.hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); align-items: center; overflow: hidden;
-  border-radius: 19px; color: #fff; background: #0d192b; }
-.hero-copy { padding: clamp(24px, 3.6vw, 48px); }
-.hero .robot-maker { color: #a3eee0; font-size: 13px; font-weight: 650; letter-spacing: .09em; margin: 0 0 9px; }
-.robot-stage { position: relative; isolation: isolate; aspect-ratio: 1.4; overflow: hidden; min-width: 0;
-  background:
-    linear-gradient(90deg, #0d192b, transparent 20%),
-    radial-gradient(ellipse at 55% 55%, #285364, #16283e 56%, #0d192b 85%); }
-.robot-stage::before { content: ""; position: absolute; inset: 0; z-index: -1; opacity: .48;
-  background: repeating-linear-gradient(90deg, transparent 0 31px, #91c9df32 31px 32px),
-    repeating-linear-gradient(0deg, transparent 0 31px, #91c9df32 31px 32px);
-  mask-image: radial-gradient(ellipse, #000 30%, transparent 75%); }
-.robot-stage img { position: absolute; width: 180%; max-width: none; left: -47%; top: -1%;
-  filter: drop-shadow(0 6px 25px #050e20); }
-.robot-stage::after { content: ""; position: absolute; inset: auto 0 0; height: 18%; pointer-events: none;
-  background: linear-gradient(transparent, #0d192b); }
-.pose-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: grab; }
-.pose-stage canvas:active { cursor: grabbing; }
-.replay-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.7fr); gap: 12px; }
-.replay-layout .robot-stage { aspect-ratio: auto; min-height: 260px; border-radius: 12px; }
-.replay-markers { position: relative; height: 12px; margin: 8px 4px; border-radius: 4px; background: var(--line); overflow: hidden; }
-.replay-markers span { position: absolute; height: 100%; min-width: 2px; background: var(--warn); }
-.replay-markers [data-kind="motor"] { background: var(--bad); }
-.replay-events { max-height: 190px; overflow: auto; }
-.replay-events button { text-align: left; width: 100%; margin-bottom: 4px; }
-.aspire-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
-.aspire-toolbar { justify-content: space-between; margin-bottom: 12px; }
-.aspire-toolbar h3, .aspire-grid h3 { margin: 0; }
-.aspire-grid figure { margin: 0; min-width: 0; }
-.aspire-grid img, .aspire-grid canvas { display: block; width: 100%; aspect-ratio: 4 / 3; border-radius: 8px; background: #101827; }
-.aspire-grid figcaption { margin-bottom: 8px; font-weight: 650; }
-#aspire-isaac-video { width: 100%; max-width: 640px; border-radius: 8px; background: #101827; }
-.aspire-controls { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; margin-top: 8px; }
-.aspire-controls label { flex: 1 1 110px; margin: 0; font-size: 12px; }
-.aspire-controls input { width: 100%; padding: 0; }
-#aspire > .card + .card, #aspire > .card + details, #aspire > details + .card, #aspire > .aspire-studio + .card { margin-top: 16px; }
-.aspire-review img { width: 100%; max-width: 640px; height: auto; display: block; border-radius: 8px; }
-.aspire-hero { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px; margin-bottom: 16px; }
-.aspire-hero h2 { margin: 0 !important; }
-.aspire-sub { margin: 4px 0 0; color: var(--muted); font-size: 13.5px; }
-.aspire-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
-.aspire-kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 13px 15px; box-shadow: var(--shadow); min-width: 0; }
-.aspire-kpi-label { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; align-items: center; gap: 6px; }
-.aspire-kpi-val { font-size: 15px; font-weight: 680; margin: 6px 0 3px; overflow-wrap: anywhere; }
-.aspire-kpi-meta { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
-.aspire-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: var(--muted); flex: 0 0 auto; }
-.aspire-dot[data-state="ok"] { background: var(--ok); }
-.aspire-dot[data-state="warn"] { background: var(--warn); }
-.aspire-dot[data-state="bad"] { background: var(--bad); }
-.aspire-dot[data-state="run"] { background: var(--accent); box-shadow: 0 0 0 4px var(--soft); }
-.aspire-studio { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.95fr); gap: 16px; align-items: start; }
-.aspire-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 10px 0 12px; }
-.aspire-preset { text-align: left; padding: 10px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--ink); transition: border-color .15s, background .15s; }
-.aspire-preset:hover { border-color: var(--accent); }
-.aspire-preset[aria-pressed="true"] { border-color: var(--accent); background: var(--soft); }
-.aspire-preset-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-weight: 650; font-size: 13px; }
-.aspire-preset p { margin: 4px 0 0; font-size: 11.5px; color: var(--muted); line-height: 1.4; }
-.aspire-badge { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; background: var(--soft); color: var(--accent); white-space: nowrap; }
-.aspire-badge[data-tone="ok"] { background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok); }
-.aspire-badge[data-tone="warn"] { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
-.aspire-badge[data-tone="bad"] { background: color-mix(in srgb, var(--bad) 15%, transparent); color: var(--bad); }
-.aspire-prompt { width: 100%; min-height: 88px; resize: vertical; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--ink); font: inherit; font-size: 13.5px; line-height: 1.5; }
-.aspire-form-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 10px 0 12px; }
-.aspire-form-row-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 10px 0 12px; }
-.aspire-lesson-box { padding: 8px 11px; border-radius: 8px; background: color-mix(in srgb, var(--ok) 10%, var(--panel)); border-left: 3px solid var(--ok); font-size: 13px; margin: 6px 0 10px; }
-.aspire-mem-list { display: grid; gap: 8px; margin-top: 10px; }
-.aspire-mem-item { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); font-size: 13px; }
-@media (max-width: 820px) { .aspire-form-row-3 { grid-template-columns: minmax(0, 1fr); } }
-.aspire-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-.aspire-danger { background: var(--bad); color: #fff; border: 1px solid transparent; border-radius: 9px; padding: 9px 14px; font-weight: 620; }
-.aspire-danger:hover:not(:disabled) { filter: brightness(1.07); }
-.aspire-danger:disabled { opacity: .48; cursor: not-allowed; }
-.aspire-posture-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--line); }
-.aspire-posture-bar span { font-size: 12px; color: var(--muted); margin-right: 4px; }
-.aspire-events { margin: 12px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--code); max-height: 165px; overflow: auto; font-size: 12.5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-.aspire-events div + div { margin-top: 4px; }
-.aspire-snap-frame { position: relative; border-radius: 10px; overflow: hidden; background: #101827; aspect-ratio: 4 / 3; display: grid; place-items: center; color: #9fb2cc; font-size: 13px; margin: 10px 0 8px; }
-.aspire-snap-frame img { width: 100%; height: 100%; object-fit: cover; display: block; cursor: zoom-in; }
-.aspire-snap-frame img.rot180, .aspire-lightbox img.rot180 { transform: rotate(180deg); }
-.aspire-snap-tag { position: absolute; top: 8px; left: 8px; padding: 2px 8px; border-radius: 999px; background: #070d19b8; color: #eef3ff; font-size: 11px; font-weight: 620; pointer-events: none; z-index: 2; }
-.aspire-snap-age { position: absolute; bottom: 6px; right: 8px; padding: 1px 7px; border-radius: 999px; background: #070d19b8; color: #a7f3d0; font-size: 10.5px; pointer-events: none; z-index: 2; }
-.aspire-wrists-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 10px; }
-.aspire-wrist-box { position: relative; border-radius: 9px; overflow: hidden; background: #101827; aspect-ratio: 4 / 3; display: grid; place-items: center; color: #9fb2cc; font-size: 12px; border: 1px solid var(--line); }
-.aspire-wrist-box img { width: 100%; height: 100%; object-fit: cover; display: block; cursor: zoom-in; }
-.aspire-cal-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; font-size: 12.5px; }
-.aspire-cal-box { padding: 8px 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); }
-.aspire-cal-box strong { display: block; font-size: 11.5px; color: var(--muted); margin-bottom: 2px; }
-.aspire-rounds { display: grid; gap: 14px; margin-top: 12px; }
-.aspire-round-card { border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; background: var(--bg); }
-.aspire-round-card[data-live="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent); }
-.aspire-live-banner { padding: 8px 12px; border-radius: 8px; background: color-mix(in srgb, var(--accent) 12%, var(--panel)); border-left: 3px solid var(--accent); font-size: 13px; font-weight: 600; color: var(--ink); margin: 6px 0 8px; }
-.aspire-live-think { margin: 0 0 10px; padding: 9px 11px; border-radius: 8px; background: var(--code); border: 1px solid var(--line); max-height: 170px; overflow: auto; font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); }
-.aspire-round-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
-.aspire-round-title { font-weight: 680; font-size: 14.5px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.aspire-diag { padding: 9px 12px; border-radius: 8px; background: var(--panel); border-left: 3px solid var(--accent); font-size: 13.5px; line-height: 1.55; margin: 8px 0 10px; color: var(--ink); }
-.aspire-metrics { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
-.aspire-gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-bottom: 8px; }
-.aspire-gallery figure { margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 6px; }
-.aspire-gallery figcaption { font-size: 11.5px; color: var(--muted); margin-bottom: 5px; font-weight: 600; }
-.aspire-gallery img { width: 100%; height: auto; border-radius: 6px; display: block; cursor: zoom-in; background: #101827; }
-.aspire-legacy > summary { font-weight: 650; font-size: 14.5px; padding: 2px 0; list-style-position: inside; }
-.aspire-legacy-body { margin-top: 14px; display: grid; gap: 14px; }
-.aspire-model-panel { margin-bottom: 16px; }
-.aspire-model-panel > summary { font-weight: 660; font-size: 14.5px; list-style-position: inside; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
-.aspire-model-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 16px; margin-top: 14px; align-items: start; }
-.aspire-model-list { display: grid; gap: 8px; }
-.aspire-model-item { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--bg); display: grid; gap: 6px; }
-.aspire-model-item[data-active="true"] { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 6%, var(--bg)); }
-.aspire-model-item-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-.aspire-model-item-meta { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
-.aspire-model-form { display: grid; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
-.aspire-detect-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
-@media (max-width: 960px) { .aspire-model-grid { grid-template-columns: minmax(0, 1fr); } }
-
-/* ASPIRE 视图切换 */
-.aspire-viewtabs { display: inline-flex; gap: 4px; padding: 4px; margin: 0 0 16px; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); box-shadow: var(--shadow); }
-.aspire-viewtabs button { border: 0; background: transparent; color: var(--muted); padding: 6px 14px; border-radius: 8px; font-size: 13.5px; font-weight: 600; transition: background .15s, color .15s; }
-.aspire-viewtabs button[aria-selected="true"] { background: var(--soft); color: var(--accent); }
-#aspire[data-view="prompts"] > :not(.aspire-hero):not(.aspire-viewtabs):not(#aspire-prompts-view):not(dialog) { display: none !important; }
-#aspire[data-view="caltool"] > :not(.aspire-hero):not(.aspire-viewtabs):not(#aspire-caltool-view):not(dialog) { display: none !important; }
-/* 相机外参 6 图点选标定工具 */
-.aspire-caltool-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
-@media (max-width: 1000px) { .aspire-caltool-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 640px) { .aspire-caltool-grid { grid-template-columns: minmax(0, 1fr); } }
-.aspire-cal-tile { border: 1px solid var(--line); border-radius: 10px; background: var(--bg); overflow: hidden; display: grid; }
-.aspire-cal-tile-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 6px 9px; font-size: 12px; border-bottom: 1px solid var(--line); }
-.aspire-cal-canvas-wrap { position: relative; background: #0c1118; cursor: crosshair; aspect-ratio: 4/3; overflow: hidden; }
-.aspire-cal-canvas-wrap canvas { width: 100%; height: 100%; display: block; }
-.aspire-cal-checks { display: grid; gap: 6px; margin: 10px 0; }
-.aspire-cal-check-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); font-size: 12.5px; }
-.aspire-cal-check-row[data-ok="true"] { border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
-.aspire-cal-check-row[data-ok="false"] { border-color: color-mix(in srgb, var(--bad) 55%, var(--line)); background: color-mix(in srgb, var(--bad) 7%, var(--bg)); }
-.aspire-cal-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
-@media (max-width: 900px) { .aspire-cal-compare { grid-template-columns: minmax(0, 1fr); } }
-.aspire-cal-compare figure { margin: 0; border: 1px solid var(--line); border-radius: 10px; padding: 8px; background: var(--bg); }
-.aspire-cal-compare img { width: 100%; border-radius: 6px; cursor: zoom-in; display: block; }
-/* 丝滑流式思考面板 */
-.aspire-think { margin: 4px 0 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--code); overflow: hidden; }
-.aspire-think[data-live="true"] { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
-.aspire-think-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; font-size: 12.5px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--panel) 70%, var(--code)); position: sticky; top: 0; }
-.aspire-think-stats { color: var(--muted); font-variant-numeric: tabular-nums; }
-.aspire-think-spacer { flex: 1 1 auto; }
-.aspire-think-btn { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 7px; padding: 2px 9px; font-size: 11.5px; }
-.aspire-think-btn:hover { border-color: var(--accent); color: var(--accent); }
-.aspire-think-btn[data-act="follow"] { border-color: var(--accent); color: var(--accent); }
-.aspire-think-pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: 0 0 auto; }
-.aspire-think[data-live="true"] .aspire-think-pulse { background: var(--accent); animation: aspire-pulse 1.3s ease-in-out infinite; }
-@keyframes aspire-pulse { 0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); } 50% { box-shadow: 0 0 0 5px transparent; } }
-.aspire-think-pane { max-height: 340px; overflow: auto; padding: 10px 12px; font-size: 12.5px; line-height: 1.62; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); overscroll-behavior: contain; scroll-behavior: auto; }
-.aspire-think-pane[data-empty]::before { content: attr(data-empty); color: var(--muted); font-style: italic; opacity: .8; }
-.aspire-think-code { max-height: 260px; color: var(--ink); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; border-top: 1px dashed var(--line); }
-.aspire-think-sub { padding: 6px 12px 0; font-size: 11.5px; font-weight: 650; color: var(--accent); border-top: 1px solid var(--line); }
-.aspire-think.is-expanded .aspire-think-pane { max-height: 72vh; }
-.aspire-think.is-expanded .aspire-think-code { max-height: 50vh; }
-.aspire-think-caret { display: none; width: 7px; height: 1.05em; margin-left: 1px; vertical-align: -2px; background: var(--accent); border-radius: 1px; animation: aspire-blink 1s steps(2, start) infinite; }
-.aspire-think[data-live="true"][data-stage="thinking"] [data-pane="r"] .aspire-think-caret,
-.aspire-think[data-live="true"][data-stage="continuing"] [data-pane="r"] .aspire-think-caret,
-.aspire-think[data-live="true"][data-stage="compile_retry"] [data-pane="r"] .aspire-think-caret { display: inline-block; }
-@keyframes aspire-blink { to { visibility: hidden; } }
-.aspire-think-archive { margin: 4px 0 10px; }
-.aspire-think-archive > summary { font-size: 12.5px; font-weight: 600; color: var(--accent); margin-bottom: 6px; }
-.aspire-round-card.is-new { animation: aspire-fade-in .35s ease-out; }
-@keyframes aspire-fade-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
-@media (prefers-reduced-motion: reduce) { .aspire-round-card.is-new, .aspire-think-pulse, .aspire-think-caret { animation: none !important; } }
-/* 指令发射台历史 */
-.aspire-prompt-wrap { position: relative; }
-.aspire-prompt-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 2px 0 4px; font-size: 12px; color: var(--muted); }
-.aspire-prompt-bar button { padding: 3px 10px; font-size: 12px; }
-.aspire-hist-count { display: inline-block; min-width: 18px; margin-left: 4px; padding: 0 6px; border-radius: 999px; background: var(--soft); color: var(--accent); font-size: 11px; font-weight: 650; }
-.aspire-hist-count:empty { display: none; }
-.aspire-hist { position: absolute; z-index: 30; left: 0; right: 0; top: 30px; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); box-shadow: 0 12px 36px #0b142a2e; }
-.aspire-hist input[type="search"] { width: 100%; margin-bottom: 8px; }
-.aspire-hist-list { display: grid; gap: 6px; max-height: 360px; overflow: auto; overscroll-behavior: contain; }
-.aspire-hist-item { display: flex; align-items: stretch; gap: 4px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); }
-.aspire-hist-item[data-pinned="true"] { border-color: color-mix(in srgb, var(--warn) 55%, var(--line)); }
-.aspire-hist-main { flex: 1 1 auto; min-width: 0; text-align: left; border: 0; background: transparent; color: var(--ink); padding: 7px 10px; display: grid; gap: 2px; border-radius: 9px; }
-.aspire-hist-main:hover { background: var(--soft); }
-.aspire-hist-text { font-size: 13px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.aspire-hist-meta { font-size: 11px; color: var(--muted); }
-.aspire-hist-act { flex: 0 0 auto; border: 0; background: transparent; color: var(--muted); padding: 0 9px; font-size: 14px; border-radius: 8px; }
-.aspire-hist-act:hover { color: var(--accent); background: var(--soft); }
-.aspire-hist-empty { margin: 6px 2px; font-size: 12.5px; color: var(--muted); }
-.aspire-prompt.is-flash { animation: aspire-flash .6s ease-out; }
-@keyframes aspire-flash { from { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent); } to { box-shadow: 0 0 0 0 transparent; } }
-/* 系统提示词编辑器 */
-.aspire-pe { display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 18px; align-items: start; }
-.aspire-pe-side h3 { margin: 0 0 6px; }
-.aspire-pe-side h4 { margin: 18px 0 8px; font-size: 13px; color: var(--muted); }
-.aspire-pe-side > p { font-size: 12.5px; color: var(--muted); margin: 0 0 10px; }
-.aspire-pe-list { display: grid; gap: 8px; }
-.aspire-pe-item { text-align: left; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--ink); padding: 9px 11px; display: grid; gap: 3px; }
-.aspire-pe-item[aria-current="true"] { border-color: var(--accent); background: var(--soft); }
-.aspire-pe-item-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 13px; }
-.aspire-pe-item-sub { font-size: 11.5px; color: var(--muted); }
-.aspire-pe-dirty { font-size: 11.5px; color: var(--warn); font-weight: 650; }
-.aspire-pe-history { display: grid; gap: 6px; max-height: 340px; overflow: auto; }
-.aspire-pe-hist-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 9px; font-size: 12px; }
-.aspire-pe-hist-item strong { display: block; font-size: 12px; }
-.aspire-pe-hist-item span { color: var(--muted); }
-.aspire-pe-hist-item button { padding: 3px 9px; font-size: 11.5px; flex: 0 0 auto; }
-.aspire-pe-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 10px; }
-.aspire-pe-toolbar strong { font-size: 15px; }
-.aspire-pe-meta { font-size: 12px; color: var(--muted); margin-top: 3px; overflow-wrap: anywhere; }
-.aspire-pe-text { width: 100%; min-height: 62vh; resize: vertical; padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--code); color: var(--ink); font: 13px/1.65 ui-monospace, SFMono-Regular, Menlo, "PingFang SC", monospace; tab-size: 2; }
-.aspire-pe-text:focus { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 1px; }
-.aspire-pe-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 8px; }
-.aspire-pe-foot input { flex: 1 1 320px; }
-.aspire-pe-foot span { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.aspire-pe-diffview { margin-top: 10px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
-.aspire-pe-diff-head { padding: 7px 12px; font-size: 12px; font-weight: 600; background: var(--panel); border-bottom: 1px solid var(--line); }
-.aspire-pe-diff-body { max-height: 46vh; overflow: auto; background: var(--code); font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
-.aspire-pe-diff-line { padding: 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.aspire-pe-diff-line[data-op="+"] { background: color-mix(in srgb, var(--ok) 16%, transparent); }
-.aspire-pe-diff-line[data-op="-"] { background: color-mix(in srgb, var(--bad) 15%, transparent); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--bad) 60%, transparent); }
-.aspire-pe-diff-skip { padding: 2px 12px; color: var(--muted); font-style: italic; background: var(--panel); }
-@media (max-width: 960px) { .aspire-pe { grid-template-columns: minmax(0, 1fr); } }
-.aspire-dialog { border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px; background: var(--panel); color: var(--ink); max-width: 520px; width: calc(100vw - 32px); box-shadow: 0 20px 50px #0004; }
-.aspire-dialog::backdrop, .aspire-lightbox::backdrop { background: #070d19b8; backdrop-filter: blur(2px); }
-.aspire-dialog h3 { margin: 0 0 8px; font-size: 17px; }
-.aspire-dialog label.check { display: flex; align-items: flex-start; gap: 8px; margin: 8px 0; font-size: 13.5px; }
-.aspire-lightbox { border: none; padding: 10px; background: transparent; max-width: 94vw; max-height: 94vh; }
-.aspire-lightbox img { max-width: 90vw; max-height: 84vh; border-radius: 10px; display: block; background: #101827; }
-.aspire-lightbox p { color: #eef3ff; text-align: center; margin: 8px 0 0; font-size: 13px; }
-@media (max-width: 1120px) { .aspire-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .aspire-studio { grid-template-columns: minmax(0, 1fr); } }
-@media (max-width: 820px) { .aspire-grid, .aspire-presets { grid-template-columns: minmax(0, 1fr); } }
-@media (max-width: 760px) { .replay-layout { grid-template-columns: minmax(0, 1fr); } }
-.pose-tools { position: absolute; z-index: 2; bottom: 10px; left: 10px; right: 10px; display: flex; flex-wrap: wrap; gap: 4px; pointer-events: none; }
-.pose-tools button { pointer-events: auto; padding: 4px 8px; color: #e5f5ff; background: #102436; border: 1px solid #43677e; border-radius: 6px; font-size: 12px; }
-.pose-tools button:hover { background: #25465c; }
-.pose-stage[data-active] img, .pose-stage[data-active] .sensor-link { display: none; }
-.pose-status { position: absolute; z-index: 2; top: 10px; left: 10px; margin: 0;
-  border-radius: 6px; padding: 5px 8px; color: #d7fff7; background: #102436; font-size: 12px; }
-.robot-panel { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 14px 0; }
-.robot-panel .robot-stage { border-radius: 14px; aspect-ratio: auto; min-height: 230px; }
-.robot-panel .robot-stage, .robot-controls { min-width: 0; }
-.robot-controls { display: grid; align-content: start; gap: 9px; }
-.robot-controls label { margin: 0; }
-.robot-controls input { width: 100%; }
-.robot-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-.robot-steps button.ghost { padding-inline: 5px; }
-.robot-controls #robot-copy { justify-self: start; }
-.robot-controls #robot-actions { display: grid; gap: 9px; }
-.robot-controls details summary { color: var(--muted); }
-.robot-controls pre { max-height: 145px; }
-#robot-execution-log { white-space: pre-wrap; overflow-wrap: anywhere; }
-#robot-confirm-dialog { max-width: min(500px, calc(100vw - 32px)); color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 24px; }
-#robot-confirm-dialog::backdrop { background: #06102499; }
-#robot-confirm-form label { display: flex; gap: 8px; align-items: start; }
-#robot-confirm-form input { width: auto; margin-top: 5px; }
-.connection-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(72px, 1fr) minmax(0, 1fr); gap: 10px; }
-.robot-terminal { white-space: pre-wrap; overflow-wrap: anywhere; }
-.robot-message { overflow-wrap: anywhere; }
-@media (max-width: 720px) {
-  .robot-panel, .connection-fields { grid-template-columns: minmax(0, 1fr); }
-  .robot-panel .robot-stage { min-height: 0; aspect-ratio: 1.4; }
-}
-.sensor-link { position: absolute; z-index: 1; display: flex; align-items: center; gap: 7px; padding: 0;
-  border: 0; background: none; color: #d7fff7; white-space: nowrap; font-size: clamp(11px, 1.15vw, 13px); }
-.sensor-link::before { content: ""; width: 9px; height: 9px; flex: none; border-radius: 50%; background: #a3eee0;
-  box-shadow: 0 0 0 4px #a3eee052; }
-.sensor-link span { display: flex; align-items: center; gap: 5px; padding: 4px 8px;
-  border: 1px solid #79cabb82; border-radius: 6px; background: #102436ed; }
-.sensor-link:hover span { background: #215164; }
-.sensor-head { top: 7.5%; left: 48%; }
-.sensor-right { top: 69%; right: 69%; flex-direction: row-reverse; }
-.sensor-left { top: 75%; left: 69%; }
-.robot-specs { display: flex; flex-wrap: wrap; gap: 9px 16px; margin: 23px 0 0; padding: 0; color: #c8d9e8;
-  list-style: none; font-size: 13px; }
-.robot-specs strong { color: #fff; }
-.hero h2 { font-size: clamp(32px, 4.4vw, 54px); margin: 0; letter-spacing: -.045em; }
-.hero p { margin: 12px 0 22px; color: #dce5ff; font-size: 15px; }
-.hero button.act { background: #fff; color: #182f78; border-color: #fff; }
-.hero button.ghost { color: #fff; background: #ffffff14; border-color: #d6e1ff75; }
-.hero button:focus-visible { outline-color: #fff; }
-.metrics { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 12px; margin-top: 16px; }
-.metrics .card { padding: 15px 18px; }
-.metrics span { display: block; font-size: 13px; color: var(--muted); }
-.metrics strong { display: block; margin-top: 4px; font-size: 30px; line-height: 1.2; font-variant-numeric: tabular-nums; }
-.overview-info { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
-.overview-info h3 { margin-bottom: 12px; }
-.route-grid .card { border-top: 3px solid var(--accent); }
-table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
-th, td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--line); vertical-align: middle; }
-th { color: var(--muted); font-weight: 650; font-size: 12px; white-space: nowrap; background: var(--bg); }
-tr:last-child td { border-bottom: 0; }
-.scroll { overflow-x: auto; }
-#dslist > .scroll, #joblist > .scroll { border: 1px solid var(--line); border-radius: 13px; background: var(--panel); box-shadow: var(--shadow); }
-#dslist td:first-child { font-weight: 620; min-width: 190px; overflow-wrap: anywhere; }
-#jobs > .row { margin-bottom: 14px; }
-#joblist button.ghost { white-space: nowrap; padding: 5px 9px; }
-#detail { margin-top: 18px; }
-tr.pick { cursor: pointer; }
-tr.pick:hover td, tr.on td { background: var(--soft); }
-.empty { color: var(--muted); padding: 24px; text-align: center; border: 1px dashed var(--line); border-radius: 12px; }
-code, pre { font: 12.5px/1.55 "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace; }
-code { background: var(--code); padding: 2px 5px; border-radius: 4px; overflow-wrap: anywhere; }
-pre { background: var(--code); border: 1px solid var(--line); padding: 15px; border-radius: 10px; margin: 8px 0;
-  overflow: auto; max-height: 340px; white-space: pre-wrap; overflow-wrap: anywhere; }
-form { display: grid; gap: 15px; max-width: 560px; }
-label { display: grid; gap: 5px; min-width: 0; font-size: 13px; font-weight: 550; color: var(--muted); }
-label.check { display: flex; gap: 8px; align-items: center; color: var(--ink); }
-select, input[type=number], input[type=text], input[type=file] { min-width: 0; max-width: 100%; width: 100%;
-  border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); padding: 8px 10px; }
-input[type=file] { font-size: 12px; }
-input::file-selector-button { border: 0; border-radius: 5px; padding: 4px 7px; margin-right: 8px;
-  background: var(--soft); color: var(--accent); cursor: pointer; }
-.row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
-button.act, button.ghost { padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); font-size: 14px; font-weight: 620; }
-button.act { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }
-button.ghost { background: var(--panel); color: var(--ink); }
-button.act:hover:not(:disabled), button.ghost:hover:not(:disabled) { filter: brightness(.95); }
-button:disabled { opacity: .5; cursor: default; }
-.note { font-size: 13px; color: var(--warn); margin: 0; }
-.err { color: var(--bad); font-size: 13.5px; overflow-wrap: anywhere; }
-.st { font-weight: 650; font-size: 12px; border-radius: 99px; padding: 3px 8px; background: var(--bg); white-space: nowrap; }
-.st.running { color: var(--warn); } .st.finished { color: var(--ok); }
-.st.failed, .st.lost { color: var(--bad); } .st.stopped { color: var(--muted); }
-svg text { fill: var(--muted); font-size: 11px; }
-.chart { border: 1px solid var(--line); border-radius: 12px; padding: 12px; background: var(--panel); }
-.recording-tools { margin-bottom: 14px; padding: 0; }
-.recording-tools > summary { padding: 12px 18px; font-weight: 650; }
-.recording-tools-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; padding: 4px 18px 18px; }
-.recording-tools h3 { margin: 0 0 8px; }
-.recording-workspace { display: grid; grid-template-columns: minmax(220px, 280px) minmax(0, 1fr); gap: 14px; align-items: start; }
-.recording-sidebar { position: sticky; top: 12px; max-height: calc(100vh - 24px); display: flex; flex-direction: column; padding: 12px; }
-.recording-sidebar-head { justify-content: space-between; margin-bottom: 8px; flex-wrap: nowrap; }
-.recording-sidebar-head h3 { margin: 0; font-size: 15px; }
-.recording-sidebar-head small { color: var(--muted); font-weight: 450; }
-.recording-sidebar-head button.ghost { padding: 4px 10px; font-size: 13px; }
-.recording-list { display: grid; gap: 4px; margin: 0; padding: 0 2px 0 0; list-style: none; overflow-y: auto; min-height: 0; }
-.recording-list button { width: 100%; text-align: left; overflow-wrap: anywhere; padding: 6px 9px; font-size: 13px; line-height: 1.35; }
-.recording-list button[aria-pressed=true] { border-color: var(--accent); background: var(--soft); color: var(--accent); }
-.recording-list small { display: block; color: var(--muted); font-weight: 450; font-size: 11.5px; }
-.recording-list .outcome { font-weight: 650; }
-.recording-list .outcome[data-outcome=success] { color: var(--ok); }
-.recording-list .outcome[data-outcome=failure] { color: var(--bad); }
-.recording-list .folder { margin: 6px 0 0; color: var(--muted); font-size: 11.5px; font-weight: 650; }
-.recording-keys { margin: 8px 0 0; color: var(--muted); font-size: 11.5px; }
-.recording-player { padding: 14px 16px; }
-.recording-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 6px 16px; }
-.recording-head-text { min-width: 0; flex: 1 1 260px; }
-.recording-head h2 { margin: 0 0 2px; font-size: 18px; overflow-wrap: anywhere; }
-.recording-head p { margin: 0; font-size: 13px; color: var(--muted); }
-.recording-actions { display: grid; justify-items: end; gap: 6px; }
-.recording-nav { gap: 6px; flex-wrap: nowrap; }
-.recording-nav output { min-width: 4.5em; text-align: center; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
-.recording-nav button.ghost { padding: 5px 10px; font-size: 13px; }
-.recording-head .review-row { margin-top: 0; }
-.recording-head .review-row p { flex-basis: 100%; margin: 0; font-size: 12px; text-align: right; }
-.recording-source { overflow-wrap: anywhere; }
-.recording-cameras.camera-grid { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 8px; margin: 10px auto 0;
-  max-width: max(520px, calc((100vh - 140px) * 2)); }
-.recording-cameras.camera-grid figure { position: relative; border-radius: 9px; }
-.recording-cameras figure[data-camera="head_cam_h"] { grid-row: span 2; order: -1; }
-.recording-cameras figure[data-camera="head_cam_h"] .camera-image { aspect-ratio: auto; height: 100%; min-height: 0; }
-.recording-cameras figure[data-camera="head_cam_h"]:only-child .camera-image { aspect-ratio: 4/3; height: auto; }
-@media (max-width: 1180px) {
-  .recording-workspace, .recording-tools-grid { grid-template-columns: minmax(0, 1fr); }
-  .recording-sidebar { position: static; max-height: none; }
-  .recording-list { max-height: 30vh; }
-}
-.recording-cameras.camera-grid figcaption { position: absolute; top: 6px; left: 6px; padding: 2px 7px; border-radius: 6px;
-  background: #0b1220b3; color: #fff; font-size: 12px; }
-.camera-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 16px 0; }
-.camera-grid figure { margin: 0; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); }
-.camera-grid .camera-image { aspect-ratio: 4/3; background: #111b2e; overflow: hidden; }
-.camera-grid img { width: 100%; height: 100%; object-fit: contain; display: block; }
-.camera-grid figcaption { color: var(--ink); font-size: 12px; font-weight: 600; padding: 8px 10px; }
-.playback { margin: 8px 0 12px; }
-.playback input { flex: 1; min-width: 85px; accent-color: var(--accent); }
-.playback output, .live-grid output { font-variant-numeric: tabular-nums; }
-.series-panel { padding: 14px; border: 1px solid var(--line); border-radius: 11px; }
-.series-panel canvas { display: block; width: 100%; height: 190px; }
-.series-panel select, .review-row select { width: auto; }
-.legend { font-size: 13px; color: var(--muted); }
-.legend span::before { display: inline-block; width: 16px; margin: 0 5px 3px 0; content: ""; border-top: 2px solid var(--accent); }
-.legend span + span::before { border-color: var(--warn); border-top-style: dashed; }
-.review-row { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-top: 16px; }
-.recording-player details { margin-top: 14px; }
-.live-card { margin-top: 14px; }
-.live-camera { position: relative; display: grid; place-items: center; }
-.live-camera img { position: absolute; inset: 0; }
-figure[data-camera="head_cam_h"] .camera-image img,
-#aspire-review-image[data-camera="head_cam_h"] { transform: rotate(180deg); }
-.camera-timing { font-size: 11px; color: var(--muted); }
-.live-camera span { color: #c3cde0; font-size: 13px; }
-.live-camera-tools { justify-content: space-between; margin-bottom: 9px; }
-.live-camera-tools h3 { margin: 0; }
-#live-cameras figcaption { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 5px; }
-.camera-toggle { padding: 4px 8px; font-size: 12px; }
-.camera-toggle[aria-pressed=true] { color: var(--accent); background: var(--soft); }
-.live-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr)); }
-.live-grid output { display: block; color: var(--muted); overflow-wrap: anywhere; }
-#live-status { margin: 0; color: var(--muted); background: var(--panel); border: 1px solid var(--line); padding: 6px 10px; border-radius: 99px; font-size: 13px; }
-#export-status, #remote-job-status { overflow-wrap: anywhere; }
-.job-result { margin: 14px 0; }
-.flow { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; counter-reset: flow; }
-.flow li { counter-increment: flow; display: grid; align-content: start; gap: 6px; min-width: 0; padding: 13px 14px;
-  background: var(--panel); border: 1px solid var(--line); border-radius: 12px; border-left: 4px solid var(--line); }
-.flow li[data-state=done] { border-left-color: var(--ok); }
-.flow li[data-state=active] { border-left-color: var(--accent); background: var(--soft); }
-.flow li[data-state=error] { border-left-color: var(--bad); }
-.flow h3 { display: flex; justify-content: space-between; gap: 8px; margin: 0; font-size: 14px; }
-.flow h3::before { content: counter(flow) "."; color: var(--muted); font-weight: 600; }
-.flow h3 span:first-of-type { margin-right: auto; }
-.flow p { margin: 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
-.flow button { justify-self: start; padding: 4px 10px; font-size: 12.5px; }
-.flow .st { font-size: 11px; padding: 2px 7px; }
-.st.done { color: var(--ok); } .st.active { color: var(--accent); } .st.error { color: var(--bad); } .st.todo { color: var(--muted); }
-.flow-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; }
-.flow-head p { margin: 0; color: var(--muted); font-size: 13px; }
-.status-line { margin: 6px 0 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
-.status-line.ok { color: var(--ok); }
-.sync-cell { display: grid; gap: 4px; min-width: 150px; }
-.sync-cell small { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-.sync-cell progress { width: 100%; accent-color: var(--accent); }
-.sync-cell button { justify-self: start; padding: 4px 9px; font-size: 12.5px; }
-.eval-table td, .eval-table th { padding: 8px 10px; white-space: nowrap; }
-#train .card + .card, #train .card + form { margin-top: 14px; }
-.training-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(70px, .7fr) minmax(0, 2fr) minmax(70px, .7fr); gap: 10px; }
-@media (max-width: 720px) { .training-fields { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
-@media (max-width: 920px) {
-  .app { display: block; }
-  .sidebar { z-index: 2; display: block; height: auto; padding: 12px 18px 8px; border-right: 0; border-bottom: 1px solid var(--line); }
-  .brand { padding: 0; margin: 0 0 10px; }
-  .brand-mark { flex-basis: 29px; height: 29px; font-size: 16px; border-radius: 7px; }
-  nav { display: flex; overflow: auto; scrollbar-width: thin; }
-  nav button { width: auto; flex: 0 0 auto; padding: 8px 10px; }
-  nav button span { display: none; }
-  .topline { min-height: 45px; }
-  main { padding-top: 24px; }
-  main section { scroll-margin-top: 195px; }
-}
-@media (max-width: 620px) {
-  .hero { grid-template-columns: minmax(0, 1fr); }
-  .hero-copy { padding-bottom: 15px; }
-  .robot-stage { margin-top: 0; }
-  nav { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); overflow: visible; }
-  nav button { width: 100%; justify-content: center; font-size: 12px; padding: 6px 2px; }
-  .overview-info { grid-template-columns: minmax(0, 1fr); }
-  .camera-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .camera-grid figure:first-child { grid-column: 1 / -1; }
-  .recording-cameras.camera-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .recording-cameras.camera-grid figure { grid-column: auto; grid-row: auto; }
-  .recording-cameras.camera-grid figure[data-camera="head_cam_h"] { grid-column: 1 / -1; }
-  .recording-cameras figure[data-camera="head_cam_h"] .camera-image { aspect-ratio: 4/3; height: auto; }
-  .metrics { gap: 7px; }
-  .metrics .card { padding: 11px; }
-  .metrics span { font-size: 12px; }
-  .metrics strong { font-size: 24px; }
-  main { padding-left: 15px; padding-right: 15px; }
-  .card { padding: 15px; }
-}
-</style>
+<title>工作台 · Robot Harness</title>
+<link rel="stylesheet" href="/workbench.css">
+<link rel="stylesheet" href="/live-panel.css">
+<link rel="stylesheet" href="/data-panel.css">
+<link rel="stylesheet" href="/task-panel.css">
 </head>
 <body>
 <div class="app">
-<header class="sidebar">
-  <div class="brand"><span class="brand-mark" aria-hidden="true">夸</span><h1>夸父具身训练台</h1></div>
-  <nav role="tablist" aria-label="训练台导航">
-    <button role="tab" data-tab="overview" aria-selected="true"><span aria-hidden="true">▦</span>概览</button>
-    <button role="tab" data-tab="live" aria-selected="false"><span aria-hidden="true">◎</span>实时机器人</button>
-    <button role="tab" data-tab="recordings" aria-selected="false"><span aria-hidden="true">▷</span>录制与回放</button>
-    <button role="tab" data-tab="aspire" aria-selected="false"><span aria-hidden="true">◇</span>ASPIRE</button>
-    <button role="tab" data-tab="datasets" aria-selected="false"><span aria-hidden="true">▤</span>数据集</button>
-    <button role="tab" data-tab="exports" aria-selected="false"><span aria-hidden="true">↗</span>导出</button>
-    <button role="tab" data-tab="train" aria-selected="false"><span aria-hidden="true">＋</span>新建训练</button>
-    <button role="tab" data-tab="jobs" aria-selected="false"><span aria-hidden="true">≡</span>任务</button>
+<a class="skip-link" href="#workspace-content">跳到当前内容</a>
+<header class="sidebar" id="workspace-nav">
+  <div class="brand">
+    <span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="/icons.svg#orbit"/></svg></span>
+    <h1>Robot Harness<small>夸父具身训练台</small></h1>
+    <button type="button" class="icon-button mobile-only" id="nav-close" aria-label="收起导航"><svg class="icon" aria-hidden="true"><use href="/icons.svg#x"/></svg></button>
+  </div>
+  <nav role="tablist" aria-label="训练台导航" aria-orientation="vertical">
+    <span class="nav-label" aria-hidden="true">现场操作</span>
+    <button id="tab-overview" type="button" role="tab" data-tab="overview" aria-controls="overview" aria-selected="true" title="工作台"><svg class="icon" aria-hidden="true"><use href="/icons.svg#layout-dashboard"/></svg><span>工作台</span></button>
+    <button id="tab-live" type="button" role="tab" data-tab="live" aria-controls="live" aria-selected="false" title="设备现场"><svg class="icon" aria-hidden="true"><use href="/icons.svg#bot"/></svg><span>设备现场</span></button>
+    <button id="tab-aspire" type="button" role="tab" data-tab="aspire" aria-controls="aspire" aria-selected="false" title="自主任务"><svg class="icon" aria-hidden="true"><use href="/icons.svg#orbit"/></svg><span>自主任务</span></button>
+    <span class="nav-label" aria-hidden="true">采集与数据</span>
+    <button id="tab-recordings" type="button" role="tab" data-tab="recordings" aria-controls="recordings" aria-selected="false" title="录制与回放"><svg class="icon" aria-hidden="true"><use href="/icons.svg#clapperboard"/></svg><span>录制与回放</span></button>
+    <button id="tab-exports" type="button" role="tab" data-tab="exports" aria-controls="exports" aria-selected="false" title="导出数据"><svg class="icon" aria-hidden="true"><use href="/icons.svg#file-output"/></svg><span>导出数据</span></button>
+    <button id="tab-datasets" type="button" role="tab" data-tab="datasets" aria-controls="datasets" aria-selected="false" title="数据集"><svg class="icon" aria-hidden="true"><use href="/icons.svg#database"/></svg><span>数据集</span></button>
+    <span class="nav-label" aria-hidden="true">模型训练</span>
+    <button id="tab-train" type="button" role="tab" data-tab="train" aria-controls="train" aria-selected="false" title="新建训练"><svg class="icon" aria-hidden="true"><use href="/icons.svg#plus"/></svg><span>新建训练</span></button>
+    <button id="tab-jobs" type="button" role="tab" data-tab="jobs" aria-controls="jobs" aria-selected="false" title="训练任务"><svg class="icon" aria-hidden="true"><use href="/icons.svg#list-checks"/></svg><span>训练任务</span></button>
   </nav>
+  <div class="nav-footer">
+    <button id="env-open" type="button" title="本机环境与存储"><svg class="icon" aria-hidden="true"><use href="/icons.svg#settings-2"/></svg><span>环境与存储</span></button>
+    <button id="help-open" type="button" title="操作指南"><svg class="icon" aria-hidden="true"><use href="/icons.svg#circle-help"/></svg><span>操作指南</span></button>
+  </div>
 </header>
+<button class="nav-backdrop" id="nav-backdrop" type="button" tabindex="-1" aria-label="收起导航" hidden></button>
 <div class="workspace">
 <div class="topline">
-  <div class="location"><span>工作台</span><span aria-hidden="true">/</span><strong id="page-location">概览</strong></div>
-  <span class="connection" id="service-state">正在连接本地服务</span>
+  <div class="location">
+    <button id="nav-open" type="button" class="icon-button mobile-only" aria-expanded="false" aria-controls="workspace-nav" aria-label="打开导航"><svg class="icon" aria-hidden="true"><use href="/icons.svg#menu"/></svg></button>
+    <span class="location-home">夸父 4 Pro</span><svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron-right"/></svg><strong id="page-location">工作台</strong>
+  </div>
+  <div class="flex items-center gap-4 service-group">
+    <span id="preview-flag" hidden title="示例数据，不连接机器人，不提交训练">隔离预览<span> · 示例数据</span></span>
+    <span class="connection" id="service-state" role="status">正在连接本地服务</span>
+    <button class="icon-button" type="button" id="refresh-page" title="刷新工作台" aria-label="刷新工作台"><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh-cw"/></svg></button>
+  </div>
 </div>
-<main>
+<main id="workspace-content" tabindex="-1">
   <p class="err" id="fatal" hidden></p>
 
   <section id="overview">
-    <div class="hero">
-      <div class="hero-copy">
-        <p class="robot-maker">乐聚 · 夸父</p>
-        <h2>Kuavo 4 Pro</h2>
-        <p>从 Quest 遥操采集到双臂与灵巧手的策略训练。</p>
-        <div class="row">
-          <button class="act" type="button" data-open-tab="live">查看实时机器人 <span aria-hidden="true">↗</span></button>
-          <button class="ghost" type="button" data-open-tab="recordings">导入录制</button>
+    <div class="page-heading">
+      <div><h2>工作台</h2><p>从一条任务指令开始，或继续处理上次的录制。</p></div>
+      <button class="ghost" type="button" data-open-tab="live"><svg class="icon" aria-hidden="true"><use href="/icons.svg#video"/></svg> 手动采集</button>
+    </div>
+    <div class="desk-layout">
+      <form class="card task-composer" id="quick-task">
+        <div class="flex items-center justify-between gap-3">
+          <h3><label for="quick-prompt">新建自主任务</label></h3>
+          <button type="button" class="text-link" id="quick-records">任务记录 <svg class="icon" aria-hidden="true"><use href="/icons.svg#arrow-up-right"/></svg></button>
         </div>
-        <ul class="robot-specs">
-          <li><strong>3 路</strong> 相机</li><li><strong>28</strong> 个关节</li><li><strong>15 Hz</strong> 训练帧率</li>
-        </ul>
-      </div>
-      <div class="robot-stage pose-stage">
-        <img src="/assets/kuavo-4-pro.png" alt="乐聚夸父 Kuavo 4 Pro 人形机器人">
-        <canvas aria-label="机器人实时关节姿态示意" hidden></canvas>
-        <output class="pose-status">等待实时关节数据</output>
-        <button class="sensor-link sensor-head" type="button" data-camera-target="head_cam_h"><span>头部相机</span></button>
-        <button class="sensor-link sensor-right" type="button" data-camera-target="wrist_cam_r"><span>右腕相机</span></button>
-        <button class="sensor-link sensor-left" type="button" data-camera-target="wrist_cam_l"><span>左腕相机</span></button>
-      </div>
-    </div>
-    <div class="flow-head">
-      <h2>流程进度</h2>
-      <p id="flow-status" role="status">正在读取各环节状态…</p>
-    </div>
-    <ol class="flow" id="flow" aria-label="从连接机器人到训练结果的流程"></ol>
-    <div class="metrics" aria-label="本机统计">
-      <div class="card"><span>本机数据集</span><strong id="dataset-count">—</strong></div>
-      <div class="card"><span>本机任务</span><strong id="job-count">—</strong></div>
-      <div class="card"><span>本机运行中</span><strong id="running-count">—</strong></div>
-    </div>
-    <h2>本机环境</h2>
-    <div class="overview-info">
-      <div class="card"><h3>运行环境</h3><dl class="kv" id="env"></dl></div>
-      <div class="card">
-        <div class="row" style="justify-content:space-between;margin-bottom:8px">
-          <h3>存储位置</h3>
-          <button class="ghost" id="storage-edit" type="button" aria-expanded="false" aria-controls="storage-form" disabled>修改位置</button>
-        </div>
-        <dl class="kv" id="counts"></dl>
-        <form id="storage-form" hidden>
-          <label>数据集目录<input id="storage-datasets" type="text" required spellcheck="false"></label>
-          <label>训练输出目录<input id="storage-runs" type="text" required spellcheck="false"></label>
-          <p>支持绝对路径、相对项目根目录的路径和 ~。已有文件会留在原目录。</p>
-          <div class="row">
-            <button class="act" type="submit">保存位置</button>
-            <button class="ghost" id="storage-reset" type="button">恢复默认</button>
-            <button class="ghost" id="storage-cancel" type="button">取消</button>
+        <div class="composer-input">
+          <textarea id="quick-prompt" maxlength="1500" rows="3" required placeholder="例如，把桌上的橙色泡棉方块放进纸盒"></textarea>
+          <div class="flex items-center justify-between gap-2">
+            <span class="inline-flex items-center gap-2"><svg class="icon" aria-hidden="true"><use href="/icons.svg#hand"/></svg> 双臂自动选择</span>
+            <output id="prompt-size" for="quick-prompt" aria-live="off">0 / 1500</output>
           </div>
-        </form>
-        <p id="storage-status" role="status" hidden></p>
+        </div>
+        <div class="task-examples flex flex-wrap items-center gap-2" role="group" aria-label="填入示例任务">
+          <span>试试</span>
+          <button type="button" data-example="把桌上的橙色泡棉方块放进纸盒"><svg class="icon" aria-hidden="true"><use href="/icons.svg#box"/></svg> 方块入盒</button>
+          <button type="button" data-example="抓起桌上的水瓶，再平稳放回原处">抓取水瓶</button>
+          <button type="button" data-example="把桌上平铺的 T 恤向内对折">折叠衣物</button>
+        </div>
+        <div class="composer-end">
+          <p id="quick-note"><svg class="icon" aria-hidden="true"><use href="/icons.svg#shield-check"/></svg> 下一步检查现场与计划，不会启动动作</p>
+          <button class="act" type="submit">检查任务 <svg class="icon" aria-hidden="true"><use href="/icons.svg#arrow-right"/></svg></button>
+        </div>
+        <p id="quick-error" class="err" role="alert" hidden></p>
+      </form>
+      <div class="instrument">
+        <div class="robot-stage pose-stage">
+          <img src="/assets/kuavo-4-pro.png" alt="夸父机器人参考外观">
+          <canvas aria-label="机器人关节姿态示意" hidden></canvas>
+          <h3>Kuavo 4 Pro</h3>
+          <output class="pose-status">等待关节反馈</output>
+          <button type="button" class="open-device" data-open-tab="live" aria-label="查看设备现场"><svg class="icon" aria-hidden="true"><use href="/icons.svg#arrow-up-right"/></svg></button>
+        </div>
+        <div class="device-cams">
+          <button type="button" data-camera-target="head_cam_h"><svg class="icon" aria-hidden="true"><use href="/icons.svg#camera"/></svg> 头部</button>
+          <button type="button" data-camera-target="wrist_cam_r"><svg class="icon" aria-hidden="true"><use href="/icons.svg#camera"/></svg> 左腕</button>
+          <button type="button" data-camera-target="wrist_cam_l"><svg class="icon" aria-hidden="true"><use href="/icons.svg#camera"/></svg> 右腕</button>
+        </div>
       </div>
     </div>
-    <h2>训练与研究路线</h2>
-    <div class="grid route-grid">
-      <div class="card"><h3>SmolVLA</h3><p>冻结 VLM、微调动作专家，先验证抓水瓶的采集与训练流程。</p></div>
-      <div class="card"><h3>GR00T N1.7</h3><p>微调本体投影层和动作头，覆盖抓水瓶与叠衣服任务。</p></div>
-      <div class="card"><h3>ASPIRE</h3><p>在训练台外用控制程序验证抓水瓶任务。</p></div>
+    <div class="desk-lower">
+      <div class="card flow-panel">
+        <div class="flow-head">
+          <h3>采集与训练流程</h3>
+          <button class="text-link" type="button" id="flow-toggle" aria-expanded="false" aria-controls="flow">全部步骤 <svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron-down"/></svg></button>
+        </div>
+        <div class="flow-current" id="flow-current">
+          <p id="flow-status" role="status">正在读取各环节状态…</p>
+          <button class="act" id="flow-continue" type="button" hidden></button>
+        </div>
+        <ol id="flow-track" aria-label="主要环节"></ol>
+        <ol id="flow" aria-label="从连接机器人到训练结果的完整步骤" hidden></ol>
+      </div>
+      <div class="card desk-stats">
+        <h3>本机概况</h3>
+        <button type="button" data-open-tab="datasets"><svg class="icon" aria-hidden="true"><use href="/icons.svg#database"/></svg> 数据集 <strong id="dataset-count">—</strong><svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron-right"/></svg></button>
+        <button type="button" data-open-tab="jobs"><svg class="icon" aria-hidden="true"><use href="/icons.svg#list-checks"/></svg> 训练任务 <strong id="job-count">—</strong><svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron-right"/></svg></button>
+        <button type="button" data-open-tab="jobs"><svg class="icon" aria-hidden="true"><use href="/icons.svg#activity"/></svg> 运行中 <strong id="running-count">—</strong><svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron-right"/></svg></button>
+      </div>
     </div>
+
+
   </section>
 
-  <section id="live" hidden>
-    <div class="row" style="justify-content:space-between">
-      <h2 style="margin:0">实时机器人</h2>
-      <p id="live-status" role="status">正在连接…</p>
+  <section id="live" hidden aria-labelledby="live-title">
+    <div class="page-heading">
+      <div>
+        <h2 id="live-title">设备现场</h2>
+        <p id="live-profile">正在读取下位机配置…</p>
+      </div>
+      <div class="row live-heading-tools">
+        <p id="live-status" role="status">正在连接…</p>
+        <button type="button" class="ghost" id="live-toggle-settings" aria-expanded="false" aria-controls="live-settings">
+          <svg class="icon" aria-hidden="true"><use href="/icons.svg#settings-2"/></svg> 连接设置
+        </button>
+      </div>
     </div>
-    <p id="live-error" class="err" hidden></p>
-    <div class="card live-card">
-      <h3>连接诊断</h3>
-      <dl class="kv">
-        <dt>SSH</dt><dd id="diag-ssh">等待连接</dd>
-        <dt>ROS</dt><dd id="diag-ros">等待连接</dd>
-        <dt>关节反馈</dt><dd id="diag-joints">等待数据</dd>
-        <dt>头部相机</dt><dd id="diag-head_cam_h">预览关闭</dd>
-        <dt>左腕相机</dt><dd id="diag-wrist_cam_l">预览关闭</dd>
-        <dt>右腕相机</dt><dd id="diag-wrist_cam_r">预览关闭</dd>
-      </dl>
-    </div>
-    <div class="card live-card">
+    <p id="live-error" class="err" role="alert" hidden></p>
+    <div class="card live-settings" id="live-settings" hidden>
       <h3>下位机 SSH</h3>
-      <form id="robot-connection">
+      <form id="robot-connection" aria-describedby="robot-connection-status">
         <div class="connection-fields">
-          <label>用户与主机<input id="robot-target" type="text" required maxlength="320" placeholder="用户@主机"></label>
+          <label>用户与主机<input id="robot-target" type="text" required maxlength="320" placeholder="用户@主机" autocapitalize="none" spellcheck="false"></label>
           <label>端口<input id="robot-port" type="number" min="1" max="65535" value="22" required></label>
-          <label>网卡（可选）<input id="robot-interface" type="text" maxlength="32" placeholder="例如 en0"></label>
+          <label>网卡（可选）<input id="robot-interface" type="text" maxlength="32" placeholder="例如 en0" autocapitalize="none" spellcheck="false"></label>
           <label>SSH 密码（可选，永久保存于本机）<input id="robot-password" type="password" maxlength="256" autocomplete="off" placeholder="留空走免密密钥"></label>
         </div>
         <div class="row">
@@ -638,90 +151,143 @@ figure[data-camera="head_cam_h"] .camera-image img,
           <button type="button" class="ghost" id="robot-default">恢复默认连接</button>
         </div>
       </form>
-      <p id="robot-connection-status" class="robot-message" role="status">支持本机 SSH 密钥或永久保存密码（仅存本机 0600 忽略文件，不进 git），首次连接新 IP 自动登记主机公钥。</p>
+      <p id="robot-connection-status" class="robot-message" role="status">支持本机 SSH 密钥或永久保存密码。密码仅存于本机 0600 忽略文件，不进 Git。首次连接新 IP 自动登记主机公钥。</p>
     </div>
+    <dl class="card live-health" aria-label="连接诊断与机器人状态">
+      <div><dt>SSH 连接</dt><dd id="diag-ssh">等待连接</dd></div>
+      <div><dt>ROS 主节点</dt><dd id="diag-ros">等待连接</dd></div>
+      <div><dt>关节反馈</dt><dd id="diag-joints">等待数据</dd></div>
+      <div><dt>硬件就绪标志</dt><dd id="live-ready">等待数据</dd></div>
+      <div><dt>手臂模式</dt><dd id="live-mode">等待数据</dd></div>
+      <div><dt>电机故障</dt><dd id="live-faults">等待数据</dd></div>
+    </dl>
     <div class="robot-panel">
-      <div class="robot-stage pose-stage">
-        <canvas aria-label="Kuavo 4 Pro 三维姿态" hidden></canvas>
-        <output class="pose-status">正在加载 3D 模型…</output>
-        <div class="pose-tools" aria-label="三维视角" hidden>
-          <button type="button" data-pose-view="front">正面</button>
-          <button type="button" data-pose-view="side">侧面</button>
-          <button type="button" data-pose-view="reset">重置</button>
-          <button type="button" data-pose-view="closer" aria-label="放大模型">＋</button>
-          <button type="button" data-pose-view="farther" aria-label="缩小模型">−</button>
+      <div class="card live-pose">
+        <div class="robot-stage pose-stage" role="group" aria-label="三维姿态与视角">
+          <canvas aria-label="Kuavo 4 Pro 三维姿态" hidden></canvas>
+          <output class="pose-status">正在加载 3D 模型…</output>
+          <span class="live-model-label">Kuavo 4 Pro</span>
+          <div class="pose-tools" role="group" aria-label="三维视角" hidden>
+            <button type="button" data-pose-view="front">正面</button>
+            <button type="button" data-pose-view="side">侧面</button>
+            <button type="button" data-pose-view="reset" aria-label="重置模型视角" title="重置模型视角"><svg class="icon" aria-hidden="true"><use href="/icons.svg#rotate-ccw"/></svg></button>
+            <button type="button" data-pose-view="closer" aria-label="放大模型" title="放大模型"><svg class="icon" aria-hidden="true"><use href="/icons.svg#zoom-in"/></svg></button>
+            <button type="button" data-pose-view="farther" aria-label="缩小模型" title="缩小模型"><svg class="icon" aria-hidden="true"><use href="/icons.svg#zoom-out"/></svg></button>
+          </div>
         </div>
+        <dl class="live-quest">
+          <div><dt>Quest 骨骼数据</dt><dd id="live-quest">等待数据</dd></div>
+          <div><dt>前扳机行程</dt><dd id="live-triggers">等待手柄数据</dd></div>
+        </dl>
       </div>
       <div class="card robot-controls" id="robot-controls">
-        <h3>现场控制流程</h3>
-        <p>依次完成启动、站立和进入 VR。每次操作前请完成现场确认。</p>
         <div id="robot-actions">
-          <div class="robot-steps">
-            <button class="ghost" type="button" data-robot-action="start-controller">1. 启动控制器</button>
-            <button class="ghost" type="button" data-robot-action="stand">2. 站立</button>
-            <button class="ghost" type="button" data-robot-action="start-vr">3. 进入 VR</button>
+          <div class="live-toolbar">
+            <h3>现场操作</h3>
+            <div class="row">
+              <button class="ghost" type="button" data-robot-action="status" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#scan"/></svg> 检查状态</button>
+              <button class="ghost live-stop" type="button" data-robot-action="stop-vr" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#power"/></svg> 关闭 VR</button>
+            </div>
           </div>
-          <label>Quest 连接（默认 USB）<input id="robot-quest" type="text" maxlength="15" placeholder="留空启用 USB 三路相机；Wi-Fi 填 IPv4"></label>
-          <label>录制任务名<input id="robot-record-task" value="demo" maxlength="64" autocomplete="off"></label>
-          <div class="row">
-            <button class="ghost" type="button" data-robot-action="record-start">开始录制动作</button>
-            <button class="ghost" type="button" data-robot-action="record-stop">结束录制并保存</button>
+          <p class="live-caution"><svg class="icon" aria-hidden="true"><use href="/icons.svg#triangle-alert"/></svg> <span>操作前确认吊架、活动净空和急停。关闭 VR 不能替代现场急停。</span></p>
+          <div class="live-field">
+            <label for="robot-quest">Quest 连接</label>
+            <input id="robot-quest" type="text" maxlength="15" inputmode="decimal" aria-describedby="live-quest-hint" placeholder="默认 USB，Wi-Fi 填 IPv4">
           </div>
-          <div class="row">
-            <button class="ghost" type="button" data-robot-action="status">检查状态</button>
-            <button class="ghost" type="button" data-robot-action="stop-vr">关闭 VR</button>
+          <p class="live-field-help" id="live-quest-hint">留空使用 USB 直连下位机，支持三路相机。</p>
+          <div class="robot-steps" role="group" aria-label="按顺序操作，逐项现场确认">
+            <button class="ghost" type="button" data-robot-action="start-controller" disabled><span>01</span>启动控制器</button>
+            <button class="ghost" type="button" data-robot-action="stand" disabled><span>02</span>站立</button>
+            <button class="ghost" type="button" data-robot-action="start-vr" disabled><span>03</span>进入 VR</button>
+          </div>
+          <div class="live-record">
+            <div class="live-field">
+              <label for="robot-record-task">录制任务名</label>
+              <input id="robot-record-task" type="text" value="demo" maxlength="64" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="live-record-buttons">
+              <button class="act" type="button" data-robot-action="record-start" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#circle-dot"/></svg> 开始录制动作</button>
+              <button class="ghost" type="button" data-robot-action="record-stop" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#square"/></svg> 结束录制并保存</button>
+            </div>
           </div>
         </div>
-        <pre class="robot-terminal" id="robot-status-output" hidden></pre>
-        <button class="ghost" id="robot-copy" type="button" hidden>复制命令</button>
-        <details id="robot-command-details" hidden>
-          <summary>查看命令</summary>
-          <pre class="robot-terminal" id="robot-command"></pre>
-        </details>
-        <p id="robot-command-status" class="robot-message" role="status" hidden></p>
-        <p id="robot-execution-status" role="status" hidden></p>
-        <pre id="robot-execution-log" class="robot-terminal" aria-label="现场操作日志" hidden></pre>
+        <div class="live-feedback">
+          <p id="robot-command-status" class="robot-message" role="status" hidden></p>
+          <pre class="robot-terminal" id="robot-status-output" aria-label="现场状态" tabindex="0" hidden></pre>
+          <p id="robot-execution-status" role="status" hidden></p>
+          <pre id="robot-execution-log" class="robot-terminal" aria-label="现场操作日志" tabindex="0" hidden></pre>
+          <button class="ghost" id="robot-copy" type="button" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#copy"/></svg> 复制命令</button>
+          <details id="robot-command-details" hidden>
+            <summary>查看命令</summary>
+            <pre class="robot-terminal" id="robot-command" tabindex="0"></pre>
+          </details>
+        </div>
       </div>
     </div>
-    <div class="row live-camera-tools">
-      <h3>相机预览</h3>
-      <div class="row">
-        <button class="ghost camera-toggle" id="camera-all-on" type="button">全部打开</button>
-        <button class="ghost camera-toggle" id="camera-all-off" type="button">全部关闭</button>
+    <div class="card live-camera-panel">
+      <div class="live-toolbar live-camera-tools">
+        <h3><svg class="icon" aria-hidden="true"><use href="/icons.svg#camera"/></svg> 相机预览 <span id="live-camera-count">0 / 3</span></h3>
+        <div class="row">
+          <label class="live-wrist-select">腕图标注
+            <select id="live-wrist-labels" title="仅调整实时预览标签，不改变采集与动作">
+              <option value="swapped_wrists">本机布线 · 左右互换</option>
+              <option value="raw">仅 ROS 话题</option>
+            </select>
+          </label>
+          <button class="ghost camera-toggle" id="camera-all-on" type="button">全部打开</button>
+          <button class="ghost camera-toggle" id="camera-all-off" type="button">全部关闭</button>
+        </div>
+      </div>
+      <div class="camera-grid" id="live-cameras">
+        <figure data-camera="head_cam_h">
+          <div class="camera-image live-camera" id="preview-head_cam_h"><svg class="icon" aria-hidden="true"><use href="/icons.svg#video-off"/></svg> <span>预览已关闭</span></div>
+          <figcaption>
+            <div><span>头部相机</span><small id="diag-head_cam_h">预览关闭</small><small class="camera-timing"></small></div>
+            <button class="ghost camera-toggle" type="button" aria-label="头部相机预览" aria-controls="preview-head_cam_h" aria-pressed="false">打开</button>
+          </figcaption>
+        </figure>
+        <figure data-camera="wrist_cam_r">
+          <div class="camera-image live-camera" id="preview-wrist_cam_r"><svg class="icon" aria-hidden="true"><use href="/icons.svg#video-off"/></svg> <span>预览已关闭</span></div>
+          <figcaption>
+            <div><span>左腕相机</span> <em>ROS 右路</em><small id="diag-wrist_cam_r">预览关闭</small><small class="camera-timing"></small></div>
+            <button class="ghost camera-toggle" type="button" aria-label="物理左腕相机预览，ROS 右路" aria-controls="preview-wrist_cam_r" aria-pressed="false">打开</button>
+          </figcaption>
+        </figure>
+        <figure data-camera="wrist_cam_l">
+          <div class="camera-image live-camera" id="preview-wrist_cam_l"><svg class="icon" aria-hidden="true"><use href="/icons.svg#video-off"/></svg> <span>预览已关闭</span></div>
+          <figcaption>
+            <div><span>右腕相机</span> <em>ROS 左路</em><small id="diag-wrist_cam_l">预览关闭</small><small class="camera-timing"></small></div>
+            <button class="ghost camera-toggle" type="button" aria-label="物理右腕相机预览，ROS 左路" aria-controls="preview-wrist_cam_l" aria-pressed="false">打开</button>
+          </figcaption>
+        </figure>
       </div>
     </div>
-    <div class="camera-grid" id="live-cameras">
-      <figure data-camera="head_cam_h"><div class="camera-image live-camera"><span>预览已关闭</span></div><figcaption><span>头部相机</span><small class="camera-timing"></small><button class="ghost camera-toggle" type="button" aria-label="头部相机预览" aria-pressed="false">打开</button></figcaption></figure>
-      <figure data-camera="wrist_cam_l"><div class="camera-image live-camera"><span>预览已关闭</span></div><figcaption><span>左腕相机</span><small class="camera-timing"></small><button class="ghost camera-toggle" type="button" aria-label="左腕相机预览" aria-pressed="false">打开</button></figcaption></figure>
-      <figure data-camera="wrist_cam_r"><div class="camera-image live-camera"><span>预览已关闭</span></div><figcaption><span>右腕相机</span><small class="camera-timing"></small><button class="ghost camera-toggle" type="button" aria-label="右腕相机预览" aria-pressed="false">打开</button></figcaption></figure>
-    </div>
-    <div class="card live-card">
-      <h3>机器人状态</h3>
-      <dl class="kv">
-        <dt>控制器就绪</dt><dd id="live-ready">—</dd>
-        <dt>Quest 前扳机行程</dt><dd id="live-triggers">等待手柄数据</dd>
-        <dt>手臂模式</dt><dd id="live-mode">—</dd>
-        <dt>电机故障</dt><dd id="live-faults">—</dd>
-        <dt>Quest 骨骼数据</dt><dd id="live-quest">—</dd>
-      </dl>
-    </div>
-    <div class="live-grid live-card">
-      <div class="card"><h3>关节反馈（弧度）</h3><output id="live-joints">—</output></div>
-      <div class="card"><h3>灵巧手反馈</h3><output id="live-hands">—</output></div>
-      <div class="card"><h3>手臂目标角（度）</h3><output id="live-arm-command">—</output></div>
-      <div class="card"><h3>灵巧手指令</h3><output id="live-hand-command">—</output></div>
+    <div class="card live-telemetry">
+      <h3><svg class="icon" aria-hidden="true"><use href="/icons.svg#activity"/></svg> 关节与指令</h3>
+      <div class="live-grid">
+        <div><h4>关节反馈 <span>rad</span></h4><output id="live-joints" aria-live="off">等待数据</output></div>
+        <div><h4>手臂目标角 <span>°</span></h4><output id="live-arm-command" aria-live="off">等待数据</output></div>
+        <div><h4>灵巧手反馈</h4><output id="live-hands" aria-live="off">等待数据</output></div>
+        <div><h4>灵巧手指令</h4><output id="live-hand-command" aria-live="off">等待数据</output></div>
+      </div>
     </div>
   </section>
 
-  <section id="recordings" hidden>
-    <h2>录制与回放</h2>
+  <section id="recordings" hidden aria-labelledby="recordings-heading">
+    <div class="page-heading">
+      <div><h2 id="recordings-heading">录制与回放</h2><p>同步查看三路相机和关节动作，逐条复核抓取结果。</p></div>
+      <div class="row">
+        <button type="button" class="ghost" id="recording-refresh"><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh-cw"/></svg>刷新</button>
+        <button type="button" class="act" id="recording-import" aria-controls="recording-tools" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#download"/></svg>下载与导入</button>
+      </div>
+    </div>
     <details class="card recording-tools" id="recording-tools">
       <summary>下载与导入 Bag</summary>
       <div class="recording-tools-grid">
         <div>
           <div class="row" style="justify-content:space-between">
             <h3>从下位机下载 Bag</h3>
-            <button class="ghost" type="button" data-open-tab="live">选择 SSH</button>
+            <button class="ghost" type="button" data-open-tab="live" data-show-connection>选择 SSH</button>
           </div>
           <p id="robot-bag-source" class="robot-message">正在读取连接…</p>
       <label>已保存的录制<select id="robot-bag" disabled></select></label>
@@ -747,55 +313,76 @@ figure[data-camera="head_cam_h"] .camera-image img,
             <option value="standard">标准映射（[0:6] -> 左手，[6:12] -> 右手，历史默认）</option>
             <option value="swapped_hands">左右手互换（[6:12] -> 左手，[0:6] -> 右手，当前实机通道）</option>
           </select></label>
-          <p class="status-line">训练和推理时要逐字使用同一句任务描述；归属未明的历史数据默认保留标准映射。</p>
-          <div><button class="act" id="bag-submit" type="submit">导入</button></div>
+          <p class="status-line">训练和推理使用同一句任务描述。历史数据归属未明时保留标准映射。</p>
+          <div><button class="act" id="bag-submit" type="submit">导入并检查</button></div>
         </form>
         <p id="bag-status" role="status"></p>
         </div>
       </div>
     </details>
     <p class="err" id="recording-error" role="alert" hidden></p>
+    <div class="recording-toolbar">
+      <div class="recording-filters" role="group" aria-label="筛选录制">
+        <button type="button" data-review-filter="all" aria-pressed="true">全部 <span>0</span></button>
+        <button type="button" data-review-filter="unreviewed" aria-pressed="false">待复核 <span>0</span></button>
+        <button type="button" data-review-filter="success" aria-pressed="false">成功 <span>0</span></button>
+        <button type="button" data-review-filter="failure" aria-pressed="false">失败 <span>0</span></button>
+        <button type="button" data-review-filter="issue" aria-pressed="false">数据异常 <span>0</span></button>
+      </div>
+      <label class="recording-search"><svg class="icon" aria-hidden="true"><use href="/icons.svg#search"/></svg><input type="search" id="recording-search" aria-label="搜索录制" placeholder="搜索文件名或任务"></label>
+    </div>
+    <p id="queue-status" role="status" hidden></p>
     <div class="recording-workspace">
-      <aside class="card recording-sidebar" aria-label="录制列表">
-        <div class="row recording-sidebar-head">
-          <h3>录制列表 <small id="recording-count"></small></h3>
-          <button type="button" class="ghost" id="recording-refresh">刷新</button>
+      <aside class="card recording-sidebar" aria-label="复核队列">
+        <div class="recording-sidebar-head">
+          <h3>复核队列 <small id="recording-count"></small></h3>
+          <span id="review-progress-label"></span>
         </div>
+        <progress id="review-progress" value="0" max="1" aria-label="当前筛选结果的复核进度"></progress>
         <ul class="recording-list" id="recording-list"></ul>
-        <p id="recording-empty" hidden>暂无已导入的录制，展开上方「下载与导入 Bag」导入。</p>
-        <p class="recording-keys">↑↓ 换录制 · 空格 播放 · ←→ 逐帧 · 1 成功 · 2 失败</p>
+        <p id="recording-empty" hidden>暂无已导入的录制。</p>
+        <button id="review-reset" class="ghost" type="button" hidden>清除筛选</button>
+        <button id="review-remaining" class="ghost" type="button"><svg class="icon" aria-hidden="true"><use href="/icons.svg#list-checks"/></svg>复核下一条待处理录制</button>
+        <p class="recording-keys">↑ ↓ 切换录制　← → 逐帧　空格 播放<br>1 标记成功　2 标记失败</p>
       </aside>
       <article class="card recording-player" id="recording-player" hidden>
         <div class="recording-head">
           <div class="recording-head-text">
-            <h2 id="recording-title"></h2>
+            <div class="recording-title-line">
+              <h2 id="recording-title"></h2><span id="recording-quality" class="data-badge"></span>
+            </div>
             <p id="recording-source" class="recording-source"></p>
-            <p id="recording-summary"></p>
           </div>
-          <div class="recording-actions">
           <div class="row recording-nav">
-            <button type="button" class="ghost" id="recording-prev">‹ 上一条</button>
+            <button type="button" class="ghost" id="recording-prev" aria-label="上一条" title="上一条"><svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron-right"/></svg></button>
             <output id="recording-index"></output>
-            <button type="button" class="ghost" id="recording-next">下一条 ›</button>
-          </div>
-          <form id="recording-review" class="review-row">
-            <label>抓取结果<select id="recording-outcome">
-              <option value="unreviewed">待复核</option><option value="success">成功</option><option value="failure">失败</option>
-            </select></label>
-            <button class="ghost" id="save-review" type="submit">保存复核</button>
-            <button type="button" class="ghost" id="export-recording" hidden>转换这段录制</button>
-            <p id="review-status" role="status"></p>
-          </form>
+            <button type="button" class="ghost" id="recording-next" aria-label="下一条" title="下一条"><svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron-right"/></svg></button>
           </div>
         </div>
+        <div id="recording-issue-note" role="status" hidden></div>
         <p id="frame-status" role="status" hidden></p>
         <div id="recording-media" hidden>
           <div class="camera-grid recording-cameras" id="recording-cameras"></div>
           <div class="row playback">
-            <button class="act" id="play-recording" type="button">播放</button>
+            <button class="act" id="play-recording" type="button"><svg class="icon" aria-hidden="true"><use href="/icons.svg#play"/></svg><span>播放</span></button>
             <input id="recording-position" type="range" min="0" step="1" value="0" aria-label="回放进度">
             <output id="recording-time" for="recording-position"></output>
+            <select id="recording-speed" aria-label="播放速度">
+              <option value=".25">0.25×</option><option value=".5">0.5×</option>
+              <option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option>
+            </select>
           </div>
+        </div>
+        <form id="recording-review" class="review-row">
+          <label>抓取结果<select id="recording-outcome">
+            <option value="unreviewed">待复核</option><option value="success">成功</option><option value="failure">失败</option>
+          </select></label>
+          <button class="act" id="save-review" type="submit">保存复核</button>
+          <label class="review-follow"><input type="checkbox" id="review-follow">保存后复核下一条</label>
+          <button type="button" class="ghost" id="export-recording" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#download"/></svg>导出这段录制</button>
+          <p id="review-status" role="status"></p>
+        </form>
+        <div id="recording-analysis" hidden>
           <div class="replay-layout">
             <div class="robot-stage pose-stage" data-replay>
             <canvas aria-label="录制的三维关节姿态" hidden></canvas>
@@ -819,13 +406,14 @@ figure[data-camera="head_cam_h"] .camera-image img,
           </div>
         </div>
         <details id="replay-diagnostics" open hidden>
-        <summary>录制异常</summary>
+        <summary>回放诊断 <span id="replay-count"></span></summary>
         <div class="replay-markers" id="replay-markers" aria-hidden="true" hidden></div>
         <p id="replay-diagnostic-status" role="status"></p>
         <div class="replay-events" id="replay-events"></div>
       </details>
-      <details>
-        <summary>话题检查</summary>
+      <details id="recording-checks">
+        <summary>话题与映射检查</summary>
+        <p id="recording-summary"></p>
         <div class="scroll" id="recording-topics"></div>
       </details>
       </article>
@@ -833,14 +421,35 @@ figure[data-camera="head_cam_h"] .camera-image img,
   </section>
 
   <section id="datasets" hidden>
-    <h2>数据集</h2>
-    <p style="color:var(--muted);font-size:13.5px;margin-top:0">扫描目录 <code id="dsroot"></code> 下的 LeRobot 格式数据集（含 <code>meta/info.json</code> 的文件夹）。</p>
+    <div class="page-heading">
+      <div><h2>数据集</h2><p>浏览本机已导出的演示，按需转换格式或同步到训练机。</p></div>
+      <button class="act" type="button" data-open-tab="exports"><svg class="icon" aria-hidden="true"><use href="/icons.svg#file-output"/></svg>导出数据集</button>
+    </div>
+    <div class="data-paths">
+      <p>本机目录 <code id="dsroot"></code></p>
+      <p id="sync-summary" role="status">正在读取训练机…</p>
+    </div>
+    <div class="data-toolbar">
+      <div class="row">
+        <label class="data-picker">格式<select id="ds-format">
+          <option value="all">全部格式</option><option value="v3.0">LeRobot v3</option>
+          <option value="v2.1">GR00T v2.1</option><option value="other">其他格式</option>
+        </select></label>
+        <output id="ds-count" for="ds-search ds-format"></output>
+      </div>
+      <label class="recording-search"><svg class="icon" aria-hidden="true"><use href="/icons.svg#search"/></svg><input id="ds-search" type="search" placeholder="搜索数据集或机器人" aria-label="搜索数据集或机器人"></label>
+    </div>
     <div id="dslist"></div>
   </section>
 
-  <section id="exports" hidden>
-    <h2>导出数据集</h2>
-    <div class="card">
+  <section id="exports" hidden aria-labelledby="exports-heading">
+    <div class="page-heading">
+      <div><h2 id="exports-heading">导出数据集</h2><p>从录制创建 LeRobot 数据集，或从已有的 v3 数据集转换格式。</p></div>
+      <button class="ghost" type="button" data-open-tab="datasets"><svg class="icon" aria-hidden="true"><use href="/icons.svg#folder-open"/></svg>浏览数据集</button>
+    </div>
+    <div class="data-export-layout">
+      <div class="card export-config">
+        <h3>导出设置</h3>
       <form id="export-form">
         <label>目标格式<select id="export-format">
           <option value="lerobot-v3">LeRobot v3</option>
@@ -849,66 +458,221 @@ figure[data-camera="head_cam_h"] .camera-image img,
         </select></label>
         <label><span id="export-source-label">录制</span><select id="export-source" required></select></label>
         <label>数据集名称<input id="export-name" type="text" maxlength="64" required pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,63}"></label>
+        <p class="export-format-note">仅支持英文字母、数字、短横线和下划线。首位须为字母或数字，最多 64 个字符。</p>
         <p id="export-source-hint" hidden></p>
         <div class="row">
-          <button class="act" id="export-submit" type="submit">开始导出</button>
+          <button class="act" id="export-submit" type="submit"><svg class="icon" aria-hidden="true"><use href="/icons.svg#download"/></svg>开始导出</button>
           <button class="ghost" id="export-show-datasets" type="button" hidden>查看数据集</button>
         </div>
       </form>
       <p id="export-status" role="status"></p>
       <p id="export-error" class="err" role="alert" hidden></p>
+      </div>
+      <aside class="card export-summary">
+        <h3><svg class="icon" aria-hidden="true"><use href="/icons.svg#list-checks"/></svg>导出预检</h3>
+        <div id="export-preview" role="status"></div>
+        <button class="ghost" id="export-review" type="button" hidden>回到这段录制复核<svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron-right"/></svg></button>
+        <p id="export-preview-note"></p>
+      </aside>
     </div>
   </section>
 
-  <section id="aspire" hidden>
-    <div class="aspire-hero">
+  <section id="aspire" hidden aria-labelledby="aspire-heading">
+    <div class="aspire-hero page-heading">
       <div>
-        <h2>ASPIRE 通用真机工作台</h2>
-        <p class="aspire-sub">多模态大模型自主定位与进化 · 零 GPU 占用 · 直腕避墙硬护栏 · 支持任意桌面任务与双臂叠衣服多步进化</p>
+        <h2 id="aspire-heading">自主任务</h2>
+        <p>用自然语言描述目标，核对现场与预演结果，再确认真机执行。</p>
       </div>
       <div class="row">
-        <button type="button" class="ghost" id="aspire-open-models">配置 / 切换大模型 API</button>
-        <button type="button" class="ghost" id="aspire-real-refresh">刷新全部状态</button>
+        <button type="button" class="ghost" id="aspire-open-models"><svg class="icon" aria-hidden="true"><use href="/icons.svg#settings-2"/></svg> 模型设置</button>
+        <button type="button" class="ghost" id="aspire-real-refresh"><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh-cw"/></svg> 刷新状态</button>
       </div>
     </div>
-    <div class="aspire-viewtabs" role="tablist" aria-label="ASPIRE 视图">
-      <button type="button" role="tab" data-aspire-view="bench" aria-selected="true">真机工作台</button>
-      <button type="button" role="tab" data-aspire-view="caltool" aria-selected="false">相机外参标定</button>
-      <button type="button" role="tab" data-aspire-view="prompts" aria-selected="false">Harness 系统提示词</button>
+    <div class="aspire-hero task-job-dock" id="aspire-job-dock" hidden><div><strong id="aspire-active-title"></strong><span>软件停止不能代替现场急停</span></div></div>
+    <div class="aspire-viewtabs" role="tablist" aria-label="自主任务工具">
+      <button type="button" role="tab" id="aspire-tab-bench" data-aspire-view="bench" aria-controls="aspire-bench-view" aria-selected="true">任务工作台</button>
+      <button type="button" role="tab" id="aspire-tab-caltool" data-aspire-view="caltool" aria-controls="aspire-caltool-view" aria-selected="false">相机标定</button>
+      <button type="button" role="tab" id="aspire-tab-prompts" data-aspire-view="prompts" aria-controls="aspire-prompts-view" aria-selected="false">系统提示词</button>
     </div>
+    <div id="aspire-bench-view" role="tabpanel" aria-labelledby="aspire-tab-bench">
+      <div class="aspire-studio task-studio">
+        <div class="card task-editor">
+          <div class="row task-card-head">
+            <h3><svg class="icon" aria-hidden="true"><use href="/icons.svg#clipboard-list"/></svg> <label for="aspire-task-prompt">任务指令</label></h3>
+            <button type="button" class="text-link" id="aspire-hist-toggle" aria-expanded="false" aria-controls="aspire-hist-panel"><svg class="icon" aria-hidden="true"><use href="/icons.svg#clock"/></svg> 历史指令<span class="aspire-hist-count" id="aspire-hist-count"></span></button>
+          </div>
+          <div class="aspire-prompt-wrap">
+            <div class="aspire-hist" id="aspire-hist-panel" hidden>
+              <input id="aspire-hist-search" type="search" aria-label="搜索历史指令" placeholder="搜索指令，按回车填入第一条" autocomplete="off">
+              <div class="aspire-hist-list" id="aspire-hist-list"></div>
+            </div>
+            <div class="task-input">
+              <textarea id="aspire-task-prompt" class="aspire-prompt" maxlength="1500" rows="3" aria-describedby="aspire-input-hint" placeholder="例如，把桌上的橙色泡棉方块放进敞口纸盒，确认方块留在盒内。"></textarea>
+              <div class="row task-input-meta"><span id="aspire-input-hint">Ctrl / ⌘ + Enter 预演</span><span id="aspire-char-count">0 / 1500</span></div>
+            </div>
+          </div>
+          <div class="aspire-presets" id="aspire-presets" role="group" aria-label="填入任务示例"></div>
+          <div class="aspire-form-row-3 task-fields">
+            <label>规划方式
+              <select id="aspire-real-engine">
+                <option value="l2" selected>L2 · 自主规划</option>
+                <option value="l1">L1 · 固定原语</option>
+              </select>
+            </label>
+            <label>手臂选择
+              <select id="aspire-real-arm">
+                <option value="auto">自动选臂</option>
+                <option value="left">左臂</option>
+                <option value="right">右臂</option>
+              </select>
+            </label>
+            <label>轮次上限
+              <select id="aspire-real-rounds">
+                <option value="1">1 轮</option>
+                <option value="3" selected>3 轮</option>
+                <option value="5">5 轮</option>
+                <option value="8">8 轮</option>
+              </select>
+              <span id="aspire-collect-once" hidden>仅 1 次</span>
+            </label>
+          </div>
+          <label class="task-collect" id="aspire-collect-box" hidden>
+            <input type="checkbox" id="aspire-collect-foam" disabled autocomplete="off" aria-describedby="aspire-collect-info">
+            <span><strong>自动录制并验证入盒</strong>
+              <span id="aspire-collect-info">仅支持单块橙色泡棉入盒。单次执行，失败不重抓。预演不录制。</span>
+            </span>
+          </label>
+          <div class="task-launch">
+            <button type="button" class="act" id="aspire-btn-dryrun" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#scan-search"/></svg> 规划预演</button>
+            <button type="button" class="ghost" id="aspire-btn-live" disabled aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="/icons.svg#circle-play"/></svg> 真机执行</button>
+          </div>
+          <p class="task-note" id="aspire-launch-note" role="status">正在读取模型与设备配置…</p>
+        </div>
 
-    <div class="aspire-kpis">
-      <div class="aspire-kpi">
-        <div class="aspire-kpi-label"><span>当前大模型 API</span><span class="aspire-dot" id="aspire-dot-model"></span></div>
-        <div class="aspire-kpi-val" id="aspire-kpi-model">检查中…</div>
-        <div class="aspire-kpi-meta" id="aspire-kpi-model-meta">点击上方按钮可管理或切换</div>
+        <div class="card task-scene">
+          <div class="row task-card-head">
+            <h3><svg class="icon" aria-hidden="true"><use href="/icons.svg#video"/></svg> 现场监控</h3>
+            <div class="row task-feed"><span class="aspire-badge" id="aspire-snap-badge">等待数据</span>
+              <button type="button" class="text-link" id="aspire-stream-toggle" aria-pressed="true">暂停画面</button>
+            </div>
+          </div>
+          <div class="task-cameras">
+            <div class="aspire-snap-frame" id="aspire-snap-frame">
+              <span class="aspire-snap-tag">头部主视角</span><span>等待头部画面</span>
+            </div>
+            <div class="aspire-wrists-row">
+              <div class="aspire-wrist-box" id="aspire-snap-wrist-left">
+                <span class="aspire-snap-tag">物理左腕</span><span>等待画面</span>
+              </div>
+              <div class="aspire-wrist-box" id="aspire-snap-wrist-right">
+                <span class="aspire-snap-tag">物理右腕</span><span>等待画面</span>
+              </div>
+            </div>
+          </div>
+          <dl class="task-facts">
+            <div><dt><span class="aspire-dot" id="aspire-dot-robot"></span>设备连接</dt><dd><strong id="aspire-kpi-robot">等待反馈</strong><span id="aspire-kpi-robot-meta"></span></dd></div>
+            <div><dt><span class="aspire-dot" id="aspire-dot-cal"></span>桌面高度</dt><dd><strong id="aspire-kpi-cal">读取中</strong><span id="aspire-kpi-cal-meta"></span></dd></div>
+            <div><dt><span class="aspire-dot" id="aspire-dot-model"></span>任务模型</dt><dd><strong id="aspire-kpi-model">读取中</strong><span id="aspire-kpi-model-meta"></span></dd></div>
+          </dl>
+          <div class="row task-scene-tools">
+            <button type="button" class="ghost" id="aspire-btn-snapshot" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#camera"/></svg> 只读采图检查</button>
+            <button type="button" class="text-link" id="aspire-btn-goto-live" hidden>配置设备 <svg class="icon" aria-hidden="true"><use href="/icons.svg#arrow-right"/></svg></button>
+            <button type="button" class="text-link" id="aspire-show-sensors" aria-expanded="false" aria-controls="aspire-sensors">关节与传感器 <svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron-down"/></svg></button>
+          </div>
+          <div id="aspire-sensors" hidden>
+            <p id="aspire-wrist-labels">本机左腕对应 ROS 右路，右腕对应 ROS 左路。设备或布线变更后请重新核对。</p>
+            <p id="aspire-snap-telemetry">等待读取现场信息。</p>
+            <div class="aspire-cal-grid" id="aspire-cal-grid"></div>
+          </div>
+        </div>
       </div>
-      <div class="aspire-kpi">
-        <div class="aspire-kpi-label"><span>真机下位机连接</span><span class="aspire-dot" id="aspire-dot-robot"></span></div>
-        <div class="aspire-kpi-val" id="aspire-kpi-robot">检查中…</div>
-        <div class="aspire-kpi-meta" id="aspire-kpi-robot-meta">复用「实时机器人」SSH</div>
+      <div id="aspire-execution" class="card task-execution">
+        <div class="task-execution-head">
+          <div class="task-job-copy">
+            <h3><svg class="icon" aria-hidden="true"><use href="/icons.svg#activity"/></svg> 执行进度</h3>
+            <div class="task-job-state"><span class="aspire-dot" id="aspire-dot-job"></span><strong id="aspire-kpi-job">等待状态</strong><span id="aspire-kpi-job-meta"></span></div>
+          </div>
+          <div class="row task-stops" id="aspire-stop-group">
+            <button type="button" class="ghost" id="aspire-btn-abort-think" disabled>中断思考</button>
+            <button type="button" class="ghost" id="aspire-btn-stop" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#square"/></svg> 本轮后停止</button>
+          </div>
+        </div>
+        <p id="aspire-real-status" role="status"></p>
+        <div class="task-track" id="aspire-job-track" hidden></div>
+        <p class="task-note" id="aspire-stop-note" hidden>软件停止需等待当前动作收尾，现场急停仍由操作员负责。</p>
+        <div id="aspire-real-events" class="aspire-events" role="log" aria-label="任务日志" hidden></div>
+        <form id="aspire-guidance-form" hidden>
+          <div class="row task-card-head"><label for="aspire-guidance-input">补充下一次规划的指令</label><span class="aspire-badge" id="aspire-guidance-badge">任务运行中可用</span></div>
+          <div class="row task-guidance-row">
+            <input id="aspire-guidance-input" list="aspire-guidance-history" autocomplete="off" type="text" maxlength="600" disabled placeholder="例如，先重新确认方块和盒沿的位置">
+            <button type="submit" class="act" id="aspire-guidance-send" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#send-horizontal"/></svg> 加入下次规划</button>
+          </div>
+          <datalist id="aspire-guidance-history"></datalist>
+          <div id="aspire-guidance-pending" role="status"></div>
+        </form>
       </div>
-      <div class="aspire-kpi">
-        <div class="aspire-kpi-label"><span>手眼 &amp; 手部标定</span><span class="aspire-dot" id="aspire-dot-cal"></span></div>
-        <div class="aspire-kpi-val" id="aspire-kpi-cal">读取中…</div>
-        <div class="aspire-kpi-meta" id="aspire-kpi-cal-meta">双臂 6 点直腕外参</div>
+      <div class="card task-review" id="aspire-task-review" tabindex="-1">
+        <div class="row task-card-head">
+          <h3><svg class="icon" aria-hidden="true"><use href="/icons.svg#clapperboard"/></svg> 录制与复核</h3>
+          <div class="row task-review-tools">
+            <select id="aspire-real-runs" aria-label="选择运行记录"><option value="">暂无记录</option></select>
+            <button type="button" class="text-link" id="aspire-reuse-task" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#rotate-ccw"/></svg> 复用指令</button>
+          </div>
+        </div>
+        <p id="aspire-real-run-meta" role="status">正在读取任务记录…</p>
+        <div id="aspire-real-timeline" class="aspire-rounds"></div>
       </div>
-      <div class="aspire-kpi">
-        <div class="aspire-kpi-label"><span>真机 ASPIRE 状态</span><span class="aspire-dot" id="aspire-dot-job"></span></div>
-        <div class="aspire-kpi-val" id="aspire-kpi-job">待命</div>
-        <div class="aspire-kpi-meta" id="aspire-kpi-job-meta">先预演、确认后再执行</div>
-      </div>
-    </div>
-
-    <details class="card aspire-model-panel" id="aspire-model-panel">
+      <div class="task-advanced">
+        <details class="card task-tools">
+          <summary><svg class="icon" aria-hidden="true"><use href="/icons.svg#hand"/></svg> 手动姿态与恢复</summary>
+          <p>以下操作会移动双臂。核实现场状态和完整运动范围后，再逐项确认。</p>
+          <div class="aspire-posture-bar">
+            <button type="button" class="ghost" id="aspire-btn-raise" disabled>双臂举起至准备姿态</button>
+            <button type="button" class="ghost" id="aspire-btn-lower" disabled>放回自然垂臂</button>
+            <button type="button" class="ghost" id="aspire-btn-return-ready" disabled>从当前位置回准备姿态</button>
+            <button type="button" class="ghost" id="aspire-btn-return-lower" disabled>回准备姿态后下垂</button>
+          </div>
+        </details>
+        <details class="card task-tools">
+          <summary><svg class="icon" aria-hidden="true"><use href="/icons.svg#crosshair"/></svg> 手部标定与恢复</summary>
+          <p>更改会保存到本机标定文件。抓取高度范围为 14–45 mm，视线补偿范围为 0–45 mm。</p>
+          <form id="aspire-cal-form" style="margin-top:10px;display:grid;gap:8px">
+            <div class="aspire-form-row" style="margin:0">
+              <label>目标手臂
+                <select id="aspire-cal-arm">
+                  <option value="right">右臂</option>
+                  <option value="left">左臂</option>
+                </select>
+              </label>
+              <label>抓取离桌高度 (m，0.014–0.045)
+                <input id="aspire-cal-z" type="number" step="0.002" min="0.014" max="0.045" placeholder="留空不改">
+              </label>
+            </div>
+            <div class="aspire-form-row" style="margin:0">
+              <label>视线面心补偿 (m，0–0.045)
+                <input id="aspire-cal-ray" type="number" step="0.002" min="0" max="0.045" placeholder="留空不改">
+              </label>
+              <label>微调原因
+                <input id="aspire-cal-reason" type="text" maxlength="120" placeholder="例如：腕部特写偏小指 1 cm">
+              </label>
+            </div>
+            <div class="row">
+              <button type="submit" class="ghost">保存手部标定</button>
+              <button type="button" class="ghost" id="aspire-cal-reset">恢复默认标定</button>
+              <button type="button" class="ghost" id="aspire-open-caltool">相机外参与备份</button>
+            </div>
+            <p id="aspire-cal-msg" role="status"></p>
+          </form>
+        </details>
+        <details class="card aspire-model-panel task-tools" id="aspire-model-panel">
       <summary>
-        <span>大模型 API 配置管理（存储 / 选择 / 修改 Base URL 与 API Key / 自动检测模型）</span>
+        <svg class="icon" aria-hidden="true"><use href="/icons.svg#settings-2"/></svg> <span>模型与 API 设置</span>
         <span class="aspire-badge" id="aspire-model-summary-badge">读取中…</span>
       </summary>
       <div class="aspire-model-grid">
         <div>
           <div class="row aspire-toolbar" style="margin-bottom:8px">
-            <h3 style="margin:0;font-size:14px">已保存配置（永久保存于本机 0600 忽略文件）</h3>
+            <h3 style="margin:0;font-size:14px">已保存的模型</h3>
             <button type="button" class="ghost" id="aspire-model-new">+ 新建配置</button>
           </div>
           <div id="aspire-model-list" class="aspire-model-list"></div>
@@ -922,7 +686,7 @@ figure[data-camera="head_cam_h"] .camera-image img,
           <label>Base URL（OpenAI 兼容接口地址，自动去除末尾 /chat/completions）
             <input id="aspire-model-baseurl" type="url" required maxlength="300" placeholder="例如：https://api.deepseek.com/v1 或 http://127.0.0.1:8000/v1">
           </label>
-          <label>API Key（永久加密权限 0600 存本机，不进 git；局域网/本地服务可留空）
+          <label>API Key（本机文件权限 0600，局域网服务可留空）
             <input id="aspire-model-key" type="password" maxlength="512" autocomplete="off" placeholder="输入 sk-...（编辑已有配置时留空则保留原密钥）">
           </label>
           <div class="aspire-detect-row">
@@ -959,157 +723,8 @@ figure[data-camera="head_cam_h"] .camera-image img,
         </form>
       </div>
     </details>
-
-    <div class="aspire-studio">
-      <div class="card">
-        <h3>1. 任务指令与真机 ASPIRE 进化发射台</h3>
-        <p>选择场景预设或直接用中文描述任意桌面任务（如叠衣服、整理物体）。建议每次先点<strong>「仅规划预演」</strong>看清 3D 落点，再启动真机执行。</p>
-        <div class="aspire-presets" id="aspire-presets"></div>
-        <div class="aspire-prompt-wrap">
-          <div class="aspire-prompt-bar">
-            <label for="aspire-task-prompt" style="margin:0;font-size:13.5px;color:var(--ink)">任务指令（自然语言，直接发给大模型）</label>
-            <span>Alt+↑/↓ 翻历史 · Ctrl/⌘+Enter 预演
-              <button type="button" class="ghost" id="aspire-hist-toggle" aria-expanded="false" aria-controls="aspire-hist-panel">历史指令<span class="aspire-hist-count" id="aspire-hist-count"></span></button>
-            </span>
-          </div>
-          <div class="aspire-hist" id="aspire-hist-panel" hidden>
-            <input id="aspire-hist-search" type="search" placeholder="搜索发送过的指令，回车填入第一条…" autocomplete="off">
-            <div class="aspire-hist-list" id="aspire-hist-list"></div>
-          </div>
-          <textarea id="aspire-task-prompt" class="aspire-prompt" maxlength="1500" placeholder="例如：把桌面上铺开的 T 恤先将左袖向中心对折，再将右袖向中心对折，最后下摆向上折整齐…"></textarea>
-        </div>
-        <div class="aspire-form-row-3">
-          <label>进化引擎模式
-            <select id="aspire-real-engine">
-              <option value="l2" selected>L2 · Code-as-Policies 自主写代码+反思（推荐）</option>
-              <option value="l1">L1 · 结构化原语快捷模式</option>
-            </select>
-          </label>
-          <label>手臂策略
-            <select id="aspire-real-arm">
-              <option value="auto">自动同侧选臂（推荐）</option>
-              <option value="left">强制左臂（左侧开阔）</option>
-              <option value="right">强制右臂（靠墙限幅 ≤ 0.368 m）</option>
-            </select>
-          </label>
-          <label>最大进化轮次（1–8 轮）
-            <select id="aspire-real-rounds">
-              <option value="1">1 轮（单步测试）</option>
-              <option value="3" selected>3 轮（抓取 / 入盒推荐）</option>
-              <option value="5">5 轮（叠衣服多步推荐）</option>
-              <option value="8">8 轮（长程探索）</option>
-            </select>
-          </label>
-        </div>
-        <div class="aspire-actions">
-          <button type="button" class="act" id="aspire-btn-dryrun">仅规划预演（零运动 Dry-Run）</button>
-          <button type="button" class="aspire-danger" id="aspire-btn-live">启动真机自进化执行…</button>
-          <button type="button" class="aspire-danger" id="aspire-btn-abort-think" disabled title="仅在模型思考/采图等机械臂静止阶段可用，立刻断流中止任务">立即中断思考并停止</button>
-          <button type="button" class="ghost" id="aspire-btn-stop" disabled>安全停止（结束下轮）</button>
-        </div>
-        <form id="aspire-guidance-form" style="margin-top:12px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg)">
-          <div class="row aspire-toolbar" style="margin-bottom:6px">
-            <strong style="font-size:13px">执行中实时引导 Prompt（自动注入模型下一次思考）</strong>
-            <span class="aspire-badge" id="aspire-guidance-badge">任务运行中可用</span>
-          </div>
-          <div class="row" style="gap:8px;align-items:stretch">
-            <input id="aspire-guidance-input" list="aspire-guidance-history" autocomplete="off" type="text" maxlength="600" disabled placeholder="任务运行期间随时输入引导，例如：刚才手偏左 1.5 cm，下次思考往右修并下探深 5 mm…" style="flex:1 1 260px">
-            <button type="submit" class="act" id="aspire-guidance-send" disabled>加入下次思考</button>
-          </div>
-          <datalist id="aspire-guidance-history"></datalist>
-          <div id="aspire-guidance-pending" style="margin-top:6px;font-size:12px;color:var(--muted)"></div>
-        </form>
-        <div class="aspire-posture-bar">
-          <span>快捷运维：</span>
-          <button type="button" class="ghost" id="aspire-btn-snapshot">拍静态体检帧</button>
-          <button type="button" class="ghost" id="aspire-btn-raise">安全举臂至准备态…</button>
-          <button type="button" class="ghost" id="aspire-btn-return-ready">任意位回举起态…</button>
-          <button type="button" class="ghost" id="aspire-btn-return-lower">任意位回举起并下垂…</button>
-          <button type="button" class="ghost" id="aspire-btn-lower">安全放回垂臂…</button>
-          <button type="button" class="ghost" id="aspire-btn-goto-live" hidden>去「实时机器人」配置 SSH</button>
-        </div>
-        <p id="aspire-real-status" role="status"></p>
-        <div id="aspire-real-events" class="aspire-events" hidden></div>
-      </div>
-
-      <div class="card">
-        <div class="row aspire-toolbar">
-          <h3>2. 实时三路视频与标定护栏</h3>
-          <div class="row" style="gap:6px">
-            <button type="button" class="ghost" id="aspire-stream-toggle" aria-pressed="true" style="padding:4px 10px;font-size:12px">实时视频：开</button>
-            <span class="aspire-badge" id="aspire-snap-badge">连接中…</span>
-          </div>
-        </div>
-        <div class="aspire-snap-frame" id="aspire-snap-frame">
-          <span class="aspire-snap-tag">头部主视角</span>
-          <span>正在连接实时视频流…</span>
-        </div>
-        <div class="aspire-wrists-row">
-          <div class="aspire-wrist-box" id="aspire-snap-wrist-left">
-            <span class="aspire-snap-tag">物理左腕</span>
-            <span>等待实时画面…</span>
-          </div>
-          <div class="aspire-wrist-box" id="aspire-snap-wrist-right">
-            <span class="aspire-snap-tag">物理右腕</span>
-            <span>等待实时画面…</span>
-          </div>
-        </div>
-        <p id="aspire-snap-telemetry">电机状态、双臂角度与灵巧手状态将在体检后显示。</p>
-
-        <div class="aspire-cal-grid" id="aspire-cal-grid"></div>
-
-        <details style="margin-top:12px">
-          <summary style="font-size:13px;font-weight:600;color:var(--muted)">手动微调 / 复位手部标定（内置硬限幅 ±4.5 cm）</summary>
-          <form id="aspire-cal-form" style="margin-top:10px;display:grid;gap:8px">
-            <div class="aspire-form-row" style="margin:0">
-              <label>目标手臂
-                <select id="aspire-cal-arm">
-                  <option value="right">右臂</option>
-                  <option value="left">左臂</option>
-                </select>
-              </label>
-              <label>抓取离桌高度 (m，0.014–0.045)
-                <input id="aspire-cal-z" type="number" step="0.002" min="0.014" max="0.045" placeholder="留空不改">
-              </label>
-            </div>
-            <div class="aspire-form-row" style="margin:0">
-              <label>视线面心补偿 (m，0–0.045)
-                <input id="aspire-cal-ray" type="number" step="0.002" min="0" max="0.045" placeholder="留空不改">
-              </label>
-              <label>微调原因
-                <input id="aspire-cal-reason" type="text" maxlength="120" placeholder="例如：腕部特写偏小指 1 cm">
-              </label>
-            </div>
-            <div class="row">
-              <button type="submit" class="ghost">应用安全微调</button>
-              <button type="button" class="ghost" id="aspire-cal-reset">恢复实机验证默认值</button>
-              <button type="button" class="ghost" id="aspire-open-caltool">打开相机外参 6 图点选标定 / 备份回滚 →</button>
-            </div>
-            <p id="aspire-cal-msg" role="status"></p>
-          </form>
-        </details>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="row aspire-toolbar">
-        <h3>3. 真机多轮自进化时间线 &amp; 视觉证据</h3>
-        <label style="margin:0;display:flex;align-items:center;gap:8px;font-size:13px">
-          <span>选择运行记录</span>
-          <select id="aspire-real-runs"></select>
-        </label>
-      </div>
-      <p id="aspire-real-run-meta" role="status">正在加载真机进化记录…</p>
-      <div id="aspire-real-timeline" class="aspire-rounds"></div>
-    </div>
-
-    <div class="card">
-      <div class="row aspire-toolbar">
-        <h3>4. 本机持久化反思记忆库（ASPIRE 跨任务沉淀经验）</h3>
-        <span class="aspire-badge" id="aspire-mem-count">0 条经验</span>
-      </div>
-      <p>遵循原版 ASPIRE 技能演化机制：模型新总结的经验默认标记为<strong>「待验证假设 (candidate)」</strong>，后续经真机实拍验证有效才晋升为<strong>「已实机验证 (verified)」</strong>；若被实拍证伪，大模型会自主原地修正或删除旧记忆（旧版本归档至下方修订日志）。你手动补充的<strong>人工铁律</strong>默认受只读保护。</p>
-      <form id="aspire-mem-form" class="row" style="margin-top:8px">
+        <details class="card task-tools"><summary><svg class="icon" aria-hidden="true"><use href="/icons.svg#brain-circuit"/></svg> 任务经验<span class="aspire-badge" id="aspire-mem-count">0 条经验</span></summary><p>模型记录的经验需经实拍验证。手动补充的规则默认受只读保护。</p>
+<form id="aspire-mem-form" class="row" style="margin-top:8px">
         <input id="aspire-mem-input" type="text" maxlength="320" placeholder="也可手动补充一条人工铁律（默认已验证且对大模型只读保护）…" style="flex:1 1 320px">
         <button type="submit" class="ghost">补充人工铁律</button>
       </form>
@@ -1119,10 +734,9 @@ figure[data-camera="head_cam_h"] .camera-image img,
         <summary style="font-size:12.5px;color:var(--muted);cursor:pointer">查看记忆库自主修订 / 晋升 / 淘汰日志（Changelog）</summary>
         <div id="aspire-mem-changelog" style="margin-top:8px;display:grid;gap:6px;font-size:12px;color:var(--muted)"></div>
       </details>
-    </div>
-
-    <details class="card aspire-legacy">
-      <summary>离线 MuJoCo 仿真自进化、水瓶点云与历史技能库（高级 / 原功能保留）</summary>
+    </details>
+        <details class="card aspire-legacy task-tools">
+      <summary><svg class="icon" aria-hidden="true"><use href="/icons.svg#workflow"/></svg> 离线仿真与技能库</summary>
       <div class="aspire-legacy-body">
         <div class="card">
           <h3>离线仿真任务</h3>
@@ -1216,8 +830,10 @@ figure[data-camera="head_cam_h"] .camera-image img,
         </div>
       </div>
     </details>
+      </div>
+    </div>
 
-    <div id="aspire-prompts-view" hidden>
+    <div id="aspire-prompts-view" role="tabpanel" aria-labelledby="aspire-tab-prompts" hidden>
       <div class="card aspire-pe">
         <aside class="aspire-pe-side">
           <h3>Harness 系统提示词</h3>
@@ -1251,7 +867,7 @@ figure[data-camera="head_cam_h"] .camera-image img,
       </div>
     </div>
 
-    <div id="aspire-caltool-view" hidden>
+    <div id="aspire-caltool-view" role="tabpanel" aria-labelledby="aspire-tab-caltool" hidden>
       <div class="card">
         <div class="row aspire-toolbar">
           <div>
@@ -1328,13 +944,13 @@ figure[data-camera="head_cam_h"] .camera-image img,
           <span style="font-size:12px;color:var(--muted)">每次启用或回滚前都会先把当前外参备份到 runs/aspire/calibration/backups/</span>
         </div>
         <div class="row" style="margin-top:10px;gap:8px;align-items:center">
-          <select id="aspire-ct-backups" style="flex:1 1 360px"></select>
+          <select id="aspire-ct-backups" aria-label="选择要回滚的相机外参备份" style="flex:1 1 360px"></select>
           <button type="button" class="ghost" id="aspire-ct-rollback">回滚到选中备份</button>
         </div>
       </div>
     </div>
 
-    <dialog id="aspire-confirm-dialog" class="aspire-dialog">
+    <dialog id="aspire-confirm-dialog" class="aspire-dialog" aria-labelledby="aspire-confirm-title" aria-describedby="aspire-confirm-desc">
       <h3 id="aspire-confirm-title">真机运动人工安全确认</h3>
       <p id="aspire-confirm-desc" style="color:var(--muted);font-size:13.5px"></p>
       <label class="check"><input type="checkbox" class="aspire-ck"> 机器人已稳定站立在 stance，电机无故障，急停在手边</label>
@@ -1346,7 +962,7 @@ figure[data-camera="head_cam_h"] .camera-image img,
       </div>
     </dialog>
 
-    <dialog id="aspire-lightbox" class="aspire-lightbox">
+    <dialog id="aspire-lightbox" class="aspire-lightbox" aria-labelledby="aspire-lightbox-cap">
       <img id="aspire-lightbox-img" alt="放大预览">
       <p id="aspire-lightbox-cap"></p>
       <div style="text-align:center;margin-top:10px">
@@ -1356,8 +972,11 @@ figure[data-camera="head_cam_h"] .camera-image img,
   </section>
 
   <section id="train" hidden>
-    <h2>新建训练</h2>
-    <div class="card">
+    <div class="page-heading">
+      <div><h2>新建训练</h2><p>选择运行位置和模型，核对训练参数及显卡占用情况。</p></div>
+      <button class="ghost" type="button" data-open-tab="jobs"><svg class="icon" aria-hidden="true"><use href="/icons.svg#activity"/></svg>训练任务</button>
+    </div>
+    <div class="card training-connection">
       <div class="row" style="justify-content:space-between">
         <h3>训练机连接</h3>
         <button class="ghost" id="training-edit" type="button" aria-expanded="false" aria-controls="training-form">修改连接</button>
@@ -1377,41 +996,67 @@ figure[data-camera="head_cam_h"] .camera-image img,
         </div>
       </form>
     </div>
+    <div class="train-layout">
     <form class="card" id="form">
+      <h3>训练配置</h3>
       <label>运行位置<select id="train-target"><option value="remote">训练机</option><option value="local">本机</option></select></label>
       <p class="status-line" id="train-gpu" hidden></p>
       <label>模型<select id="tpl"></select></label>
       <p class="note" id="tplnote" hidden></p>
       <label id="dswrap">数据集<select id="ds"></select></label>
+      <p class="status-line" id="train-dataset-note" hidden></p>
       <div class="row">
-        <label style="flex:1;min-width:140px">训练步数<input id="steps" type="number" min="1" max="5000000" value="20000"></label>
-        <label style="flex:1;min-width:140px">批量大小<input id="batch" type="number" min="1" max="1024" value="32"></label>
+        <label style="flex:1;min-width:140px">训练步数<input id="steps" type="number" min="1" max="5000000" required value="20000"></label>
+        <label style="flex:1;min-width:140px">批量大小<input id="batch" type="number" min="1" max="1024" required value="32"></label>
       </div>
       <div id="opts"></div>
-      <div class="row">
-        <button type="button" class="ghost" id="preview">预览命令</button>
-        <button type="submit" class="act">开始训练</button>
+      <div class="row train-actions">
+        <button type="button" class="ghost" id="preview"><svg class="icon" aria-hidden="true"><use href="/icons.svg#eye"/></svg>预览命令</button>
+        <button type="submit" class="act" id="start-training"><svg class="icon" aria-hidden="true"><use href="/icons.svg#play"/></svg><span>开始训练</span></button>
       </div>
-      <p class="err" id="formerr" hidden></p>
-      <pre id="cmd" hidden></pre>
+      <p class="err" id="formerr" role="alert" hidden></p>
     </form>
+    <aside class="card training-preview">
+      <h3><svg class="icon" aria-hidden="true"><use href="/icons.svg#list-checks"/></svg>启动前核对</h3>
+      <dl id="training-summary" class="data-summary"></dl>
+      <p id="train-guidance"></p>
+      <button type="button" class="text-link" data-open-tab="datasets">管理数据集 <svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron-right"/></svg></button>
+      <div class="command-header"><h3>命令预览</h3><button type="button" id="train-copy" class="text-link" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#copy"/></svg>复制</button></div>
+      <p id="train-preview-note" role="status">点击「预览命令」查看当前参数生成的命令，预览不会启动训练。</p>
+      <pre id="cmd" tabindex="0" hidden></pre>
+    </aside>
+    </div>
   </section>
 
   <section id="jobs" hidden>
-    <h2>任务</h2>
-    <div class="row">
-      <label>任务来源<select id="job-source"><option value="local">本机</option><option value="remote">训练机</option></select></label>
-      <p id="remote-job-status" role="status"></p>
+    <div class="page-heading">
+      <div><h2>训练任务</h2><p>查看运行状态、损失曲线和检查点，定位失败原因。</p></div>
+      <button class="act" type="button" data-open-tab="train"><svg class="icon" aria-hidden="true"><use href="/icons.svg#plus"/></svg>新建训练</button>
     </div>
-    <div id="joblist"></div>
-    <div class="card" id="detail" hidden>
-      <h2 id="dtitle"></h2>
-      <div class="row" style="margin-bottom:10px">
-        <span class="st" id="dstatus"></span>
-        <button class="ghost" id="stop" hidden>停止</button>
+    <div class="data-toolbar">
+      <div class="row">
+        <label class="data-picker">来源<select id="job-source"><option value="local">本机</option><option value="remote">训练机</option></select></label>
+        <label class="data-picker">状态<select id="job-filter">
+          <option value="all">全部状态</option><option value="running">运行中</option>
+          <option value="finished">已完成</option><option value="failed">失败</option>
+          <option value="stopped">已停止</option><option value="lost">已中断</option>
+        </select></label>
+        <output id="job-count-view" for="job-filter job-search"></output>
       </div>
+      <label class="recording-search"><svg class="icon" aria-hidden="true"><use href="/icons.svg#search"/></svg><input type="search" id="job-search" placeholder="搜索任务、模型或数据集" aria-label="搜索任务、模型或数据集"></label>
+    </div>
+    <p id="remote-job-status" role="status"></p>
+    <div id="joblist"></div>
+    <p class="err" id="job-read-error" role="alert" hidden></p>
+    <div class="card" id="detail" hidden>
+      <div class="row job-detail-head">
+        <h2 id="dtitle" tabindex="-1"></h2>
+        <span class="st" id="dstatus"></span>
+        <button class="ghost" type="button" id="stop" hidden>停止任务</button>
+      </div>
+      <progress id="job-progress" aria-label="训练进度" hidden></progress>
+      <dl class="job-result" id="job-result"></dl>
       <div class="chart" id="chart"></div>
-      <dl class="kv job-result" id="job-result"></dl>
       <p class="err" id="job-failure" hidden></p>
       <p id="dcheckpoint" hidden></p>
       <div id="job-eval" hidden>
@@ -1419,11 +1064,49 @@ figure[data-camera="head_cam_h"] .camera-image img,
         <p class="status-line">用检查点对数据集里的首、中、尾三帧预测 50 步动作，与记录的动作比较。训练用的帧不代表泛化效果。</p>
         <div class="scroll"><table class="eval-table" id="job-eval-table"></table></div>
       </div>
-      <h2>命令</h2><pre id="dcmd"></pre>
-      <h2>日志（末尾部分）</h2><pre id="dlog"></pre>
+      <details class="job-command"><summary>查看执行命令</summary><pre id="dcmd" tabindex="0"></pre></details>
+      <h3>最近日志</h3><pre id="dlog" tabindex="0"></pre>
     </div>
   </section>
 </main>
+    <dialog class="operator-dialog" id="operator-help" aria-labelledby="help-title">
+      <div class="flex items-center justify-between gap-4 dialog-heading">
+        <h2 id="help-title">操作指南</h2><button class="icon-button" type="button" data-dismiss aria-label="关闭操作指南"><svg class="icon" aria-hidden="true"><use href="/icons.svg#x"/></svg></button>
+      </div>
+      <ol class="help-list">
+        <li><strong>连接设备</strong><p>在「设备现场」核对下位机、关节反馈和三路相机。本地服务在线只表示浏览器能连接训练台。</p></li>
+        <li><strong>选择采集方式</strong><p>自主任务先输入目标、预演路径，再按现场条件确认执行。手动示教请从「设备现场」进入 VR 与录制。</p></li>
+        <li><strong>复核与导出</strong><p>「录制与回放」用于检查 Bag 与标记结果。「导出数据」可构建 LeRobot 或 GR00T 数据集。</p></li>
+        <li><strong>训练与回看</strong><p>在「数据集」确认格式与同步状态，预览训练命令。启动共享训练前先确认资源可用。</p></li>
+      </ol>
+      <p class="safety-note">网页停止请求无法代替现场急停。真机运行期间，请始终按现场流程监护。</p>
+    </dialog>
+    <dialog class="operator-dialog" id="environment" aria-labelledby="env-title">
+      <div class="flex items-center justify-between gap-4 dialog-heading">
+        <h2 id="env-title">环境与存储</h2><button class="icon-button" type="button" data-dismiss aria-label="关闭环境与存储"><svg class="icon" aria-hidden="true"><use href="/icons.svg#x"/></svg></button>
+      </div>
+    <div class="overview-info">
+      <div class="card"><h3>运行环境</h3><dl class="kv" id="env"></dl></div>
+      <div class="card">
+        <div class="row" style="justify-content:space-between;margin-bottom:8px">
+          <h3>存储位置</h3>
+          <button class="ghost" id="storage-edit" type="button" aria-expanded="false" aria-controls="storage-form" disabled>修改位置</button>
+        </div>
+        <dl class="kv" id="counts"></dl>
+        <form id="storage-form" hidden>
+          <label>数据集目录<input id="storage-datasets" type="text" required spellcheck="false"></label>
+          <label>训练输出目录<input id="storage-runs" type="text" required spellcheck="false"></label>
+          <p>支持绝对路径、相对项目根目录的路径和 ~。已有文件会留在原目录。</p>
+          <div class="row">
+            <button class="act" type="submit">保存位置</button>
+            <button class="ghost" id="storage-reset" type="button">恢复默认</button>
+            <button class="ghost" id="storage-cancel" type="button">取消</button>
+          </div>
+        </form>
+        <p id="storage-status" role="status" hidden></p>
+      </div>
+    </div>
+    </dialog>
 </div>
 </div>
 <script>
@@ -1433,6 +1116,9 @@ const STATUS = {running:"运行中", finished:"已完成", failed:"失败", stop
 let data = null, selected = null, timer = null, remoteJobs = [];
 
 async function api(path, body) {
+  if (body && document.documentElement.dataset.preview === "true") {
+    throw new Error("隔离预览仅使用示例数据，写入和执行操作均已关闭。");
+  }
   const res = await fetch(path, body ? {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)} : {});
   const json = await res.json();
   if (!res.ok) throw new Error(json.error || "请求失败");
@@ -1441,20 +1127,33 @@ async function api(path, body) {
 const fmtTime = t => t ? new Date(t * 1000).toLocaleString("zh-CN", {hour12:false}) : "";
 const quote = a => /^[\w@%+=:,./-]+$/.test(a) ? a : "'" + a.replace(/'/g, "'\\''") + "'";
 
-function showTab(name) {
-  document.querySelectorAll("nav button").forEach(b => {
+function showTab(name, historyMode = "push") {
+  if (!tabExists(name)) return;
+  const change = $(name).hidden;
+  document.querySelectorAll("main > section").forEach(s => {
+    s.hidden = s.id !== name;
+    s.setAttribute("role", "tabpanel");
+    s.setAttribute("aria-labelledby", "tab-" + s.id);
+  });
+  document.querySelectorAll("#workspace-nav [data-tab]").forEach(b => {
     const active = b.dataset.tab === name;
     b.setAttribute("aria-selected", active);
-    if (active) $("page-location").textContent = b.lastChild.textContent.trim();
+    b.tabIndex = active ? 0 : -1;
+    if (active) {
+      const title = b.textContent.trim();
+      $("page-location").textContent = title;
+      document.title = title + " · Robot Harness";
+    }
   });
-  document.querySelectorAll("main section").forEach(s => s.hidden = s.id !== name);
-  window.scrollTo(0, 0);
-  if (location.hash !== "#" + name) history.replaceState(null, "", "#" + name);
+  if (change) window.scrollTo(0, 0);
+  if (location.hash !== "#" + name) {
+    history[historyMode === "push" ? "pushState" : "replaceState"](null, "", "#" + name);
+  }
   try { localStorage.setItem("tab", name); } catch (e) {}
   document.dispatchEvent(new CustomEvent("kuavo-tab", {detail: name}));
   refresh();
 }
-document.querySelectorAll("nav button").forEach(b => b.onclick = () => showTab(b.dataset.tab));
+document.querySelectorAll("#workspace-nav [data-tab]").forEach(b => b.onclick = () => showTab(b.dataset.tab));
 document.querySelectorAll("[data-open-tab]").forEach(b => b.onclick = () => showTab(b.dataset.openTab));
 document.querySelectorAll("[data-camera-target]").forEach(button => {
   button.onclick = () => {
@@ -1484,6 +1183,7 @@ async function refresh() {
     $("fatal").textContent = "无法读取服务状态：" + e.message; $("fatal").hidden = false; return;
   }
   renderOverview(); renderDatasets(); renderForm();
+  document.dispatchEvent(new CustomEvent("kuavo-overview", {detail: data}));
   if (["train", "datasets", "jobs"].some(id => !$(id).hidden)) refreshRemote();
   if (!$("jobs").hidden) await refreshJobs();
 }
@@ -1545,39 +1245,98 @@ function renderOverview() {
   $("dataset-count").textContent = data.datasets.length;
   $("job-count").textContent = data.jobs.length;
   $("running-count").textContent = running;
+  $("running-count").dataset.empty = String(!running);
   $("counts").innerHTML =
     `<dt>数据集</dt><dd><code>${esc(data.datasets_path)}</code></dd>` +
     `<dt>训练输出</dt><dd><code>${esc(data.runs_path)}</code></dd>`;
   $("storage-edit").disabled = !$("storage-form").hidden;
 }
 
-function renderDatasets() {
-  $("dsroot").textContent = data.datasets_path;
-  if (!data.datasets.length) {
-    $("dslist").dataset.html = "";
-    $("dslist").innerHTML = `<div class="empty">还没有数据集。在「导出」页把录制导出为 LeRobot v3 后会出现在这里。</div>`; return;
-  }
-  const layers = [
-    ["LeRobot v3", data.datasets.filter(d => d.version === "v3.0")],
-    ["GR00T v2.1", data.datasets.filter(d => d.version === "v2.1")],
-    ["其他数据集", data.datasets.filter(d => !["v3.0", "v2.1"].includes(d.version))],
-  ];
-  const html = `<p class="status-line" id="sync-summary">${esc(syncSummary())}</p>` +
-    layers.filter(([, items]) => items.length).map(([label, items]) =>
-    `<h2>${label}</h2><div class="scroll"><table><tr><th>名称</th><th>机器人</th><th>演示数</th><th>帧数</th><th>帧率</th><th>相机</th><th>状态/动作维度</th><th>训练机</th></tr>` +
-    items.map(d => `<tr><td>${esc(d.name)}</td><td>${esc(d.robot_type ?? "未知")}</td><td>${esc(d.episodes ?? "?")}</td>` +
-      `<td>${esc(d.frames ?? "?")}</td><td>${esc(d.fps ?? "?")}</td><td>${d.cameras.length}</td>` +
-      `<td>${esc(JSON.stringify(d.state_dim ?? "?"))} / ${esc(JSON.stringify(d.action_dim ?? "?"))}</td>` +
-      `<td>${syncCell(d.name)}</td></tr>`).join("") + `</table></div>`).join("");
-  // 定时刷新时内容不变就不重建表格，避免按钮失去焦点或点击落空。
-  if ($("dslist").dataset.html === html) return;
-  $("dslist").dataset.html = html;
-  $("dslist").innerHTML = html;
-  $("dslist").querySelectorAll("button[data-sync]").forEach(button => button.onclick = () => startSync(button.dataset.sync));
+function updateDataTable(root, html) {
+  if (root.dataset.html === html) return;
+  const focus = root.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
+  const scroll = [...root.querySelectorAll(".table-scroll")].map(el => el.scrollLeft);
+  root.dataset.html = html;
+  root.innerHTML = html;
+  root.querySelectorAll(".table-scroll").forEach((el, index) => { el.scrollLeft = scroll[index] || 0; });
+  if (focus) [...root.querySelectorAll("[data-focus-key]")].find(b => b.dataset.focusKey === focus)?.focus({preventScroll:true});
 }
 
+function renderDatasets() {
+  if (!data) return;
+  $("dsroot").textContent = data.datasets_path;
+  $("sync-summary").textContent = syncSummary();
+  const term = $("ds-search").value.trim().toLowerCase(), format = $("ds-format").value;
+  const rows = data.datasets.filter(d => {
+    const kind = ["v3.0","v2.1"].includes(d.version) ? d.version : "other";
+    return (format === "all" || format === kind)
+      && [d.name, d.robot_type].some(v => String(v || "").toLowerCase().includes(term));
+  });
+  $("ds-count").textContent = "共 " + rows.length + " 个数据集";
+  if (!rows.length) {
+    const none = !data.datasets.length;
+    updateDataTable($("dslist"), `<div class="card data-empty">
+      <h3>${none ? "本机暂无数据集" : "没有符合筛选条件的数据集"}</h3>
+      <p>${none ? "从已通过数据检查的录制导出 LeRobot v3，或核对本机数据集目录。" : "试试其他名称或格式。"}</p>
+      <button type="button" id="ds-empty-action" class="ghost">${none ? "选择录制导出" : "清除筛选"}</button></div>`);
+    $("ds-empty-action").onclick = () => {
+      if (none) showTab("exports");
+      else { $("ds-search").value = ""; $("ds-format").value = "all"; renderDatasets(); }
+    };
+    return;
+  }
+  function options(d) {
+    const v3 = d.version === "v3.0";
+    const name = esc(d.name);
+    const canTrain = [remote.overview, data].some(source =>
+      Object.values(source?.templates || {}).some(t => t.needs_dataset && t.dataset_version === d.version));
+    const action = (mode, label) => `<button type="button" data-dataset="${name}" data-action="${mode}"
+      data-focus-key="${mode}:${name}" class="text-link" aria-label="${label} · ${name}">${label}</button>`;
+    const links = [
+      canTrain && action("train", "配置训练"),
+      v3 && action("groot-v2.1", "转 GR00T"),
+      v3 && d.state_dim?.[0] === 26 && action("lerobot-v3-grip", "转 16 维"),
+    ];
+    return links.filter(Boolean).join("") || "—";
+  }
+  const groups = [
+    ["LeRobot v3", rows.filter(d => d.version === "v3.0")],
+    ["GR00T v2.1", rows.filter(d => d.version === "v2.1")],
+    ["其他格式", rows.filter(d => !["v3.0", "v2.1"].includes(d.version))],
+  ];
+  const html = groups.filter(([,items]) => items.length).map(([label, items]) =>
+    `<div class="card data-table-card">
+      <h3>${label} <small>${items.length}</small></h3>
+      <div class="table-scroll"><table class="data-table" aria-label="${label} 数据集">
+        <thead><tr><th>数据集 / 机器人</th><th>演示 / 帧数</th><th>相机 / 帧率</th>
+        <th>状态 / 动作</th><th>训练机</th><th>操作</th></tr></thead><tbody>` +
+    items.map(d => `<tr>
+        <td data-label="数据集"><strong>${esc(d.name)}</strong><small>${esc(d.robot_type || "未知机器人")} · ${esc(d.version || "未知格式")}</small></td>
+        <td data-label="演示 / 帧数">${esc(d.episodes ?? "—")} 段<small>${esc(d.frames?.toLocaleString("zh-CN") ?? "—")} 帧</small></td>
+        <td data-label="相机 / 帧率">${esc(d.cameras?.length ?? "—")} 路<small>${esc(d.fps ?? "—")} Hz</small></td>
+        <td data-label="状态 / 动作">${esc(d.state_dim?.join(" × ") || "—")} / ${esc(d.action_dim?.join(" × ") || "—")} 维</td>
+        <td data-label="训练机">${syncCell(d.name)}</td>
+        <td data-label="操作"><div class="dataset-actions">${options(d)}</div></td>
+      </tr>`).join("") + "</tbody></table></div></div>").join("");
+  updateDataTable($("dslist"), html);
+}
+
+$("ds-search").oninput = renderDatasets;
+$("ds-format").onchange = renderDatasets;
+$("dslist").onclick = event => {
+  const button = event.target.closest("button");
+  if (!button) return;
+  if (button.dataset.sync) { startSync(button.dataset.sync); return; }
+  const {dataset:name, action} = button.dataset;
+  if (!name) return;
+  if (action === "train") { configureTraining(name); return; }
+  showTab("exports");
+  document.dispatchEvent(new CustomEvent("kuavo-export-dataset", {detail:{name, format:action}}));
+};
+
 // 训练机：设置、远端训练台概况和数据集同步状态。
-const remote = {settings: null, overview: null, error: "", at: 0, sync: {}};
+const remote = {settings: null, overview: null, error: "", at: 0, sync: Object.create(null)};
+let remoteRequest = 0, choseTrainingTarget = false, choseJobSource = false;
 const fmtGpu = line => {
   const [name, total, used] = String(line).split(",").map(part => part.trim());
   const gb = text => (parseFloat(text) / 1024).toFixed(1);
@@ -1588,16 +1347,22 @@ const fmtBytes = n => n >= 1e9 ? (n / 1e9).toFixed(2) + " GB" : (n / 1e6).toFixe
 async function refreshRemote(force = false) {
   if (!force && Date.now() - remote.at < 10000) return;
   remote.at = Date.now();
+  const request = ++remoteRequest;
   try {
-    remote.settings = await api("/api/training/settings");
+    const settings = await api("/api/training/settings");
+    if (request !== remoteRequest) return;
+    remote.settings = settings;
     if (!remote.settings.configured && !remote.settings.tunnel) {
       remote.overview = null;
       remote.error = "还没有填写训练机连接。";
     } else {
-      remote.overview = await api("/api/training/overview");
+      const overview = await api("/api/training/overview");
+      if (request !== remoteRequest) return;
+      remote.overview = overview;
       remote.error = "";
     }
   } catch (e) {
+    if (request !== remoteRequest) return;
     remote.overview = null;
     remote.error = e.message;
   }
@@ -1605,8 +1370,8 @@ async function refreshRemote(force = false) {
     // 首次读取时按是否配置了训练机选默认的运行位置和任务来源，之后尊重手动选择。
     remote.defaulted = true;
     const configured = remote.settings.configured || remote.settings.tunnel;
-    $("train-target").value = configured ? "remote" : "local";
-    if (configured && !selected) $("job-source").value = "remote";
+    if (!choseTrainingTarget) $("train-target").value = configured ? "remote" : "local";
+    if (configured && !selected && !choseJobSource) $("job-source").value = "remote";
     if (!$("jobs").hidden) refreshJobs();
   }
   renderTrainingSettings();
@@ -1623,7 +1388,7 @@ function syncCell(name) {
   const there = remote.overview?.datasets.some(item => item.name === name);
   if (state?.state === "running") {
     const pct = state.total ? Math.min(100, state.sent / state.total * 100) : 0;
-    return `<div class="sync-cell"><progress max="100" value="${pct.toFixed(1)}"></progress>` +
+    return `<div class="sync-cell"><progress aria-label="数据集同步进度" max="100" value="${pct.toFixed(1)}"></progress>` +
       `<small>${esc(state.phase)} · ${esc(fmtBytes(state.sent))} / ${esc(fmtBytes(state.total))}</small></div>`;
   }
   if (state?.state === "failed") {
@@ -1637,6 +1402,11 @@ function syncCell(name) {
 }
 
 async function startSync(name) {
+  if (remote.sync[name]?.state === "running") return;
+  if (!confirm("确认将数据集同步到训练机？\n" + name + "\n目标目录 " + (remote.overview?.datasets_path || "训练机数据目录")
+    + "\n仅新增文件，不覆盖已有数据。")) return;
+  remote.sync[name] = {state:"running", total:0, sent:0, phase:"准备同步"};
+  renderDatasets();
   try {
     remote.sync[name] = (await api("/api/training/sync", {name})).sync;
   } catch (e) {
@@ -1658,11 +1428,14 @@ async function pollSync(name) {
 
 function renderTrainingSettings() {
   const s = remote.settings, status = $("training-status");
-  if (!s) return;
+  if (!s) {
+    status.textContent = remote.error || "正在读取训练机设置…";
+    return;
+  }
   status.classList.toggle("ok", !!remote.overview);
   status.classList.toggle("err", !!remote.error && s.configured);
   status.textContent = !s.configured && !s.tunnel ? "还没有填写训练机连接。填写后可同步数据集并在训练机上启动训练。"
-    : remote.overview ? `已连接 ${s.ssh || "转发端口"}:${s.dir || ""} · 显卡 ${remote.overview.gpus.map(fmtGpu).join("；") || "未检测到"}`
+    : remote.overview ? `已连接 ${s.ssh || "转发端口"}:${s.dir || ""} · 显卡 ${(remote.overview.gpus || []).map(fmtGpu).join("；") || "未检测到"}`
     : s.ssh + " · " + remote.error;
   if ($("training-form").hidden) {
     $("training-ssh").value = s.ssh; $("training-ssh-port").value = s.ssh_port;
@@ -1702,45 +1475,144 @@ $("training-form").onsubmit = async event => {
 function trainSource() {
   return $("train-target").value === "remote" ? remote.overview : data;
 }
+const trainDrafts = new Map();
+const chosenTemplate = Object.create(null);
+const draftStore = "workbench.trainingDrafts";
+let activeDraft = "", previewKey = "", previewRequest = 0, trainingBusy = false;
+// 仅在当前标签页记住模型参数，不保存 SSH 设置、命令、日志或启动状态。
+try {
+  const saved = JSON.parse(sessionStorage.getItem(draftStore) || "{}");
+  for (const target of ["local","remote"]) {
+    if (typeof saved.chosen?.[target] === "string") chosenTemplate[target] = saved.chosen[target];
+  }
+  for (const [key, draft] of saved.drafts || []) {
+    if (typeof key === "string" && typeof draft?.steps === "string" && typeof draft?.batch === "string") {
+      trainDrafts.set(key, draft);
+    }
+  }
+  if (["local","remote"].includes(saved.target)) {
+    $("train-target").value = saved.target;
+    choseTrainingTarget = true;
+  }
+} catch {}
+function storeTrainingDrafts() {
+  try {
+    sessionStorage.setItem(draftStore, JSON.stringify({
+      chosen: chosenTemplate, drafts: [...trainDrafts],
+      target: choseTrainingTarget ? $("train-target").value : null,
+    }));
+  } catch {}
+}
+function trainContext() {
+  return JSON.stringify([$("train-target").value,
+    $("train-target").value === "remote" ? [remote.settings?.ssh, remote.settings?.dir] : "local", formBody()]);
+}
+function rememberDraft() {
+  if (!activeDraft) return;
+  trainDrafts.set(activeDraft, formBody());
+  storeTrainingDrafts();
+}
+function clearPreview(message = "点击「预览命令」查看当前参数生成的命令，预览不会启动训练。") {
+  ++previewRequest;
+  previewKey = "";
+  $("cmd").hidden = $("train-copy").hidden = true;
+  $("cmd").textContent = "";
+  $("train-preview-note").textContent = message;
+}
+function configureTraining(name) {
+  const dataset = data?.datasets.find(d => d.name === name);
+  if (!dataset) return;
+  const source = remote.overview?.datasets.some(d => d.name === name && d.version === dataset.version)
+    ? "remote" : "local";
+  const host = source === "remote" ? remote.overview : data;
+  const template = Object.entries(host.templates).find(([, t]) => t.needs_dataset && t.dataset_version === dataset.version);
+  if (!template || trainingBusy) {
+    showTab("train");
+    formError(trainingBusy ? "正在提交任务，请稍候。" : "当前运行位置没有兼容模板。");
+    return;
+  }
+  rememberDraft();
+  choseTrainingTarget = true;
+  $("train-target").value = source;
+  chosenTemplate[source] = template[0];
+  activeDraft = "";
+  clearPreview();
+  formError();
+  renderForm();
+  $("ds").value = name;
+  rememberDraft();
+  trainingSummary();
+  showTab("train");
+}
+
 function renderForm() {
-  const source = trainSource(), tpl = $("tpl"), keep = tpl.value;
-  const remoteTarget = $("train-target").value === "remote";
+  if (trainingBusy) return;
+  const source = trainSource(), tpl = $("tpl"), target = $("train-target").value;
+  const remoteTarget = target === "remote";
   $("train-gpu").hidden = !remoteTarget;
   $("train-gpu").textContent = remote.overview
-    ? "训练机显卡：" + (remote.overview.gpus.map(fmtGpu).join("；") || "未检测到") + "。启动前确认没有其他训练占满显存。"
-    : "训练机：" + (remote.error || "正在读取…");
-  $("form").querySelectorAll("button, select:not(#train-target), input").forEach(control => { control.disabled = !source; });
-  if (!source) { tpl.innerHTML = ""; $("ds").innerHTML = ""; $("tplnote").hidden = true; return; }
-  const options = Object.entries(source.templates).map(([k, t]) => `<option value="${esc(k)}">${esc(t.label)}</option>`).join("");
-  if (tpl.dataset.options !== options) { tpl.innerHTML = options; tpl.dataset.options = options; }
-  if (keep && source.templates[keep]) tpl.value = keep;
-  onTemplate(tpl.dataset.target !== $("train-target").value || tpl.value !== keep);
-  tpl.dataset.target = $("train-target").value;
+    ? "训练机显卡 · " + ((remote.overview.gpus || []).map(fmtGpu).join("；") || "未检测到")
+    : "训练机 · " + (remote.error || "正在读取…");
+  const options = Object.entries(source?.templates || {}).map(([k,t]) => `<option value="${esc(k)}">${esc(t.label)}</option>`).join("");
+  if (!options) {
+    $("form").querySelectorAll("button, select:not(#train-target), input").forEach(control => { control.disabled = true; });
+    tpl.replaceChildren(new Option("暂无可用模板", ""));
+    $("ds").replaceChildren();
+    $("opts").replaceChildren();
+    $("tplnote").hidden = $("train-dataset-note").hidden = $("dswrap").hidden = true;
+    activeDraft = "";
+    clearPreview();
+    trainingSummary();
+    return;
+  }
+  if (tpl.dataset.options !== options || !tpl.value) {
+    tpl.innerHTML = options;
+    tpl.dataset.options = options;
+  }
+  if (Object.hasOwn(source.templates, chosenTemplate[target])) tpl.value = chosenTemplate[target];
+  chosenTemplate[target] = tpl.value;
+  onTemplate();
 }
-$("train-target").onchange = () => { $("cmd").hidden = true; formError(); renderForm(); };
-function onTemplate(resetOpts = true) {
+function onTemplate() {
   const source = trainSource();
-  const t = source?.templates[$("tpl").value]; if (!t) return;
-  $("tplnote").textContent = t.note; $("tplnote").hidden = !t.note;
+  const template = $("tpl").value;
+  const t = source?.templates[template]; if (!t) return;
+  const target = $("train-target").value;
+  const key = JSON.stringify([target,template]);
+  const saved = trainDrafts.get(key);
+  const changed = activeDraft !== key;
+  activeDraft = key;
+  $("tplnote").textContent = t.note || ""; $("tplnote").hidden = !t.note;
   $("dswrap").hidden = !t.needs_dataset;
-  const compatible = source.datasets.filter(item => !t.dataset_version || item.version === t.dataset_version);
-  const dataset = $("ds"), selectedDataset = dataset.value;
-  dataset.innerHTML = compatible.length
-    ? compatible.map(item => `<option>${esc(item.name)}</option>`).join("")
-    : `<option value="">（没有符合格式的数据集）</option>`;
-  if (compatible.some(item => item.name === selectedDataset)) dataset.value = selectedDataset;
-  if (resetOpts) {
-    $("steps").value = t.default_steps;
-    $("batch").value = t.default_batch;
+  const compatible = t.needs_dataset ? source.datasets.filter(item => !t.dataset_version || item.version === t.dataset_version) : [];
+  const dataset = $("ds");
+  const requested = changed ? saved?.dataset : dataset.value;
+  const missing = requested && !compatible.some(d => d.name === requested);
+  const html = incompatibleLabel() + compatible.map(d => `<option>${esc(d.name)}</option>`).join("");
+  function incompatibleLabel() {
+    if (!compatible.length) return '<option value="">暂无兼容的数据集</option>';
+    if (missing || (!changed && !dataset.value)) return '<option value="">请选择数据集</option>';
+    return "";
   }
-  const box = $("opts");
-  if (resetOpts || box.dataset.tpl !== $("tpl").value) {
-    box.dataset.tpl = $("tpl").value;
-    box.innerHTML = Object.entries(t.options).map(([k, o]) =>
-      `<label class="check"><input type="checkbox" data-opt="${esc(k)}" ${o.default ? "checked" : ""}>${esc(o.label)}</label>`).join("");
+  if (dataset.dataset.html !== html || !dataset.options.length) {
+    dataset.innerHTML = html;
+    dataset.dataset.html = html;
+    if (requested && !missing) dataset.value = requested;
+  } else if (changed) {
+    if (requested && !missing) dataset.value = requested;
+    else dataset.selectedIndex = 0;
   }
+  if (changed) {
+    $("steps").value = saved?.steps ?? t.default_steps;
+    $("batch").value = saved?.batch ?? t.default_batch;
+    $("opts").innerHTML = Object.entries(t.options || {}).map(([k, o]) =>
+      `<label class="check"><input type="checkbox" data-opt="${esc(k)}" ${(saved?.options?.[k] ?? o.default) ? "checked" : ""}>${esc(o.label)}</label>`).join("");
+  }
+  $("form").querySelectorAll("button, select, input").forEach(control => { control.disabled = false; });
+  dataset.disabled = !compatible.length;
+  dataset.required = Boolean(t.needs_dataset);
+  trainingSummary();
 }
-$("tpl").onchange = () => { onTemplate(); $("cmd").hidden = true; };
 
 function formBody() {
   const options = {};
@@ -1748,83 +1620,226 @@ function formBody() {
   return {template: $("tpl").value, dataset: $("ds").value, steps: $("steps").value, batch: $("batch").value, options};
 }
 function formError(msg) { $("formerr").textContent = msg || ""; $("formerr").hidden = !msg; }
+function trainingSummary() {
+  const body = formBody(), source = trainSource(), t = source?.templates?.[body.template];
+  const remoteTarget = $("train-target").value === "remote";
+  const dataset = t?.needs_dataset ? source.datasets.find(row => row.name === body.dataset) : null;
+  const missing = t?.needs_dataset && !dataset;
+  const needsData = Boolean(t?.needs_dataset);
+  $("start-training").querySelector("span").textContent = t && !needsData ? "运行自检" : "开始训练";
+  $("start-training").disabled = $("preview").disabled = !t || !!missing || trainingBusy;
+  $("train-dataset-note").hidden = !missing;
+  $("train-dataset-note").textContent = missing ? "请先选择兼容的 " + (t.dataset_version || "") + " 数据集。"
+    + (remoteTarget ? "本机数据集需要先同步到训练机。" : "") : "";
+  const summary = [
+    ["运行位置", remoteTarget ? (remote.settings?.ssh || "训练机") : "本机"],
+    ["模板", t?.label || "不可用"],
+    ["数据集", dataset?.name || (needsData ? "待选择" : "—")],
+    ...(dataset ? [["格式与规模", [dataset.version, (dataset.episodes ?? "—") + " 段", (dataset.frames ?? "—") + " 帧"].join(" · ")]] : []),
+    ["步数 / 批量", (body.steps || "—") + " / " + (body.batch || "—")],
+  ];
+  const html = summary.map(([k,v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("");
+  if ($("training-summary").dataset.html !== html) {
+    $("training-summary").dataset.html = html;
+    $("training-summary").innerHTML = html;
+  }
+  $("train-guidance").textContent = !t ? (remote.error || "读取运行环境后即可配置任务。")
+    : !needsData ? "管线自检只输出模拟日志，不训练模型。"
+    : remoteTarget ? "训练会占用共享显卡。请先确认已获授权，显存充足且不会影响其他任务。"
+    : "当前任务将在本机运行。请确认模型、训练环境和算力均已就绪。";
+  if (previewKey && previewKey !== trainContext()) clearPreview("参数已变化，请重新预览当前命令。");
+}
+
+$("train-target").onchange = () => {
+  choseTrainingTarget = true;
+  rememberDraft(); formError(); clearPreview(); renderForm();
+  storeTrainingDrafts();
+};
+$("tpl").onchange = () => {
+  chosenTemplate[$("train-target").value] = $("tpl").value;
+  onTemplate(); formError(); clearPreview();
+  rememberDraft();
+};
+$("form").addEventListener("input", ev => {
+  if (["tpl","train-target"].includes(ev.target.id) || trainingBusy) return;
+  rememberDraft(); formError(); trainingSummary();
+});
 const trainRoute = name => ($("train-target").value === "remote" ? "/api/training/" : "/api/") + name;
 $("preview").onclick = async () => {
+  if (trainingBusy || !$("form").reportValidity()) return;
   formError();
+  clearPreview("正在生成命令…");
+  const key = trainContext(), request = previewRequest;
+  previewKey = key;
   try {
     const r = await api(trainRoute("preview"), formBody());
-    $("cmd").textContent = "cd " + quote(r.cwd) + "\n" + r.argv.map(quote).join(" "); $("cmd").hidden = false;
-  } catch (e) { formError(e.message); $("cmd").hidden = true; }
+    if (previewRequest !== request || key !== trainContext()) return;
+    $("cmd").textContent = "cd " + quote(r.cwd) + "\n" + r.argv.map(quote).join(" ");
+    $("cmd").hidden = $("train-copy").hidden = false;
+    $("train-preview-note").textContent = "已生成预览，尚未提交任务。";
+  } catch (e) {
+    if (previewRequest !== request) return;
+    formError(e.message); clearPreview("预览失败，请检查运行环境和参数。");
+  }
+};
+$("train-copy").onclick = async () => {
+  if ($("cmd").hidden) return;
+  try {
+    await navigator.clipboard.writeText($("cmd").textContent);
+    $("train-preview-note").textContent = "已复制当前命令。";
+  } catch {
+    $("train-preview-note").textContent = "无法自动复制，请选中下方命令后手动复制。";
+  }
 };
 $("form").onsubmit = async ev => {
-  ev.preventDefault(); formError();
-  const target = $("train-target").value;
-  // 需要数据集的模板是真实训练，会占用训练机显卡；管线自检不占显卡。
-  const gpuJob = trainSource()?.templates[$("tpl").value]?.needs_dataset;
-  if (target === "remote" && gpuJob && !confirm("将在训练机上启动训练并占用显卡。\n" + $("train-gpu").textContent + "\n确认启动？")) return;
-  const submit = $("form").querySelector("button[type=submit]");
-  submit.disabled = true;
-  submit.textContent = "正在启动…";
+  ev.preventDefault();
+  if (trainingBusy || $("start-training").disabled) return;
+  formError();
+  const target = $("train-target").value, body = formBody();
+  const t = trainSource()?.templates[body.template];
+  if (!t) { formError("当前运行位置没有可用的模板。"); return; }
+  if (t.needs_dataset) {
+    const host = target === "remote" ? "训练机 " + (remote.settings?.ssh || "") : "本机";
+    const warning = target === "remote" ? "将在训练机上启动训练并占用显卡。\n" + $("train-gpu").textContent
+      : "将在本机启动训练并占用计算资源。";
+    if (!confirm([warning, host + " · " + t.label, "数据集 " + body.dataset,
+      "训练 " + body.steps + " 步，批量 " + body.batch, "确认启动？"].join("\n"))) return;
+  }
+  const route = trainRoute("start");
+  rememberDraft();
+  trainingBusy = true;
+  $("form").querySelectorAll("button, input, select").forEach(node => { node.disabled = true; });
+  $("start-training").querySelector("span").textContent = "正在启动…";
   try {
-    const r = await api(trainRoute("start"), formBody());
+    const r = await api(route, body);
+    choseJobSource = true;
     $("job-source").value = target;
-    selected = r.job.id; showTab("jobs");
+    $("job-filter").value = "all";
+    $("job-search").value = "";
+    selected = r.job.id;
+    $("detail").hidden = true;
+    showTab("jobs");
   } catch (e) { formError(e.message); }
-  finally { submit.disabled = false; submit.textContent = "开始训练"; }
+  finally {
+    trainingBusy = false;
+    $("train-target").disabled = false;
+    renderForm();
+  }
 };
 
+let jobsRequest = 0, jobReadError = "", detailRequest = 0;
 async function refreshJobs() {
-  const source = $("job-source").value;
+  const source = $("job-source").value, request = ++jobsRequest;
   if (source === "remote") {
     try {
-      const remote = await api("/api/training/jobs");
-      if ($("job-source").value !== source) return;
-      remoteJobs = remote.jobs;
-      $("remote-job-status").textContent = remote.gpus.map(fmtGpu).join(" · ");
+      const result = await api("/api/training/jobs");
+      if (request !== jobsRequest || $("job-source").value !== source) return;
+      jobReadError = "";
+      remoteJobs = result.jobs;
+      $("remote-job-status").textContent = (result.gpus || []).map(fmtGpu).join(" · ");
     } catch (e) {
-      if ($("job-source").value !== source) return;
+      if (request !== jobsRequest || $("job-source").value !== source) return;
       remoteJobs = [];
+      jobReadError = e.message;
       $("remote-job-status").textContent = e.message;
     }
   } else {
+    jobReadError = "";
     $("remote-job-status").textContent = "";
   }
-  if ($("job-source").value !== source) return;
+  if (request !== jobsRequest || $("job-source").value !== source) return;
+  $("remote-job-status").classList.toggle("err", Boolean(jobReadError));
   renderJobs();
-  if (selected) loadDetail();
-}
-$("job-source").onchange = () => {
-  selected = null;
-  $("detail").hidden = true;
-  refreshJobs();
-};
-function renderJobs() {
-  const jobs = $("job-source").value === "remote" ? remoteJobs : data?.jobs || [];
-  if (!jobs.length) {
-    $("joblist").dataset.html = "";
-    $("joblist").innerHTML = `<div class="empty">${$("job-source").value === "remote" && remoteJobs.length === 0 && $("remote-job-status").textContent && !remote.overview
-      ? "无法读取训练机任务。" : "还没有任务。到“新建训练”里启动一个，可以先用“管线自检”试流程。"}</div>`;
-    $("detail").hidden = true; return;
-  }
-  const html = `<div class="scroll"><table><tr><th>任务</th><th>模型</th><th>数据集</th><th>步数</th><th>开始时间</th><th>状态</th></tr>` +
-    jobs.map(j => `<tr class="pick ${j.id === selected ? "on" : ""}" data-id="${esc(j.id)}"><td><button type="button" class="ghost"><code>${esc(j.id)}</code></button></td>` +
-      `<td>${esc(j.label)}</td><td>${esc(j.params.dataset || "无")}</td><td>${esc(j.params.steps)}</td>` +
-      `<td>${esc(fmtTime(j.started))}</td><td><span class="st ${esc(j.status)}">${esc(STATUS[j.status] || j.status)}</span></td></tr>`).join("") + `</table></div>`;
-  if ($("joblist").dataset.html === html) return;
-  $("joblist").dataset.html = html;
-  $("joblist").innerHTML = html;
-  $("joblist").querySelectorAll("tr.pick").forEach(tr => tr.onclick = () => { selected = tr.dataset.id; renderJobs(); loadDetail(); });
+  if (selected && visibleJobs().some(j => j.id === selected)) loadDetail();
 }
 
-async function loadDetail() {
+$("job-source").onchange = () => {
+  choseJobSource = true;
+  selected = null;
+  $("detail").hidden = true;
+  $("joblist").dataset.html = "";
+  $("joblist").textContent = "正在读取任务…";
+  $("job-read-error").hidden = true;
+  refreshJobs();
+};
+function visibleJobs() {
+  const raw = $("job-source").value === "remote" ? remoteJobs : data?.jobs || [];
+  const term = $("job-search").value.trim().toLowerCase(), filter = $("job-filter").value;
+  return raw.filter(j => (filter === "all" || j.status === filter) &&
+    [j.id, j.label, j.params?.dataset].some(value => String(value || "").toLowerCase().includes(term)));
+}
+function renderJobs() {
+  const jobs = visibleJobs();
+  const filtered = $("job-filter").value !== "all" || $("job-search").value.trim();
+  $("job-count-view").textContent = "共 " + jobs.length + " 项";
+  if (!jobs.some(j => j.id === selected)) {
+    $("detail").hidden = true;
+    $("stop").hidden = true;
+    $("job-read-error").hidden = true;
+  }
+  if (!jobs.length) {
+    const heading = jobReadError ? "无法读取训练机任务" : filtered ? "没有符合筛选条件的任务" : "还没有训练任务";
+    const text = jobReadError ? "请核对训练机的连接设置。" : filtered ? "试试其他状态或搜索关键词。" : "可先运行管线自检，检查任务和日志流程。";
+    const action = jobReadError ? "重试" : filtered ? "清除筛选" : "新建训练";
+    updateDataTable($("joblist"), `<div class="card data-empty"><h3>${heading}</h3>
+      <p>${text}</p><button class="ghost" type="button" id="job-empty-action">${action}</button></div>`);
+    $("job-empty-action").onclick = () => {
+      if (jobReadError) refreshJobs();
+      else if (filtered) { $("job-search").value = ""; $("job-filter").value = "all"; filterJobs(); }
+      else showTab("train");
+    };
+    return;
+  }
+  const html = `<div class="card data-table-card"><div class="table-scroll">
+    <table class="data-table" aria-label="训练任务"><thead><tr>
+    <th>任务</th><th>模型</th><th>数据集</th><th>步数</th><th>开始时间</th><th>状态</th></tr></thead><tbody>` +
+    jobs.map(j => `<tr class="pick ${j.id === selected ? "on" : ""}" data-id="${esc(j.id)}">
+      <td data-label="任务"><button type="button" class="text-link" data-focus-key="job:${esc(j.id)}" aria-pressed="${j.id === selected}">${esc(j.id)}</button></td>
+      <td data-label="模型">${esc(j.label)}</td><td data-label="数据集">${esc(j.params?.dataset || "无")}</td>
+      <td data-label="步数">${esc(j.params?.steps ?? "—")}</td><td data-label="开始时间">${esc(fmtTime(j.started) || "—")}</td>
+      <td data-label="状态"><span class="st ${esc(j.status)}">${esc(STATUS[j.status] || j.status)}</span></td></tr>`).join("") + "</tbody></table></div></div>";
+  updateDataTable($("joblist"), html);
+}
+function filterJobs() {
+  renderJobs();
+  if (selected && visibleJobs().some(j => j.id === selected)) loadDetail();
+}
+$("job-search").oninput = filterJobs;
+$("job-filter").onchange = filterJobs;
+$("joblist").onclick = event => {
+  const tr = event.target.closest("tr[data-id]");
+  if (!tr) return;
+  selected = tr.dataset.id;
+  $("detail").hidden = true;
+  $("stop").hidden = true;
+  renderJobs();
+  loadDetail(true);
+};
+
+async function loadDetail(focus = false) {
   let d;
-  const id = selected, source = $("job-source").value;
+  const id = selected, source = $("job-source").value, request = ++detailRequest;
+  const current = () => request === detailRequest && id === selected
+    && source === $("job-source").value && visibleJobs().some(job => job.id === id);
   const route = source === "remote" ? "/api/training/job" : "/api/job";
-  try { d = await api(route + "?id=" + encodeURIComponent(id)); }
-  catch (e) { if (id === selected && source === $("job-source").value) $("detail").hidden = true; return; }
-  if (id !== selected || source !== $("job-source").value) return;
+  try {
+    d = await api(route + "?id=" + encodeURIComponent(id));
+    if (d.job?.id !== id) throw new Error("任务编号与请求不一致");
+  } catch (e) {
+    if (current()) {
+      $("detail").hidden = true;
+      $("job-read-error").textContent = "读取任务详情失败，" + e.message;
+      $("job-read-error").hidden = false;
+    }
+    return;
+  }
+  if (!current()) return;
   const j = d.job;
   $("detail").hidden = false;
+  $("job-read-error").hidden = true;
+  $("detail").dataset.jobId = id;
+  $("detail").dataset.source = source;
+  if (focus) $("dtitle").focus({preventScroll:true});
   $("dtitle").textContent = j.label + " · " + j.id;
   $("dstatus").className = "st " + j.status;
   $("dstatus").textContent = (STATUS[j.status] || j.status) + (j.returncode != null ? `（退出码 ${j.returncode}）` : "");
@@ -1833,15 +1848,23 @@ async function loadDetail() {
   const log = $("dlog"), atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 30;
   log.textContent = d.log || "（暂无输出）";
   if (atEnd) log.scrollTop = log.scrollHeight;
-  $("chart").innerHTML = chart(d.points);
+  jobPoints = d.points || [];
+  $("chart").innerHTML = chart(jobPoints);
   const result = d.summary || {};
+  const progress = $("job-progress");
+  progress.hidden = !(Number.isFinite(result.steps) && Number(result.total_steps) > 0);
+  if (!progress.hidden) {
+    progress.max = result.total_steps;
+    progress.value = result.steps;
+  }
   const stats = [
     ["训练进度", result.steps == null ? "未报告步数" : result.steps + " / " + result.total_steps],
     ["最新 loss", result.latest_loss == null ? "未记录" : result.latest_loss],
     ["学习率", result.learning_rate ?? "未记录"],
     ["总耗时", result.seconds == null ? "—" : result.seconds.toFixed(1) + " 秒"],
   ];
-  $("job-result").innerHTML = stats.map(([key, value]) => "<dt>" + esc(key) + "</dt><dd>" + esc(value) + "</dd>").join("");
+  $("job-result").innerHTML = stats.map(([key, value]) => "<div><dt>" + esc(key) + "</dt><dd>" + esc(value) + "</dd></div>").join("");
+  if (focus) $("dtitle").scrollIntoView({block:"nearest"});
   $("job-failure").hidden = !result.error;
   $("job-failure").textContent = result.error || "";
   const where = source === "remote" ? "训练机 " : "";
@@ -1857,48 +1880,83 @@ async function loadDetail() {
     const cell = value => value == null ? "—" : value.toFixed(4);
     $("job-eval-table").innerHTML = "<tr><th>帧</th><th>输出形状</th><th>有限值</th>" +
       groups.map(([, label]) => "<th>" + label + "</th>").join("") + "</tr>" +
-      evaluation.rows.map(row => "<tr><td>" + row.frame + "</td><td>(" + esc(row.shape) + ")</td><td>" + (row.finite ? "是" : "否") + "</td>" +
+      evaluation.rows.map(row => "<tr><td>" + esc(row.frame) + "</td><td>(" + esc(row.shape) + ")</td><td>" + (row.finite ? "是" : "否") + "</td>" +
         groups.map(([key]) => "<td>" + cell(row.errors[key]) + "</td>").join("") + "</tr>").join("") +
       "<tr><th colspan=\"3\">平均绝对误差</th>" + groups.map(([key]) => "<th>" + cell(evaluation.mean[key]) + "</th>").join("") + "</tr>";
   }
 }
 $("stop").onclick = async () => {
-  if (!confirm("停止这个训练任务？")) return;
-  const route = $("job-source").value === "remote" ? "/api/training/stop" : "/api/stop";
-  try { await api(route, {id: selected}); } catch (e) { $("job-failure").textContent = e.message; $("job-failure").hidden = false; }
-  refresh();
+  const source = $("job-source").value;
+  const id = selected;
+  if (!id || $("detail").dataset.jobId !== id || $("detail").dataset.source !== source
+      || $("detail").hidden || $("stop").hidden || $("stop").disabled) return;
+  const running = visibleJobs().find(job => job.id === id && job.status === "running");
+  if (!running) { refreshJobs(); return; }
+  const where = source === "remote" ? "训练机 " + (remote.settings?.ssh || "") : "本机";
+  if (!confirm("确认停止这个训练任务？\n" + where + " · " + id + "\n" + running.label
+    + "\n未保存的训练进度可能丢失。")) return;
+  const route = source === "remote" ? "/api/training/stop" : "/api/stop";
+  $("stop").disabled = true;
+  try {
+    await api(route, {id});
+    await refresh();
+  } catch (e) {
+    if (selected === id && $("job-source").value === source) {
+      $("job-read-error").textContent = "停止任务失败，" + e.message;
+      $("job-read-error").hidden = false;
+    }
+  } finally { $("stop").disabled = false; }
 };
 
+let jobPoints = [], chartWidth = 0;
+new ResizeObserver(() => {
+  const width = $("chart").clientWidth;
+  if (width && width !== chartWidth) {
+    chartWidth = width;
+    $("chart").innerHTML = chart(jobPoints);
+  }
+}).observe($("chart"));
+
+document.addEventListener("kuavo-manual-refresh", () => {
+  if (["train", "datasets", "jobs"].some(id => !$(id).hidden)) refreshRemote(true);
+});
+
 function chart(pts) {
+  pts = pts.filter(p => Number.isFinite(p[0]) && Number.isFinite(p[1]));
   if (!pts.length) return `<div class="empty" style="border:0">这次任务还没有 loss 记录。</div>`;
-  const W = 720, H = 264, L = 52, R = 14, T = 14, B = 54;
+  const W = Math.max(284, Math.min(720, $("chart").clientWidth - 16));
+  const H = W < 480 ? 208 : 264, L = W < 480 ? 44 : 52, R = 24, T = 14, B = 54;
   const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
   const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(0, ...ys), y1 = Math.max(...ys) * 1.05 || 1;
   const sx = x => L + (x - x0) / (x1 - x0 || 1) * (W - L - R), sy = y => T + (1 - (y - y0) / (y1 - y0 || 1)) * (H - T - B);
   let g = "";
-  for (let i = 0; i <= 4; i++) {
-    const y = y0 + (y1 - y0) * i / 4, x = x0 + (x1 - x0) * i / 4;
+  const splits = W < 480 ? 3 : 4;
+  for (let i = 0; i <= splits; i++) {
+    const y = y0 + (y1 - y0) * i / splits, x = x0 + (x1 - x0) * i / splits;
     g += `<line x1="${L}" x2="${W - R}" y1="${sy(y)}" y2="${sy(y)}" stroke="var(--line)"/>` +
          `<text x="${L - 8}" y="${sy(y) + 4}" text-anchor="end">${y.toFixed(2)}</text>` +
          `<text x="${sx(x)}" y="${H - 34}" text-anchor="middle">${Math.round(x)}</text>`;
   }
   const path = pts.map((p, i) => (i ? "L" : "M") + sx(p[0]).toFixed(1) + " " + sy(p[1]).toFixed(1)).join(" ");
   const last = pts[pts.length - 1];
+  const legend = W < 480 ? "训练步数 / loss" : `训练步数 / loss　最新 ${last[1].toFixed(4)}（第 ${Math.round(last[0])} 步）`;
   return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="loss 曲线">${g}` +
     `<path d="${path}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round"/>` +
     `<circle cx="${sx(last[0])}" cy="${sy(last[1])}" r="3.5" fill="var(--accent)"/>` +
-    `<text x="${L}" y="${H - 8}">横轴：训练步数　纵轴：loss　最新 ${last[1].toFixed(4)}（第 ${Math.round(last[0])} 步）</text></svg>`;
+    `<text x="${L}" y="${H - 8}">${legend}</text></svg>`;
 }
 
 timer = setInterval(() => { if (!document.hidden) refresh(); }, 2500);
-const tabExists = name => !!document.querySelector("nav button[data-tab='" + CSS.escape(name) + "']");
+function tabExists(name) { return [...document.querySelectorAll("#workspace-nav [data-tab]")].some(b => b.dataset.tab === name); }
 let first = "overview";
 try { first = localStorage.getItem("tab") || first; } catch (e) {}
 if (tabExists(location.hash.slice(1))) first = location.hash.slice(1);
-showTab(tabExists(first) ? first : "overview");
+showTab(tabExists(first) ? first : "overview", "replace");
 window.addEventListener("hashchange", () => {
   const name = location.hash.slice(1);
-  if (tabExists(name) && $(name).hidden) showTab(name);
+  if (name === "workspace-content") return;
+  const page = tabExists(name) ? name : "overview";
+  if ($(page).hidden) showTab(page, "replace");
 });
 </script>
 <script src="/recordings.js" defer></script>
@@ -1919,6 +1977,7 @@ window.addEventListener("hashchange", () => {
 </dialog>
 <script src="/robot.js" defer></script>
 <script src="/aspire.js" defer></script>
+<script src="/workbench.js" defer></script>
 <script type="module" src="/pose.js"></script>
 </body>
 </html>

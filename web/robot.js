@@ -34,6 +34,7 @@
     stoppable = ["start-vr", "record-start", "record-stop"].includes(job?.action);
     executionButtons();
     if (!job) return;
+    $("robot-execution-status").dataset.state = job.state;
     const suffix = {
       running: "执行中…", succeeded: "已完成", failed: "执行失败，请查看日志并检查现场状态",
       unknown: "执行结果待确认，请检查现场状态和下位机日志",
@@ -108,8 +109,12 @@
   }
 
   function showConnection(profile, version, reset = false) {
+    const previous = activeProfile;
     revision = version;
     activeProfile = profile?.target ? profile : defaultProfile;
+    if (reset && (previous?.target !== activeProfile?.target || previous?.port !== activeProfile?.port)) {
+      document.dispatchEvent(new Event("kuavo-device-switched"));
+    }
     $("robot-target").value = activeProfile?.target || "";
     $("robot-port").value = activeProfile?.port || 22;
     $("robot-interface").value = activeProfile?.interface || "";
@@ -121,7 +126,8 @@
     }
     if (clearPwBtn) clearPwBtn.hidden = !activeProfile?.has_password;
     const address = activeProfile ? activeProfile.target + ":" + activeProfile.port : "";
-    $("robot-bag-source").textContent = address ? "当前下位机 " + address : "请先在「实时机器人」选择下位机 SSH。";
+    $("live-profile").textContent = address ? "下位机 " + address : "请先在连接设置中选择下位机";
+    $("robot-bag-source").textContent = address ? "当前下位机 " + address : "请先在「设备现场」选择下位机 SSH。";
     const authHint = activeProfile?.has_password
       ? "认证：密钥优先 + 已永久保存 SSH 密码（本机 0600 忽略文件，重启自动生效）。"
       : "认证：本机 SSH 免密密钥（也可填写并永久保存密码，首次连新 IP 自动登记主机公钥）。";
@@ -290,6 +296,9 @@
   api("/api/robot/connection").then(result => {
     defaultProfile = result.default;
     if (revision === undefined) showConnection(result.selected, result.revision);
-  }).catch(error => message("robot-connection-status", error.message, true));
+  }).catch(error => {
+    $("live-profile").textContent = "读取下位机配置失败，请检查连接设置";
+    message("robot-connection-status", error.message, true);
+  });
   followExecution();
 })();

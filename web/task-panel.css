@@ -1,0 +1,219 @@
+/* 自主任务。所有选择器限定在本页，模型与运动类弹窗沿用可见的确认项。 */
+#aspire {
+  --task-top: calc(var(--bar, 56px) + 12px);
+  --task-space: 20px;
+  --task-border: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+#aspire :is(.row, .row > *, .task-tools, label, .aspire-round-card, .aspire-round-title,
+            .aspire-hist-item, .aspire-model-grid > *, .aspire-mem-item > *) { min-width: 0; }
+#aspire :is([id], input, select, textarea, summary, button) { scroll-margin-top: calc(var(--task-top) + 12px); }
+#aspire:has(#aspire-job-dock:not([hidden])) :is([id], input, select, textarea, summary, button) {
+  scroll-margin-top: calc(var(--task-top) + 112px);
+}
+#aspire :is(button, summary) { touch-action: manipulation; }
+#aspire .aspire-hero.page-heading { margin-bottom: 20px; align-items: center; }
+#aspire .aspire-viewtabs {
+  display: flex; gap: 24px; margin: 0 0 var(--task-space); padding: 0;
+  border: 0; border-bottom: var(--task-border); background: transparent;
+  border-radius: 0; box-shadow: none;
+}
+#aspire .aspire-viewtabs button {
+  flex: 0 0 auto;
+  margin-bottom: -1px; padding: 8px 4px 12px;
+  font-size: 14px; font-weight: 550; border-radius: 0; background: transparent;
+  border-bottom: 2px solid transparent;
+}
+#aspire .aspire-viewtabs button:hover { color: var(--accent); }
+#aspire .aspire-viewtabs [aria-selected="true"] {
+  border-bottom-color: var(--accent); color: var(--accent); font-weight: 650;
+}
+#aspire #aspire-bench-view { display: grid; gap: var(--task-space); }
+#aspire .task-studio { grid-template-columns: minmax(0, 1.04fr) minmax(0, 1fr); gap: var(--task-space); align-items: stretch; }
+#aspire .task-editor, #aspire .task-scene { display: flex; flex-direction: column; }
+#aspire .task-card-head { justify-content: space-between; margin-bottom: 12px; }
+#aspire .task-card-head h3, #aspire .task-execution h3 {
+  display: flex; align-items: center; gap: 8px; margin: 0; font-size: 17px; letter-spacing: -.01em;
+}
+#aspire .task-card-head h3 .icon, #aspire .task-execution h3 .icon { color: var(--accent); width: 20px; height: 20px; }
+#aspire .task-card-head h3 label { margin: 0; font: inherit; color: inherit; }
+#aspire .aspire-hist { top: 0; }
+#aspire .task-input {
+  overflow: hidden; border: 1px solid #c1cdcd; border-radius: 10px; background: var(--panel);
+}
+#aspire .task-input:focus-within {
+  border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 11%, transparent);
+}
+#aspire .aspire-prompt {
+  display: block; font-size: 15px; min-height: 96px; line-height: 1.6;
+  margin: 0; padding: 12px 14px; border: none; box-shadow: none; background: transparent; outline: none;
+}
+#aspire .aspire-prompt::placeholder { color: #647578; }
+#aspire .task-input-meta {
+  justify-content: space-between; gap: 4px; color: var(--muted); font-size: 12px; padding: 0 12px 8px;
+}
+#aspire .task-input-meta .text-link { min-height: 24px; }
+#aspire-char-count { font: 12px var(--mono); }
+#aspire .aspire-presets { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 16px; align-items: center; }
+#aspire .aspire-presets::before { content: "示例"; color: var(--muted); font-size: 13px; }
+#aspire .aspire-preset {
+  font-size: 13px; color: var(--ink); font-weight: 500; padding: 5px 10px; min-height: 32px;
+  border-radius: 8px; line-height: 1.4; background: var(--bg);
+}
+#aspire .aspire-preset[aria-pressed="true"], #aspire .aspire-preset:hover {
+  background: var(--soft); border-color: var(--accent); color: var(--accent);
+}
+#aspire .task-fields { grid-template-columns: minmax(0,1.35fr) minmax(0,1fr) minmax(0,.8fr); gap: 12px; margin: 0 0 16px; }
+#aspire .task-fields label { font-size: 13px; margin: 0; color: var(--muted); display: grid; gap: 6px; }
+#aspire .task-fields select { width: 100%; font-size: 14px; font-weight: 500; color: var(--ink); padding: 8px; margin: 0; }
+#aspire .task-collect {
+  display: flex; gap: 10px; align-items: flex-start; margin: auto 0 0;
+  padding: 12px; border-radius: 10px; border: var(--task-border); cursor: pointer; background: var(--bg);
+}
+#aspire .task-collect:has(input:checked) { background: var(--soft); border-color: var(--accent); }
+#aspire .task-collect:has(input:disabled) { cursor: default; }
+#aspire .task-collect strong { color: var(--ink); font-size: 14px; font-weight: 600; }
+#aspire .task-collect input, #aspire .aspire-ck { min-height: 0; width: 17px; height: 17px; margin: 2px 0; flex: none; }
+#aspire-collect-info { display: block; margin-top: 2px; font-size: 12px; line-height: 1.55; color: var(--muted); }
+#aspire-collect-once { display: flex; align-items: center; min-height: 40px; padding: 8px 12px; border-radius: 8px; color: var(--ink); background: var(--bg); }
+#aspire .task-launch { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px; }
+#aspire .task-launch button { min-height: 44px; }
+#aspire .task-launch .ghost:not(:disabled) { border-color: #91a2a2; }
+#aspire .task-note { margin: 8px 0 0; font-size: 12px; line-height: 1.55; }
+#aspire .task-feed { align-items: center; gap: 12px; }
+#aspire .aspire-badge { padding: 3px 8px; font-size: 12px; line-height: 1.5; border-radius: 6px; }
+#aspire .task-cameras {
+  display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 4px;
+  margin-bottom: 12px;
+}
+#aspire .task-cameras .aspire-wrists-row {
+  display: grid; grid-template-columns: 1fr; grid-template-rows: minmax(0,1fr) minmax(0,1fr); gap: 4px; margin: 0;
+}
+#aspire .task-cameras :is(.aspire-snap-frame,.aspire-wrist-box) {
+  aspect-ratio: 4 / 3; border-radius: 6px; min-width: 0; margin: 0; line-height: 1.4;
+  border: 0; background: #19272d; color: #acbec1; overflow: hidden; align-items: center;
+}
+#aspire .task-cameras .aspire-snap-frame { width: 100%; height: 100%; }
+#aspire .task-cameras img { object-fit: contain; width: 100%; height: 100%; min-width: 0; min-height: 0; }
+#aspire .task-cameras :is(.aspire-snap-tag,.aspire-snap-age) {
+  padding: 3px 6px; font-size: 11px; border-radius: 4px; color: white;
+  background: rgb(15 28 33 / 80%); letter-spacing: .02em;
+}
+#aspire .task-cameras .aspire-snap-age { color: #c4f8e4; font-family: var(--mono); }
+#aspire .task-cameras .aspire-snap-age[data-stale] { color: #ffe5ac; }
+#aspire .task-facts { margin: 0; font-size: 13px; }
+#aspire .task-facts > div {
+  display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 8px; align-items: baseline;
+  padding: 9px 0; border-bottom: var(--task-border);
+}
+#aspire .task-facts dt { display: flex; gap: 8px; align-items: center; color: var(--muted); }
+#aspire .task-facts dd { display: flex; align-items: baseline; margin: 0; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px; }
+#aspire .task-facts dd strong { font-weight: 600; }
+#aspire .task-facts dd span { font-size: 12px; color: var(--muted); }
+#aspire .task-scene-tools { margin-top: auto; padding-top: 16px; justify-content: space-between; }
+#aspire-sensors p, #aspire-snap-timing p { margin: 12px 0 0; font-size: 12px; }
+#aspire-snap-timing { margin-top: 12px; font-size: 12px; }
+#aspire .task-execution-head, #aspire .task-job-copy, #aspire .task-job-state {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+}
+#aspire .task-execution-head { justify-content: space-between; }
+#aspire .task-job-copy { gap: 20px; }
+#aspire .task-job-state { gap: 8px; font-size: 13px; }
+#aspire-kpi-job-meta { color: var(--muted); }
+#aspire .task-execution p:empty { display: none; }
+#aspire .task-execution p { margin: 12px 0 0; }
+#aspire .task-job-dock {
+  position: sticky; top: var(--task-top); z-index: 14; margin: 0 0 12px; gap: 8px; align-items: center;
+  padding: 12px 16px; background: var(--panel); border: 1px solid var(--accent);
+  border-radius: 12px; box-shadow: 0 4px 16px rgb(19 38 45 / 9%);
+}
+#aspire .task-job-dock > div:first-child { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+#aspire .task-job-dock span { font-size: 12px; color: var(--muted); }
+#aspire-btn-stop:not(:disabled) { border-color: var(--bad); background: var(--bad); color: #fff; }
+#aspire-btn-stop:hover:not(:disabled) { filter: brightness(.93); }
+#aspire .task-track { display: flex; gap: 4px; margin-top: 12px; }
+#aspire .task-track span { flex: 1; padding-top: 4px; color: var(--muted); font-size: 13px; border-top: 4px solid var(--line); }
+#aspire .task-track [aria-current] { color: var(--accent); font-weight: 600; border-color: var(--accent); }
+#aspire-guidance-form { margin-top: 16px; }
+#aspire-guidance-form label { margin: 0; color: var(--ink); font-size: 14px; }
+#aspire-guidance-input { flex: 1 1 280px; }
+#aspire-guidance-pending { font-size: 13px; color: var(--muted); margin-top: 8px; }
+#aspire .task-review-tools { max-width: 100%; flex-wrap: nowrap; }
+#aspire .task-review-tools button { white-space: nowrap; }
+#aspire-real-runs { flex: 1 1 auto; max-width: min(40vw, 440px); font-size: 13px; }
+#aspire .aspire-rounds:empty { margin-top: 0; }
+#aspire .task-review :is(.aspire-metrics,.aspire-round-head,.aspire-round-title,.task-evidence) { min-width: 0; flex-wrap: wrap; }
+#aspire :is(.task-review,.task-tools) .aspire-badge { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+#aspire .task-evidence { display: grid; gap: 8px; padding: 12px; border: var(--task-border); border-radius: 10px; background: var(--panel); margin: 12px 0; }
+#aspire .task-evidence > div { display: grid; grid-template-columns: 7em minmax(0,1fr); gap: 8px; font-size: 13px; }
+#aspire .task-evidence strong { color: var(--muted); font-weight: 500; }
+#aspire .task-evidence [data-tone="ok"] { color: var(--ok); }
+#aspire .task-evidence [data-tone="warn"] { color: var(--warn); }
+#aspire .task-evidence [data-tone="bad"] { color: var(--bad); }
+#aspire .task-advanced { display: grid; grid-template-columns: 1fr; gap: 8px; min-width: 0; }
+#aspire .task-tools { padding: 0 20px; margin: 0; }
+#aspire .task-tools[open] { padding-bottom: 20px; }
+#aspire .task-tools > summary {
+  display: flex; align-items: center; justify-content: flex-start; gap: 10px;
+  list-style: none; padding: 16px 0; font-size: 14px; font-weight: 600; line-height: 1.5;
+}
+#aspire .task-tools > summary::-webkit-details-marker { display: none; }
+#aspire .task-tools > summary .icon { color: var(--muted); }
+#aspire .task-tools > summary::after {
+  content: ""; width: 7px; height: 7px; margin: 0 4px 4px auto; transform: rotate(45deg);
+  border: solid var(--muted); border-width: 0 1.5px 1.5px 0; flex: none;
+}
+#aspire .task-tools[open] > summary::after { transform: rotate(225deg); margin-bottom: -4px; }
+#aspire .task-tools > summary:hover, #aspire .task-tools[open] > summary { color: var(--accent); }
+#aspire .aspire-danger { background: var(--bad); color: #fff; min-height: 40px; padding: 8px 16px; }
+#aspire .aspire-dialog p { white-space: pre-line; }
+#aspire :is(pre, video, img, .aspire-round-body, .aspire-think) { max-width: 100%; }
+#aspire pre { overflow: auto; white-space: pre-wrap; word-break: break-word; }
+@media(max-width: 1200px) {
+  #aspire { --task-space: 16px; }
+  #aspire .task-card-head { gap: 8px; }
+  #aspire .task-fields { gap: 8px; }
+  #aspire .task-scene-tools button.ghost { padding-inline: 10px; }
+}
+@media(max-width: 960px) {
+  #aspire .task-studio { grid-template-columns: minmax(0, 1fr); }
+  #aspire .task-review-tools { flex: 1 1 320px; justify-content: flex-end; }
+  #aspire .task-cameras { max-width: 680px; width: 100%; margin-inline: auto; }
+  #aspire .task-review-tools select { max-width: 100%; width: 220px; }
+}
+@media(max-width: 720px) {
+  #aspire :is(.task-editor,.task-scene,.task-review,.task-execution) { padding: 16px; }
+  #aspire .task-card-head h3, #aspire .task-execution h3 { font-size: 16px; }
+  #aspire .task-fields { grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
+  #aspire .task-fields label:first-child { grid-column: 1/-1; }
+  #aspire .task-stops { flex: 1 1 auto; }
+  #aspire .task-stops button { flex: 1; padding: 8px; font-size: 13px; }
+  #aspire .task-cameras .aspire-snap-tag { font-size: 10px; top: 4px; left: 4px; padding: 1px 4px; }
+  #aspire .task-cameras .aspire-snap-age { font-size: 10px; bottom: 4px; right: 4px; padding: 1px 4px; }
+  #aspire .task-job-dock { padding: 12px; top: var(--bar); }
+  #aspire .task-tools { padding-inline: 16px; }
+  #aspire .aspire-viewtabs { gap: 12px; }
+  #aspire .task-evidence > div { grid-template-columns: 5em minmax(0, 1fr); }
+  #aspire .aspire-cal-grid, #aspire .aspire-form-row { grid-template-columns: minmax(0,1fr); }
+  #aspire :is(input:not([type=checkbox]),textarea,select) { font-size: 16px; }
+  #aspire .task-job-copy { gap: 8px 16px; }
+}
+@media(max-width: 480px) {
+  #aspire .aspire-viewtabs { justify-content: space-between; gap: 4px; }
+  #aspire .aspire-viewtabs button { font-size: 13px; padding-inline: 2px; }
+  #aspire .task-launch { gap: 8px; }
+  #aspire .task-launch button { padding-inline: 6px; font-size: 14px; }
+  #aspire .task-tools > summary { flex-wrap: wrap; }
+  #aspire .task-tools > summary .aspire-badge { order: 1; flex-basis: 100%; text-align: center; }
+  #aspire .task-input-meta #aspire-input-hint { display: none; }
+  #aspire-char-count { margin-left: auto; }
+  #aspire .task-scene-tools { gap: 4px; }
+  #aspire .task-facts > div { grid-template-columns: 84px minmax(0,1fr); }
+  #aspire .task-cameras .aspire-wrist-box { font-size: 11px; }
+  #aspire .task-feed { gap: 6px; }
+  #aspire .task-feed .aspire-badge { padding-inline: 4px; }
+  #aspire .aspire-presets { gap: 6px; }
+  #aspire .aspire-presets::before { display: none; }
+  #aspire .aspire-preset { padding-inline: 8px; }
+  #aspire .task-review-tools select { width: 160px; }
+}
