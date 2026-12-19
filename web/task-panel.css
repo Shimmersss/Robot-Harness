@@ -110,6 +110,7 @@
 #aspire .task-facts dd { display: flex; align-items: baseline; margin: 0; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px; }
 #aspire .task-facts dd strong { font-weight: 600; }
 #aspire .task-facts dd span { font-size: 12px; color: var(--muted); }
+#aspire #aspire-table-note { margin: 0; font-size: 13px; color: var(--warn); overflow-wrap: anywhere; }
 #aspire .task-scene-tools { margin-top: auto; padding-top: 16px; justify-content: space-between; }
 #aspire-sensors p, #aspire-snap-timing p { margin: 12px 0 0; font-size: 12px; }
 #aspire-snap-timing { margin-top: 12px; font-size: 12px; }

@@ -715,37 +715,73 @@
       `左臂(rad)：${fmt(snap.left_arm_q)} · 右臂(rad)：${fmt(snap.right_arm_q)}`;
   }
 
-  function renderCalibrationKpi(cal) {
-    const cam = cal?.camera || {};
-    const hasLiveZ = cam.live_table_z_m != null;
-    const zVal = hasLiveZ ? Number(cam.live_table_z_m) : (cam.table_z_base_m != null ? Number(cam.table_z_base_m) : null);
-    const time = hasLiveZ && cam.live_table_measured_at ? " · " + String(cam.live_table_measured_at).slice(0,19).replace("T"," ") : "";
-    $("aspire-kpi-cal").textContent = Number.isFinite(zVal) ? (zVal * 1000).toFixed(1) + " mm" : "暂无测量";
-    $("aspire-kpi-cal-meta").textContent = !cam.ready ? "缺少头部外参" :
-      hasLiveZ ? "最近实测 · 机身系" + time : "标定参考值 · 机身系";
-    setDot("aspire-dot-cal", cam.ready && hasLiveZ ? "ok" : "warn");
+  // live_table_z_m 是后端缓存。仅本次只读请求的明确观测可标为本次实测。
+  function renderTable(cam, snap, requested) {
+    const obs = snap?.table_observation;
+    const errors = Array.isArray(snap?.sensor_errors)
+      ? snap.sensor_errors.filter(s => typeof s === "string" && s.trim()) : [];
+    const measured = Number.isFinite(obs?.measured_table_z_m) ? obs.measured_table_z_m : obs?.table_z_m;
+    const accepted = obs?.live_measured === true && !obs.drift_rejected && Number.isFinite(measured)
+      && snap.has_depth !== false && snap.has_rgb !== false;
+    const current = requested && accepted;
+    const cached = Number.isFinite(cam.live_table_z_m);
+    const source = current ? "本次实测" : cached ? "上次有效" :
+      Number.isFinite(cam.table_z_base_m) ? "标定参考" : "暂无测量";
+    const z = current ? measured : cached ? cam.live_table_z_m : cam.table_z_base_m;
+    const when = current ? snap.captured_at : cached ? cam.live_table_measured_at : null;
+    const mm = meters => (meters * 1000).toFixed(1) + " mm";
+    const signed = n => (n > 0 ? "+" : "") + n.toFixed(1) + " mm";
+    const value = Number.isFinite(z) ? mm(z) : "暂无测量";
+    const meta = Number.isFinite(z) ? [source, "机身系"] : [];
+    if (when) meta.push(String(when).slice(0, 19).replace("T", " "));
+    if (!cam.ready) meta.push("缺少头部外参");
+    $("aspire-kpi-cal").textContent = value;
+    $("aspire-kpi-cal-meta").textContent = meta.join(" · ");
+    setDot("aspire-dot-cal", "warn");
+
+    const notes = [];
+    const rejected = (requested || Boolean(obs)) && !accepted;
+    if (rejected) {
+      const text = [obs ? "本次桌高未采用" : "未收到本次桌高判定"];
+      // 拒绝时 table_z_m 可能只是后端沿用值，不把它当作测量结果。
+      if (Number.isFinite(obs?.measured_table_z_m)) text.push("测得 " + mm(obs.measured_table_z_m));
+      if (Number.isFinite(obs?.delta_mm)) text.push("偏差 " + signed(obs.delta_mm));
+      if (obs?.reason) text.push(obs.reason);
+      notes.push(text.join(" · "));
+    }
+    notes.push(...errors);
+    if (notes.length) {
+      notes.push(obs?.drift_rejected ? "请核对桌面、机身与相机位置后重新采图。" : "请核对现场画面与传感器反馈后重试。");
+      if (snapBadge.dataset.tone === "ok") snapBadge.dataset.tone = "warn";
+    }
+    const hint = $("aspire-table-note");
+    hint.hidden = !notes.length;
+    hint.textContent = [...new Set(notes)].join(" ");
+    const details = [value];
+    const std = current ? null : cached ? cam.live_table_std_mm : cam.table_std_mm;
+    if (Number.isFinite(std)) details.push("标准差 " + std.toFixed(2) + " mm");
+    const delta = current ? obs.delta_mm : cached ? cam.live_table_delta_mm : null;
+    if (Number.isFinite(delta)) details.push("相对标定 " + signed(delta));
+    return {source, value: details.join(" · "), rejected, sensorError: errors.length > 0};
   }
 
-  function renderCalibration(cal) {
-    if (!cal) return;
-    const cam = cal.camera || {};
-    const hand = cal.hand || {};
-    let tableTitle = "标定桌面高度 / 平整度";
-    let tableVal = "—";
-    if (cam.live_table_z_m != null) {
-      tableTitle = "最近测得的桌高与平整度";
-      const liveZ = Number(cam.live_table_z_m);
-      const liveStd = Number(cam.live_table_std_mm || 0);
-      const delta = cam.live_table_delta_mm != null ? Number(cam.live_table_delta_mm) : null;
-      const tShort = cam.live_table_measured_at ? String(cam.live_table_measured_at).slice(11, 19) : "";
-      const deltaTxt = delta != null ? ` · 相对标定 ${delta >= 0 ? "+" : ""}${delta.toFixed(1)} mm` : "";
-      tableVal = `table_z=${liveZ.toFixed(4)} m · std=${liveStd.toFixed(2)} mm${deltaTxt}${tShort ? ` · ${tShort}` : ""}`;
-    } else if (cam.ready && cam.table_z_base_m != null) {
-      tableVal = `table_z=${Number(cam.table_z_base_m).toFixed(4)} m · std=${Number(cam.table_std_mm || 0).toFixed(2)} mm`;
+  // 标定文件就绪只说明存在参考值。只有当前体检有明确有效的测量证据才更新指示灯。
+  function renderCalibrationKpi(cal) {
+    setDot("aspire-dot-cal", cal.camera?.ready ? "ok" : "warn");
+  }
+
+  function renderCalibration(cal, snap = null, requested = false) {
+    if (cal && realOverviewData) realOverviewData.calibration = cal;
+    const cam = cal?.camera || {};
+    const hand = cal?.hand || {};
+    const table = renderTable(cam, snap, requested);
+    if (!cal) {
+      calGrid.replaceChildren();
+      return table;
     }
     const items = [
       ["头部相机外参 & 深度尺度", cam.ready ? `depth_scale=${Number(cam.depth_scale || 1).toFixed(4)} · 俯仰 ${Number(cam.pitch_down_deg || 0).toFixed(1)}°` : "未标定"],
-      [tableTitle, tableVal],
+      ["桌面高度 · " + table.source, table.value],
       ["左右手三指捏合中心 (local)", `L=${JSON.stringify(hand.left_pinch_local)} · R=${JSON.stringify(hand.right_pinch_local)}`],
       ["抓取高度 & 视线面心补偿", `grasp_z=+${(Number(hand.grasp_z_above_table_m || 0.015) * 100).toFixed(1)} cm · ray=+${(Number(hand.surface_ray_offset_m || 0.026) * 100).toFixed(1)} cm`],
     ];
@@ -759,6 +795,7 @@
       box.append(s, t);
       return box;
     }));
+    return table;
   }
 
   function renderRealJob(job) {
@@ -1232,13 +1269,10 @@
       renderConnection();
       btnGotoLive.hidden = Boolean(r.configured);
 
-      // KPI 3: 标定
-      renderCalibrationKpi(data.calibration);
-
       renderPresets(data.presets || []);
       seedHistoryFromRuns(data.runs || []);
       renderSnapshot(data.snapshot);
-      renderCalibration(data.calibration);
+      renderCalibration(data.calibration, data.snapshot);
       renderRealJob(data.job || {status:"idle"});
       renderMemory(data.memory || [], data.memory_changelog || []);
 
@@ -1330,10 +1364,13 @@
   btnSnapshot.onclick = async () => {
     reading = true;
     updateLaunch();
+    // 请求期间先撤下上次的“本次实测”，网络失败时仍保留旧图供查看。
+    renderCalibration(realOverviewData?.calibration);
     realStatus.textContent = "正在读取关节反馈与现场图像，不发送动作指令。";
     try {
       const snap = await api("/api/aspire/real/snapshot", {});
       renderSnapshot(snap);
+      const table = renderCalibration(snap?.calibration ?? realOverviewData?.calibration, snap, true);
       if (snap?.camera_timing) {
         $("aspire-sensors").hidden = false;
         $("aspire-show-sensors").setAttribute("aria-expanded", "true");
@@ -1350,8 +1387,11 @@
         realStatus.textContent = "本次缺少完整的深度或时序证据，画面仅供查看。";
         return;
       }
-      if (snap.calibration) {
-        renderCalibration(snap.calibration);
+      if (table.rejected || table.sensorError) {
+        realStatus.textContent = table.rejected ? "本次桌高未确认，请查看现场监控提示。" : "传感器反馈异常，请查看现场监控提示。";
+        return;
+      }
+      if (snap.calibration && snap.ok && snap.camera_timing.ok && !snap.motor_faults.length) {
         renderCalibrationKpi(snap.calibration);
       }
       if (!snap.ok || (snap.motor_faults || []).length) {
@@ -2289,7 +2329,6 @@
         ctRenderResult(state);
         if (state.calibration) {
           renderCalibration(state.calibration);
-          renderCalibrationKpi(state.calibration);
         }
         await loadCalToolState(true);
         ctMsg.textContent = "已启用候选外参并自动备份旧外参！标定卡片与顶部 KPI 已同步刷新。";
@@ -2311,7 +2350,6 @@
         ctRenderResult(state);
         if (state.calibration) {
           renderCalibration(state.calibration);
-          renderCalibrationKpi(state.calibration);
         }
         await loadCalToolState(true);
         ctMsg.textContent = `已成功回滚到 ${name}（原生效文件已自动备份）。`;
