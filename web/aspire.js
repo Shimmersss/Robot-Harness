@@ -58,6 +58,11 @@
   const snapWristRight = $("aspire-snap-wrist-right");
   const snapBadge = $("aspire-snap-badge");
   const snapTelemetry = $("aspire-snap-telemetry");
+  // 实时预览会刷新 snapBadge 和 snapTelemetry。静态体检的时序证据单独保留。
+  const snapTiming = document.createElement("div");
+  snapTiming.id = "aspire-snap-timing";
+  snapTiming.hidden = true;
+  snapTelemetry.after(snapTiming);
   const calGrid = $("aspire-cal-grid");
   const calForm = $("aspire-cal-form");
   const calReset = $("aspire-cal-reset");
@@ -583,9 +588,7 @@
         activePresetId = p.id;
         promptInput.value = p.prompt;
         armSelect.value = p.default_arm || "auto";
-        if ([...roundsSelect.options].some(o => Number(o.value) === Number(p.default_max_rounds))) {
-          roundsSelect.value = String(p.default_max_rounds);
-        }
+        applyPresetRounds(p);
         [...presetsWrap.children].forEach(c => c.setAttribute("aria-pressed", "false"));
         btn.setAttribute("aria-pressed", "true");
         updateLaunch();
@@ -595,16 +598,88 @@
     }));
   }
 
+  function applyPresetRounds(def) {
+    if ([...roundsSelect.options].some(o => Number(o.value) === Number(def.default_max_rounds))) {
+      roundsSelect.value = String(def.default_max_rounds || 3);
+    }
+  }
+
+  function arrivalStreams(timing) {
+    const selected = timing?.partial || timing;
+    return selected?.proxy_streams ?? Object.keys(selected?.streams || {})
+      .filter(key => selected.streams[key]?.source === "time_of_arrival");
+  }
+
+  function renderSnapshotTiming(snap) {
+    const timing = snap?.camera_timing;
+    snapTiming.hidden = !timing;
+    snapTiming.replaceChildren();
+    if (!timing) return;
+    const ms = n => Number.isFinite(n) ? `${n.toFixed(1)} ms` : "未知";
+    const badge = document.createElement("span");
+    badge.className = "aspire-badge";
+    const selected = timing.partial || timing;
+    const proxies = arrivalStreams(timing);
+    const names = {head: "头部彩色", depth: "头部深度", left: "物理左腕", right: "物理右腕"};
+    badge.dataset.tone = timing.ok && !proxies.length ? "ok" : "warn";
+    badge.textContent = !timing.ok ? "体检帧未同步" : proxies.length ? "体检帧按到达时间配对" : "体检帧已同步";
+    snapTiming.append(badge, " " + snap.captured_at);
+
+    const notes = [];
+    if (proxies.length) notes.push("仅预览/采集，动作复核仍需原始时间正常");
+    const clock = selected.clock || timing.clock;
+    if (clock?.source === "xmlrpc_date" && Number.isFinite(clock.offset_s) && Number.isFinite(clock.uncertainty_s)) {
+      const offset = (clock.offset_s * 1000).toFixed(1);
+      notes.push(`上位机钟差 ${clock.offset_s >= 0 ? "+" : ""}${offset} ± ${ms(clock.uncertainty_s * 1000)}，已换算`);
+    } else if (clock?.source === "raw") {
+      notes.push("未独立测得主机钟差，使用原时间");
+    }
+    if (Number.isFinite(selected.skew_ms)) {
+      notes.push((timing.partial ? "已配对部分时差 " : "帧间时差 ") + ms(selected.skew_ms));
+    }
+    if (Number.isFinite(timing.joint_offset_ms)) {
+      notes.push("关节相对头图 " + ms(timing.joint_offset_ms));
+    } else if (snap.has_rgb && !snap.has_sensors) {
+      notes.push("本次没有与头图配对的关节反馈");
+    }
+    if (!timing.ok && timing.reason) {
+      notes.push(timing.reason.replace(/\b(head|depth|left|right)\b/g, key => names[key]));
+    }
+    if (!snap.has_rgb || !snap.has_depth) notes.push("本次未更新桌高");
+    for (const [key, name] of Object.entries(names)) {
+      const stream = selected.streams?.[key] || timing.streams?.[key];
+      if (proxies.includes(key)) {
+        notes.push(`${name}原帧龄 ${ms(stream?.raw_age_ms)}，按驱动到达时间计算为 ${ms(stream?.age_ms)}`);
+      } else if (stream?.reason && Number.isFinite(stream.raw_age_ms)) {
+        notes.push(`${name}原帧龄 ${ms(stream.raw_age_ms)}`);
+      }
+      if (!timing.ok && stream?.reason && !timing.reason?.includes(stream.reason)) {
+        notes.push(`${name} ${stream.reason}`);
+      }
+    }
+    if (notes.length) {
+      const detail = document.createElement("p");
+      detail.textContent = notes.join(" · ");
+      snapTiming.append(detail);
+    }
+  }
+
   function renderSnapshot(snap) {
+    renderSnapshotTiming(snap);
     if (!snap) {
+      liveCamState.clear();
+      for (const box of [snapFrame, snapWristLeft, snapWristRight]) box?.replaceChildren("暂无快照");
       snapBadge.textContent = "未采集";
       snapBadge.dataset.tone = "";
       snapTelemetry.textContent = "尚未收到现场数据。可通过只读采图检查关节与相机反馈。";
       return;
     }
+    if (snap.has_rgb === false) snap = {...snap, image_url: null};
+    // 清除尚未加载完成的实时图引用，避免旧请求在快照后恢复上次画面。
+    liveCamState.clear();
     const faults = snap.motor_faults || [];
     const received = snap.has_sensors !== false && Array.isArray(snap.motor_faults);
-    const ok = snap.ok && received && faults.length === 0;
+    const ok = snap.ok && snap.image_url && received && faults.length === 0;
     snapBadge.textContent = "快照 · " + (snap.captured_at || "时间未知");
     snapBadge.dataset.tone = ok ? "ok" : received && faults.length ? "bad" : "warn";
 
@@ -625,12 +700,15 @@
       }
     }
 
-    if (snap.image_url) {
-      fillCamBox(snapFrame, snap.image_url, "头部主视角", "无头部画面", "最新头部转正主视角");
+    fillCamBox(snapFrame, snap.image_url, "头部主视角", "无头部画面", "最新头部转正主视角");
+    if (snapWristLeft) {
+      const [left] = wristNames();
+      fillCamBox(snapWristLeft, snap.wrist_left_url, left, "未收到" + left + "画面", left + "快照");
     }
-    const [left, right] = wristNames();
-    if (snapWristLeft) fillCamBox(snapWristLeft, snap.wrist_left_url, left, "未收到" + left + "画面", left + "快照");
-    if (snapWristRight) fillCamBox(snapWristRight, snap.wrist_right_url, right, "未收到" + right + "画面", right + "快照");
+    if (snapWristRight) {
+      const [, right] = wristNames();
+      fillCamBox(snapWristRight, snap.wrist_right_url, right, "未收到" + right + "画面", right + "快照");
+    }
     const fmt = arr => Array.isArray(arr) ? "[" + arr.map(v => Number(v).toFixed(2)).join(", ") + "]" : "—";
     snapTelemetry.textContent =
       `快照电机反馈 ${!received ? "缺失" : faults.length ? JSON.stringify(faults) : "未报故障"} · ` +
@@ -756,15 +834,17 @@
   let lastEventsSig = "";
 
   function statusTone(st) {
-    if (Object.hasOwn(collectionStages, st)) return collectionStages[st];
+    if (st === "geometry_observation") return ["静态复核，未下发动作", ""];
     if (st === "done_verified_by_model" || st === "done") return ["模型视觉终验 DONE", "ok"];
     if (st === "dry_run_completed") return ["Dry-Run 预演完成", "ok"];
     if (st === "stopped_by_user") return ["用户安全中止", "warn"];
+    if (st === "plan_rejected") return ["轨迹未通过检查", "bad"];
     if (st === "calibration_rejected") return ["重标定未过验收门禁（已保留旧外参）", "bad"];
     if (st === "head_pose_drift_blocked") return ["头部偏转拦截运动", "bad"];
     if (st === "interrupted") return ["服务重启 / 异常中断", "bad"];
     if (st === "failed") return ["执行失败", "bad"];
     if (st === "running") return ["运行中", "warn"];
+    if (Object.hasOwn(collectionStages, st)) return collectionStages[st];
     return [st || "已结束", ""];
   }
 
@@ -898,7 +978,7 @@
       $("aspire-reuse-task").disabled = !detail.task_prompt;
       const [stText] = statusTone(detail.status);
       realRunMeta.textContent =
-        `${detail.dry_run ? "[仅规划预演] " : "[真机运行] "}${detail.task_prompt} · 状态：${stText} · 共 ${detail.rounds_executed} 轮`;
+        `${detail.status === "geometry_observation" ? "[只读采图] " : detail.dry_run ? "[仅规划预演] " : "[真机运行] "}${detail.task_prompt} · 状态：${stText} · 共 ${detail.rounds_executed} 轮`;
 
       const structSig = roundStructSig(detail);
       const fullKey = structSig + "::" + JSON.stringify((detail.rounds || []).map(r => [
@@ -952,7 +1032,7 @@
           actBadge.dataset.tone = "warn";
           actBadge.textContent = "LIVE · " + liveStageLabel(r.live_stage);
         } else {
-          actBadge.textContent = r.action || "unknown";
+          actBadge.textContent = detail.status === "geometry_observation" ? "只读采图" : r.action || "未记录动作";
           if (r.action === "done") actBadge.dataset.tone = "ok";
           else if (r.plan_rejected) actBadge.dataset.tone = "bad";
           else actBadge.dataset.tone = "warn";
@@ -1166,7 +1246,7 @@
       const runList = data.runs || [];
       realRunsSelect.replaceChildren(...runList.map(item => {
         const [stText] = statusTone(item.status);
-        const tag = item.dry_run ? "[预演]" : "[真机]";
+        const tag = item.status === "geometry_observation" ? "[只读]" : item.dry_run ? "[预演]" : "[真机]";
         return new Option(`${tag} ${item.run_id} · ${stText} (${item.rounds_executed}轮)`, item.run_id);
       }));
       realRunsSelect.disabled = !runList.length;
@@ -1254,13 +1334,35 @@
     try {
       const snap = await api("/api/aspire/real/snapshot", {});
       renderSnapshot(snap);
+      if (snap?.camera_timing) {
+        $("aspire-sensors").hidden = false;
+        $("aspire-show-sensors").setAttribute("aria-expanded", "true");
+      }
+      if (!snap?.image_url || snap.has_rgb === false) {
+        realStatus.textContent = "本次未收到头部快照，请检查关节与传感器信息。";
+        return;
+      }
+      if (snap.has_sensors === false || !Array.isArray(snap.motor_faults)) {
+        realStatus.textContent = "本次反馈不完整，无法核实电机状态。";
+        return;
+      }
+      if (!snap.camera_timing || snap.has_depth === false) {
+        realStatus.textContent = "本次缺少完整的深度或时序证据，画面仅供查看。";
+        return;
+      }
       if (snap.calibration) {
         renderCalibration(snap.calibration);
         renderCalibrationKpi(snap.calibration);
       }
-      realStatus.textContent = snap.ok && !(snap.motor_faults || []).length
-        ? "只读体检通过（0 故障），已刷新最新头部实拍。"
-        : "只读体检完成，请注意右侧状态告警。";
+      if (!snap.ok || (snap.motor_faults || []).length) {
+        realStatus.textContent = "只读体检完成，请注意右侧状态告警。";
+      } else if (snap.camera_timing?.ok === false) {
+        realStatus.textContent = "头部彩深已配对，双腕未全部同步。请查看右侧体检时序。";
+      } else if (arrivalStreams(snap.camera_timing).length) {
+        realStatus.textContent = "腕图使用到达时间。仅预览/采集，动作复核仍需原始时间正常。";
+      } else {
+        realStatus.textContent = "只读体检通过（0 故障），已刷新最新头部实拍。";
+      }
     } catch (err) {
       realStatus.textContent = "只读体检失败：" + err.message;
     } finally {
