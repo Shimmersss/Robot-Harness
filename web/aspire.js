@@ -137,7 +137,10 @@
       : "L1 不支持自动录制入盒任务。请先选择 L2 自主规划。";
     $("aspire-char-count").textContent = promptInput.value.length + " / 1500";
     const missing = !promptInput.value.trim();
-    btnDryRun.disabled = btnLive.disabled = busy || missing || !robot || !model;
+    const parameterized = canCollect() && collectFoam.checked;
+    const blocked = busy || missing || !robot;
+    btnDryRun.disabled = blocked || (!parameterized && !model);
+    btnLive.disabled = blocked || !model;
     for (const button of [btnSnapshot, btnRaise, btnReturnReady, btnReturnLower, btnLower]) {
       if (button) button.disabled = busy || !robot;
     }
@@ -145,6 +148,7 @@
       : activeCollection ? "当前任务使用单次入盒策略。此处编辑下一份草稿，不影响正在进行的任务。"
       : reading ? "正在读取现场数据…" : busy ? "任务进行中。修改草稿不会影响当前轮。"
       : !robot ? "请先在设备现场配置下位机连接。"
+      : parameterized ? (missing ? "输入指令或选择示例。" : "") + "预演无需模型，真机采集仍需终验模型。"
       : !model ? "请先在模型设置中选择可用的模型。"
       : missing ? "输入指令或选择示例。预演不发运动指令。"
       : "预演仅采图和规划。真机执行将重新查看现场，需人工确认。";
@@ -939,15 +943,27 @@
       if (Array.isArray(surface.problems) && surface.problems.length) row("现场提示", surface.problems.join("，"), "warn");
     }
     if (recording) {
-      const outputs = Array.isArray(recording.datasets) ? recording.datasets.filter(v=>typeof v === "string" && v) : [];
+      // 只展示独立的数据集名，不把路径、命令或 URL 写进页面。
+      const outputs = Array.isArray(recording.datasets)
+        ? recording.datasets.filter(name => typeof name === "string" && /^[\p{L}\p{N}_][\p{L}\p{N}_.-]*$/u.test(name))
+        : [];
       const checks = [["program_ok","执行"],["phase_verified","分阶段验证"],["data_valid","数据"],["task_success","入盒"]];
       const accepted = recording.status === "collected" && outputs.length && checks.every(([k])=>recording[k] === true);
       const negative = ["quarantined","task_failed","collection_error","failed"].includes(recording.status);
       const label = recording.status === "collected" && !accepted ? "需核对导出结果" :
         recording.status === "executing" ? "录制中" : recording.status ? statusTone(recording.status)[0] : "待核对";
-      row("自动录制", [label,recording.message].filter(Boolean).join(" · "), accepted ? "ok" : negative ? "bad" : "warn");
+      const message = typeof recording.message === "string" && !/[/\\]/.test(recording.message) ? recording.message : "";
+      row("自动录制", [label, message].filter(Boolean).join(" · "), accepted ? "ok" : negative ? "bad" : "warn");
       row("验收项", checks.map(([k,name])=>name + (recording[k]===true ? "通过" : recording[k]===false && negative ? "未通过" : "未确认")).join(" · "));
-      row("训练数据", outputs.length ? outputs.join("、") : "暂无导出记录",accepted ? "ok" : "");
+      const audit = recording.collection_audit;
+      const count = n => Number.isSafeInteger(n) && n >= 0;
+      const proof = [];
+      if (count(audit?.stage_images_matched)) proof.push("阶段图匹配 " + audit.stage_images_matched + " 张");
+      if (count(audit?.final_frames_matched)) proof.push("末段头图匹配 " + audit.final_frames_matched + " 张");
+      if ((audit?.time_alignment ?? recording.time_alignment) === "clock_corrected_header") proof.push("按校正后的帧时间戳对齐");
+      if (proof.length) row("匹配证据", proof.join(" · "));
+      const frames = count(recording.export_frames) ? " · " + recording.export_frames + " 帧" : "";
+      row("训练数据", accepted ? outputs.join("、") + frames : "暂无已确认的导出结果", accepted ? "ok" : "");
     }
     card.append(evidence);
   }
@@ -1260,9 +1276,9 @@
       realOverviewData = data;
 
       // KPI 1: 模型
-      $("aspire-kpi-model").textContent = data.model.ready ? (data.model.model || "模型 API 就绪") : "模型未就绪";
-      $("aspire-kpi-model-meta").textContent = data.model.message || "点击上方配置大模型 API";
-      setDot("aspire-dot-model", data.model.ready ? "ok" : "bad");
+      $("aspire-kpi-model").textContent = data.model?.ready ? (data.model.model || "模型 API 就绪") : "模型未就绪";
+      $("aspire-kpi-model-meta").textContent = data.model?.message || "点击上方配置大模型 API";
+      setDot("aspire-dot-model", data.model?.ready ? "ok" : "bad");
 
       // KPI 2: 机器人 SSH
       const r = data.robot || {};
@@ -1584,7 +1600,8 @@
       promptInput.focus();
       return;
     }
-    if (starting || reading || currentJob?.status === "running") return;
+    updateLaunch();
+    if (dryRun ? btnDryRun.disabled : btnLive.disabled || !confirmed) return;
     const collecting = canCollect() && collectFoam.checked;
     const maxRounds = collecting ? 1 : Number(roundsSelect.value);
     starting = true;
