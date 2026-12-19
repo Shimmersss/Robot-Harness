@@ -5,6 +5,8 @@
 - 只做一件事：将 Kuavo 4 Pro 的左臂、右臂或双臂，按真机已验证的**零侧展纯前后平面轨迹**
   （先向后深度屈肘 `tuck_back` -> 贴身抬高越过桌面 `lift_behind` -> 高空前伸 `reach_high`
   -> 可选降至桌面上方掌心朝下抓取准备位 `pre_grasp`），平稳安全地举起到准备抓取状态；
+- `--pose vla-ready` 是独立选项：过渡点相同，只把最后一段终点换成 ASPIRE 离线筛选的 VLA 准备位
+  `vla_ready`（左右不镜像）。该终点仅离线验证，默认仍为 `pre-grasp`；
 - 默认到位后在当前位置稳住手臂，按 `Enter` 或 `Ctrl+C` 即自动按逆序安全放回自然垂臂并恢复
   `arm_ctrl_mode = 1`；
 - 也支持 `--leave-raised` 保持举臂状态退出（便于接管调试），并配套 `--action lower` 随时安全放下；
@@ -57,6 +59,21 @@ RIGHT_POSES_RAD: dict[str, list[float]] = {
     for name, q in LEFT_POSES_RAD.items()
 }
 
+# 实验 B 后用 ASPIRE + MuJoCo 离线筛选的 GR00T/VLA 准备位，只替换最后一段终点，左右各自搜索、不镜像。
+# 数值逐位取自 runs/foam-box/FB-OBS-20261214-02/FB-OBS-20261214-02-175958/B-1797245276623/pose-offline.json
+# 的 candidate.rad；往返 rest->tuck_back->lift_behind->reach_high->vla_ready 已离线检查关节范围、
+# 桌沿和 |y| <= 0.3563 m。右臂第 5 轴 0.2603 rad，低于 V0 部署上限 0.413 rad。尚未真机举臂验证。
+VLA_READY_RAD: dict[str, list[float]] = {
+    "left": [-0.4115, 0.1843, 0.0287, -1.6228, -0.2669, 0.0, 0.0],
+    "right": [-0.3806, -0.2195, 0.0968, -1.6563, 0.2603, 0.0, 0.0],
+}
+LEFT_POSES_RAD["vla_ready"] = list(VLA_READY_RAD["left"])
+RIGHT_POSES_RAD["vla_ready"] = list(VLA_READY_RAD["right"])
+
+# 实验 H 的 H02。左臂沿用 vla-ready，右臂仅替换最后一段终点。
+LEFT_POSES_RAD["h02"] = list(VLA_READY_RAD["left"])
+RIGHT_POSES_RAD["h02"] = [-0.1292, -0.1603, 0.0870, -1.9318, 0.2928, 0.0, 0.0]
+
 # 自然垂臂起点允许偏差上限（弧度）
 START_REST_TOL_RAD = [0.40, 0.35, 0.35, 0.65, 0.40, 0.35, 0.35]
 
@@ -71,6 +88,10 @@ def build_raise_sequence(pose: str) -> list[str]:
         return ["tuck_back", "lift_behind", "reach_high"]
     if pose == "pre-grasp":
         return ["tuck_back", "lift_behind", "reach_high", "pre_grasp"]
+    if pose == "vla-ready":
+        return ["tuck_back", "lift_behind", "reach_high", "vla_ready"]
+    if pose == "h02":
+        return ["tuck_back", "lift_behind", "reach_high", "h02"]
     raise ValueError(f"未知目标姿态：{pose}")
 
 
@@ -93,7 +114,7 @@ def is_safe_to_lower_directly(q_arm: Sequence[float]) -> bool:
 
 def print_poses_table() -> None:
     print("=== Kuavo 4 Pro 零侧展举臂关键帧（单位：弧度 / 角度）===")
-    for name in ("rest", "tuck_back", "lift_behind", "reach_high", "pre_grasp"):
+    for name in ("rest", "tuck_back", "lift_behind", "reach_high", "pre_grasp", "vla_ready", "h02"):
         ql = LEFT_POSES_RAD[name]
         qr = RIGHT_POSES_RAD[name]
         print(f"\n[{name}]")
@@ -121,9 +142,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--pose",
-        choices=("pre-grasp", "high"),
+        choices=("pre-grasp", "high", "vla-ready", "h02"),
         default="pre-grasp",
-        help="目标姿态：pre-grasp=桌面上方约 15 cm 掌心朝下准备抓取位（默认）；high=高空前伸约 38 cm",
+        help=(
+            "目标姿态：pre-grasp=桌面上方约 15 cm 掌心朝下准备抓取位（默认）；high=高空前伸约 38 cm；"
+            "vla-ready=VLA 准备位；h02=实验 H 候选，须现场确认"
+        ),
     )
     parser.add_argument(
         "--speed",

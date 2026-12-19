@@ -7,14 +7,16 @@
 订阅：/sensors_data_raw（kuavo_msgs/sensorsData）、/groot/cmd/arm、/groot/cmd/dex_hand、/groot/cmd/heartbeat、/groot/estop
 发布：/groot/state/arm（14 维手臂角，弧度，始终发布，供上位机组观测）
       --execute 时：/kuavo_arm_traj（度）、/control_robot_hand_position（uint8 0–100）
+      --execute --arm-only 时只发布 /kuavo_arm_traj，不发灵巧手指令，手保持原状（首次看手臂方向用）
 
 每个周期的检查（任一不满足就不下发）：
   - H12 急停锁（下位机 ~/kuavo_vla/.h12-capture/estop，遥控器长按 D 触发）未上锁，且按键监听服务在运行；
   - /groot/estop 未触发；上位机心跳、指令、关节反馈都在时限内；
   - 目标角有限，在硬限位内，在训练数据范围外扩 margin 之内；
   - 目标与当前实测角之差不超过 --max-gap；
+  - 目标相对本次运行首次放行时的实测角，累计偏移不超过 --max-travel（默认 0.3 rad，0 为关闭），防止缓慢单向漂移；
   - 下发的目标按 --max-speed 限速，从当前实测角开始逼近，不会跳变。
-急停、上锁、超出范围或差距过大会锁定为故障，只能重启节点解除；心跳、数据或按键监听超时只暂停，恢复后从当前实测角重新开始。
+急停、上锁、超出范围、差距过大或累计偏移超限会锁定为故障，只能重启节点解除；心跳、数据或按键监听超时只暂停，恢复后从当前实测角重新开始。
 H12 急停锁是软件锁，不切断电机，不能代替实体急停。只记日志时可用 --ignore-h12-lock 跳过它，--execute 时不允许。
 暂停或故障时（--execute 下）切到保持姿态模式；退出时也切到保持姿态，不切自动摆臂。
 
@@ -88,10 +90,15 @@ class LowerCore:
     """不依赖 ROS 的安全闸门和限速。step() 返回本周期的决定。"""
 
     def __init__(self, profile: M.DeployProfile, max_speed: float, max_gap: float,
-                 heartbeat_timeout: float, cmd_timeout: float, state_timeout: float):
+                 heartbeat_timeout: float, cmd_timeout: float, state_timeout: float,
+                 max_travel: float | None = None):
         if not (0 < max_speed <= 2.0 and 0 < max_gap <= 1.0):
             raise ValueError("max_speed 应在 (0, 2] rad/s，max_gap 应在 (0, 1] rad")
         self.max_speed, self.max_gap = max_speed, max_gap
+        if max_travel is not None and not 0 <= max_travel <= 2.0:
+            raise ValueError("max_travel 应在 [0, 2] rad，0 表示关闭")
+        self.max_travel = max_travel or None
+        self.anchor = None   # 本次运行首次放行时的实测臂角，累计偏移以它为基准，重启节点才重置
         self.hb_timeout, self.cmd_timeout, self.state_timeout = heartbeat_timeout, cmd_timeout, state_timeout
         lo, hi = HARD_LIMITS[:, 0].copy(), HARD_LIMITS[:, 1].copy()
         if profile.arm_envelope:
@@ -131,6 +138,14 @@ class LowerCore:
         elif np.abs(cmd - cur).max() > self.max_gap:
             j = int(np.argmax(np.abs(cmd - cur)))
             self.fault = "第 %d 个手臂关节目标与实测差 %.3f rad，超过 %.3f" % (j, cmd[j] - cur[j], self.max_gap)
+        elif self.max_travel is not None:
+            if self.anchor is None:
+                self.anchor = cur.copy()
+            travel = np.abs(cmd - self.anchor)
+            if travel.max() > self.max_travel:
+                j = int(np.argmax(travel))
+                self.fault = "第 %d 个手臂关节目标相对本次起点偏移 %.3f rad，超过累计上限 %.3f" % (
+                    j, cmd[j] - self.anchor[j], self.max_travel)
         if self.fault:
             self.target = None
             return {"decision": "fault", "reason": self.fault}
@@ -157,7 +172,8 @@ class LowerNode:
         self.args = args
         self.profile = M.DeployProfile.load(args.profile)
         self.core = LowerCore(self.profile, args.max_speed, args.max_gap,
-                              args.heartbeat_timeout, args.cmd_timeout, args.state_timeout)
+                              args.heartbeat_timeout, args.cmd_timeout, args.state_timeout,
+                              max_travel=args.max_travel)
         self.lock = threading.Lock()
         self.arm = self.cmd_arm = self.cmd_hand = None
         self.t_arm = self.t_cmd = self.t_hb = None
@@ -175,7 +191,8 @@ class LowerNode:
         if args.execute:
             from kuavo_msgs.srv import changeArmCtrlMode
             self.pub_arm = rospy.Publisher("/kuavo_arm_traj", JointState, queue_size=5)
-            self.pub_hand = rospy.Publisher("/control_robot_hand_position", robotHandPosition, queue_size=5)
+            self.pub_hand = None if args.arm_only else rospy.Publisher(
+                "/control_robot_hand_position", robotHandPosition, queue_size=5)
             rospy.wait_for_service("/humanoid_change_arm_ctrl_mode", timeout=10.0)
             self.srv = rospy.ServiceProxy("/humanoid_change_arm_ctrl_mode", changeArmCtrlMode)
             rospy.on_shutdown(lambda: self._set_mode(ARM_MODE_KEEP_POSE))
@@ -184,7 +201,8 @@ class LowerNode:
         rospy.Subscriber("/groot/cmd/dex_hand", Float32MultiArray, self._on_cmd_hand, queue_size=5)
         rospy.Subscriber("/groot/cmd/heartbeat", Header, self._on_hb, queue_size=5)
         rospy.Subscriber("/groot/estop", Bool, self._on_estop, queue_size=5)
-        rospy.loginfo("groot_lower_node：%s", "会下发指令（--execute）" if args.execute else "只记日志，不下发")
+        rospy.loginfo("groot_lower_node：%s", ("会下发指令（--execute%s）" % ("，仅手臂" if args.arm_only else ""))
+                      if args.execute else "只记日志，不下发")
 
     def _on_sensors(self, msg):
         q = np.asarray(msg.joint_data.joint_q, dtype=np.float64)
@@ -229,6 +247,21 @@ class LowerNode:
         except Exception as e:  # noqa: BLE001
             self.rospy.logwarn_throttle(2.0, "切换手臂控制模式失败：%s" % e)
 
+    def _forward(self, d):
+        rospy = self.rospy
+        js = self.JointState()
+        js.header.stamp = rospy.Time.now()
+        js.name = ["arm_joint_%d" % k for k in range(1, 15)]
+        js.position = d["arm_deg"]
+        self.pub_arm.publish(js)
+        if self.pub_hand is None:   # --arm-only
+            return
+        h = self.robotHandPosition()
+        h.header.stamp = rospy.Time.now()
+        h.left_hand_position = d["left_hand_position"]
+        h.right_hand_position = d["right_hand_position"]
+        self.pub_hand.publish(h)
+
     def run(self):
         rospy = self.rospy
         rate = rospy.Rate(self.args.rate)
@@ -244,16 +277,7 @@ class LowerNode:
                 if d["decision"] == "forward":
                     self._set_mode(ARM_MODE_EXTERNAL)
                     if self.mode == ARM_MODE_EXTERNAL:
-                        js = self.JointState()
-                        js.header.stamp = rospy.Time.now()
-                        js.name = ["arm_joint_%d" % k for k in range(1, 15)]
-                        js.position = d["arm_deg"]
-                        self.pub_arm.publish(js)
-                        h = self.robotHandPosition()
-                        h.header.stamp = rospy.Time.now()
-                        h.left_hand_position = d["left_hand_position"]
-                        h.right_hand_position = d["right_hand_position"]
-                        self.pub_hand.publish(h)
+                        self._forward(d)
                 else:
                     self._set_mode(ARM_MODE_KEEP_POSE)
             changed = (d["decision"], d.get("reason")) != self.last_decision
@@ -261,7 +285,7 @@ class LowerNode:
                 (rospy.logwarn if d["decision"] == "fault" else rospy.loginfo)("%s %s" % (d["decision"], d.get("reason", "")))
                 self.last_decision = (d["decision"], d.get("reason"))
             if self.log and (changed or now - self.last_log >= 1.0 / self.args.log_hz):
-                rec = {"t": now, "execute": self.args.execute, "state_age": state_age, "cmd_age": cmd_age,
+                rec = {"t": now, "execute": self.args.execute, "arm_only": self.args.arm_only, "state_age": state_age, "cmd_age": cmd_age,
                        "hb_age": hb_age, "current_arm": None if arm is None else arm.tolist(),
                        "cmd_arm": cmd_arm, "cmd_hand": cmd_hand, **d}
                 self.log.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -274,9 +298,13 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--profile", required=True)
     ap.add_argument("--execute", action="store_true", help="真正下发指令。人工关卡，默认关闭")
+    ap.add_argument("--arm-only", action="store_true",
+                    help="与 --execute 一起用：只下发手臂，不发布灵巧手指令，手保持原状")
     ap.add_argument("--rate", type=float, default=50.0, help="检查与下发频率（Hz）")
     ap.add_argument("--max-speed", type=float, default=0.5, help="手臂每个关节的最大角速度（rad/s）")
     ap.add_argument("--max-gap", type=float, default=0.25, help="目标与实测角之差上限（rad），超过即故障")
+    ap.add_argument("--max-travel", type=float, default=0.3,
+                    help="目标相对本次首次放行时实测角的累计偏移上限（rad），超过即故障；0 关闭")
     ap.add_argument("--heartbeat-timeout", type=float, default=0.5)
     ap.add_argument("--cmd-timeout", type=float, default=1.5)
     ap.add_argument("--state-timeout", type=float, default=0.1)
