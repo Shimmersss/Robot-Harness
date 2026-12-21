@@ -1,5 +1,32 @@
 # WORKLOG
 
+## 2026-12-21 · 16:23 修复 L2 沙盒互相矛盾的腕部离桌硬门限（解决抓方块 3 连退回）
+
+- **问题根因（复盘 `runs/aspire/real_loop/web_20261221_160744_live`）**：
+  - 本轮大模型编写的抓取策略本身完全合理（`GRASP_ABOVE=0.015~0.025`、纯垂直两段慢速下探、高空横移投放），却被 [real_code_policy.py](pipeline/aspire/real_code_policy.py) 内两处过死且自相矛盾的腕部离桌门限连续退回 3 次：
+    1. `move_to` 硬拦 `wrist_z < guard_table_z + 18 mm`；
+    2. `_validate_segment` 对包括纯垂直下探终点在内的整段轨迹都硬拦 `clearance < 30 mm`。
+  - MuJoCo 实算显示：水平侧抓姿态下拇指在上、腕底在下，抓取 `z_abv=15 mm` 时 `wrist_z - table_z = +8.2 mm`，抓 5 cm 方块中心 `z_abv=25 mm` 时 `wrist_z - table_z = +13.0 mm`（甚至到方块顶面 `50 mm` 时也仅 `+25.5 mm`），原 `18 mm / 30 mm` 门限从几何上彻底封死了抓取 5 cm 方块的可能。
+- **修复落点**：
+  - 将 [real_code_policy.py](pipeline/aspire/real_code_policy.py) 中 `move_to` 腕部硬底线改为 `guard_table_z + 2 mm`（防止压穿桌面，同时放行 `15~25 mm` 正常抓取）；
+  - 将 `_validate_segment` 拆分为「任意轨迹点腕部硬底线 `≥ 2 mm`」+「横向大跨度扫移（`horiz_sweep > 8 cm`）才要求腕部离桌 `≥ 22 mm`」，不再误杀纯垂直下探与垂直抬升。
+- **验证结果**：
+  - 离线复放 `web_20261221_160744_live/round_01` 原失败策略（`GRASP_ABOVE=0.025`）与 `GRASP_ABOVE=0.015` 均一次通过沙盒编译；
+  - `pytest pipeline/aspire/test_real_agent_loop.py` 全部 `31 passed`；已重启本地 8765 工作台加载新代码。尚未再次上真机跑完抓放。
+
+## 2026-12-21 · 16:06 双臂 6 点 3+3 手眼标定验收并启用（精度大幅提升）
+
+- 经用户现场同意，通过本地工作台（`uv run` 完整 `mujoco/scipy/cv2` 运行时，`http://127.0.0.1:8765/#aspire`）完成新一轮双臂 6 点直腕高空手眼标定采图（`cal_20261221_160115/round_01`），左/右臂共 6 姿态全程零跟踪滞后、零故障一次通过。
+- **3+3 解耦双臂联合解算质量报告（9/9 项全部 PASS，0 warning，0 failure）**：
+  - 头部外参：`pos_in_base = [0.1286, -0.0211, 0.6787] m`，`pitch_down = 52.087°`，`yaw = 5.419°`，`roll = 0.631°`，`depth_scale = 1.0000`；
+  - 手臂 2D 轮廓贴合度：**`0.04 px`**（较 12-18 的 `0.55 px` 提升 13×）；
+  - 前臂深度一致性：**`5.4 mm`（`n=47`）**（较 12-18 的 `19.3 mm` 提升 3.6×）；
+  - 留一姿态稳定性 (LOO)：**中位 `3.2 mm`（max `17.1 mm`）**（较 12-18 的 `22.6 mm` 提升 7×）；
+  - 左/右臂独立解算一致性：**`25.9 mm`**（其中 `y` 向差仅 `1.1 mm`）；
+  - 目视核验 `runs/aspire/calibration/candidate_proof.jpg` 与 `candidate_compare.jpg`：全部 6 帧的绿色前臂线、红腕点与青色掌心线均精准贴合实体双臂中心线。
+- **启用后只读实测桌高复核**：`table_z_base_m = 0.1347 m`，实时实测 `live_table_z_m = 0.13508 m`，**桌高差由 `+14.4 mm` 收敛至 `+0.38 mm`（`inliers=41957`, `std=2.71 mm`）**。
+- **未验证项**：尚未基于本次新外参启动新一轮 ASPIRE L2 真机抓取入盒实测。
+
 ## 2026-12-21 · 15:52 升级 H12 原厂状态机自动同步（解决站立后仍显示 initial）
 
 - **问题根因**：当通过命令行/智能体直接启动 `load_kuavo_real.launch` 并调用 `/humanoid_controller/real_initial_start` 站立（绕过物理 H12 遥控器按键）时，`ocs2_h12pro_node` 内存中的 `robot_state_machine.state` 停留在 `initial`，导致 `/joy_node/capture_state`、`kuavo-h12-capture` 与预览界面在机器人站稳后仍显示 `H12 原厂=initial`。

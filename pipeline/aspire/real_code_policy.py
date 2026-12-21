@@ -520,6 +520,9 @@ class GuardedPolicyCompiler:
         return q7, pinch, err, wz
 
     def _validate_segment(self, arm: str, q0: np.ndarray, q1: np.ndarray, *, tag: str, check_table: bool = True) -> None:
+        _, w0, _, _, _ = self._fk(arm, q0)
+        _, w1, _, _, _ = self._fk(arm, q1)
+        horiz_sweep_m = float(math.hypot(float(w1[0]) - float(w0[0]), float(w1[1]) - float(w0[1])))
         for alpha in np.linspace(0.0, 1.0, 15):
             qa = (1.0 - alpha) * q0 + alpha * q1
             _, w, _, _, my = self._fk(arm, qa)
@@ -533,9 +536,13 @@ class GuardedPolicyCompiler:
             if check_table and float(w[0]) > 0.28:
                 clearance = float(w[2]) - self.guard_table_z_m
                 self.min_wrist_above_table_m = min(self.min_wrist_above_table_m, clearance)
-                if clearance < 0.030:
+                if clearance < 0.002:
                     raise PolicySafetyError(
-                        f"{arm}臂运动到 {tag or '目标'} 途中腕部过低接近桌面（离安全桌底 {clearance * 100:.1f} cm < 3.0 cm）。"
+                        f"{arm}臂运动到 {tag or '目标'} 途中腕部触及桌面（离安全桌底 {clearance * 100:.1f} cm < 0.2 cm），请适当抬高目标 z。"
+                    )
+                if horiz_sweep_m > 0.08 and clearance < 0.022:
+                    raise PolicySafetyError(
+                        f"{arm}臂横向移动({horiz_sweep_m * 100:.0f} cm)到 {tag or '目标'} 途中腕部过低（离安全桌底 {clearance * 100:.1f} cm < 2.2 cm）。"
                         "请先抬高 z 再做横向移动！"
                     )
 
@@ -693,9 +700,9 @@ class GuardedPolicyCompiler:
                 f"move_to({a}, {tag}) 抓取低位 Z 未压实：目标 z={z:.4f} m，但 IK 实际仅压到 z={float(achieved[2]):.4f} m（偏高 {(float(achieved[2])-z)*1000:.1f} mm > 12 mm）。"
                 f"说明该位置 (x={x:.3f}, y={y:.3f}) 偏远；请微调 x/y 略收近或降低目标 z 5–8 mm 重试。"
             )
-        if wz < self.guard_table_z_m + 0.018:
+        if wz < self.guard_table_z_m + 0.002:
             raise PolicySafetyError(
-                f"move_to({a}, {tag}) 腕部离安全桌底余量不足（wrist_z={wz:.3f} < {self.guard_table_z_m + 0.018:.3f}），请适当抬高目标 z"
+                f"move_to({a}, {tag}) 腕部离安全桌底余量不足（wrist_z={wz:.3f} < {self.guard_table_z_m + 0.002:.3f}），请适当抬高目标 z"
             )
         self._validate_segment(a, self._cur_q[a], q7, tag=tag or f"{a}_move", check_table=True)
 
