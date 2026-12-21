@@ -333,6 +333,7 @@ done
 sleep 2
 rosservice call /humanoid_controller/real_initial_start "{}"
 sleep 4
+rosservice call /joy_node/sync_state "{}" 2>/dev/null || true
 '''
     return run_ssh(cfg, remote_cmd, timeout=90)
 

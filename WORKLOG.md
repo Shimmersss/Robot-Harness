@@ -1,5 +1,18 @@
 # WORKLOG
 
+## 2026-12-21 · 15:52 升级 H12 原厂状态机自动同步（解决站立后仍显示 initial）
+
+- **问题根因**：当通过命令行/智能体直接启动 `load_kuavo_real.launch` 并调用 `/humanoid_controller/real_initial_start` 站立（绕过物理 H12 遥控器按键）时，`ocs2_h12pro_node` 内存中的 `robot_state_machine.state` 停留在 `initial`，导致 `/joy_node/capture_state`、`kuavo-h12-capture` 与预览界面在机器人站稳后仍显示 `H12 原厂=initial`。
+- **修复落点（不改动 `~/kuavo-ros-opensource/` 原厂文件）**：
+  - 升级 [vendor_state.py](pipeline/operate/h12/vendor_state.py)（通过原有只读绑定挂载 `/usr/local/lib/kuavo-h12/vendor_state.py` 生效）：
+    1. 新增 `/joy_node/sync_state`（`std_srvs/Trigger`）按需同步接口与 **2 秒自动对账定时器**；
+    2. 仅在无进行中遥控切换时（`not node._state_transition_executing`），根据实时 `nodelet_manager` 进程、`cali:=true` 参数、`/humanoid_mpc_observation` 活跃状态与 `/humanoid_get_current_gait_name` 步态结果，无副作用地通过 `machine.set_state(...)` 将原厂状态机自动同步至 `initial / calibrate / ready_stance / stance / walk / trot`（保留 `vr_remote_control` / `vmp_controller` 等特殊子状态不被覆盖）；
+  - 在 [left_arm_zero_restore.py](pipeline/operate/left_arm_zero_restore.py) 与 [kuavo_left_arm_auto_zero_daemon.py](pipeline/operate/kuavo_left_arm_auto_zero_daemon.py) 的重启站立末尾同步调用 `/joy_node/sync_state` 并已重新部署至下位机。
+- **实机验证结果（当前站立态零干扰）**：
+  - 原地更新 `/usr/local/lib/kuavo-h12/vendor_state.py`（保持 bind-mount inode）并仅重载 `/joy_node`（不动 `rosmaster` 与站立控制器，双膝 `50.9° / 52.7°` 纹丝不动）；
+  - 重载后 2 秒内自动完成状态同步：`15:51:40 H12 原厂=initial` → `15:51:42 H12 原厂=stance`；`/joy_node/capture_state` 与 `/joy_node/sync_state` 均返回 `success: True, message: "stance"`。
+- **未验证项**：尚未实测在 `stance` 状态同步后用实体 H12 遥控器按键直接触发 `walk` / `stop`（但内部 `robot_state_machine.state` 已为 `stance`，与原厂遥控按键入口一致）。
+
 ## 2026-12-21 · 15:38 配置下位机「每次开机自动左臂硬限位复零」systemd 服务
 
 - 应用户要求新增开机自动左臂复零守护脚本 [kuavo_left_arm_auto_zero_daemon.py](pipeline/operate/kuavo_left_arm_auto_zero_daemon.py) 与部署脚本 [install_left_arm_auto_zero.sh](pipeline/operate/install_left_arm_auto_zero.sh)，并已部署启用至下位机 `/etc/systemd/system/kuavo-left-arm-auto-zero.service`（不改动 `~/kuavo-ros-opensource/` 任何原厂代码）。
