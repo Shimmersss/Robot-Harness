@@ -323,6 +323,10 @@ def load_camera_calibration_full(path: Path) -> tuple[CameraIntrinsics, np.ndarr
         "roll_deg": float(payload["roll_deg"]) if "roll_deg" in payload else None,
         "method": payload.get("method"),
     }
+    # 透传现场已保存的参考值。老文件缺字段时仍交给原有兼容路径处理。
+    for key in ("head_rad", "trusted_table_z_m"):
+        if payload.get(key) is not None:
+            meta[key] = payload[key]
     return intr, ext, meta
 
 

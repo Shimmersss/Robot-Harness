@@ -190,6 +190,33 @@
     }
   }
 
+  function cameraTimingTable(timing) {
+    const cameras = timing?.cameras;
+    if (!cameras) return "";
+    const ms = value => Number.isFinite(value) ? value.toFixed(1) + " ms" : "—";
+    const count = value => Number.isSafeInteger(value) && value >= 0 ? String(value) : "—";
+    const rows = Object.entries(cameraNames).map(([key, label]) => {
+      const stream = cameras[key];
+      const pairs = stream?.exported_pairs;
+      const driver = stream?.metadata?.arrival_minus_header;
+      const cells = [
+        label,
+        ms(stream?.header_minus_bag?.median_ms),
+        ms(driver?.median_ms),
+        ms(pairs?.bag_minus_head?.p95_abs_ms),
+        count(pairs?.relative_outside_tolerance),
+        count(pairs?.reused_wrist),
+      ];
+      return "<tr>" + cells.map(cell => "<td>" + cell + "</td>").join("") + "</tr>";
+    });
+    return "<h4>相机时序</h4><table><thead><tr><th>相机</th><th>原始戳减录包</th>" +
+      "<th>驱动到达减原始戳</th><th>配对差 P95</th><th>相对超差</th><th>腕帧复用</th>" +
+      "</tr></thead><tbody>" + rows.join("") + "</tbody></table>" +
+      "<p>前两列时间差为中位数。配对差按腕图与头图的录包时差绝对值统计。" +
+      "相对超差统计腕、头两路时间偏差相差超过 " + ms(timing.tolerance_ms) +
+      " 的次数。横线表示无数据或不适用。这些指标仅供复核，不改变导出结果。</p>";
+  }
+
   function renderTopics(item) {
     const quality = item.quality === "passed" ? "数据检查通过" : "数据检查异常";
     const profileLabel = item.camera_profile === "swapped_wrists" ? "腕相机左右互换" : "相机标准映射";
@@ -205,7 +232,7 @@
       : "";
     $("recording-topics").innerHTML =
       (item.quality_errors.length ? "<ul>" + item.quality_errors.map(issue => "<li>" + esc(issue) + "</li>").join("") + "</ul>" : "") +
-      cameraMapHtml +
+      cameraMapHtml + cameraTimingTable(item.camera_timing) +
       "<p>对齐时跳过 " + item.dropped_frames + " 帧。手臂与手部动作来源：" +
       Object.values(item.action_sources).map(source => "<code>" + esc(source) + "</code>").join("、") + "</p>" +
       "<table><thead><tr><th>话题</th><th>消息数</th><th>频率</th><th>最大间隔</th></tr></thead><tbody>" +

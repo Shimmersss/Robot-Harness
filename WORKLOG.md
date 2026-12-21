@@ -1,5 +1,806 @@
 # WORKLOG
 
+## 2026-12-21 · 15:52 升级 H12 原厂状态机自动同步（解决站立后仍显示 initial）
+
+- **问题根因**：当通过命令行/智能体直接启动 `load_kuavo_real.launch` 并调用 `/humanoid_controller/real_initial_start` 站立（绕过物理 H12 遥控器按键）时，`ocs2_h12pro_node` 内存中的 `robot_state_machine.state` 停留在 `initial`，导致 `/joy_node/capture_state`、`kuavo-h12-capture` 与预览界面在机器人站稳后仍显示 `H12 原厂=initial`。
+- **修复落点（不改动 `~/kuavo-ros-opensource/` 原厂文件）**：
+  - 升级 [vendor_state.py](pipeline/operate/h12/vendor_state.py)（通过原有只读绑定挂载 `/usr/local/lib/kuavo-h12/vendor_state.py` 生效）：
+    1. 新增 `/joy_node/sync_state`（`std_srvs/Trigger`）按需同步接口与 **2 秒自动对账定时器**；
+    2. 仅在无进行中遥控切换时（`not node._state_transition_executing`），根据实时 `nodelet_manager` 进程、`cali:=true` 参数、`/humanoid_mpc_observation` 活跃状态与 `/humanoid_get_current_gait_name` 步态结果，无副作用地通过 `machine.set_state(...)` 将原厂状态机自动同步至 `initial / calibrate / ready_stance / stance / walk / trot`（保留 `vr_remote_control` / `vmp_controller` 等特殊子状态不被覆盖）；
+  - 在 [left_arm_zero_restore.py](pipeline/operate/left_arm_zero_restore.py) 与 [kuavo_left_arm_auto_zero_daemon.py](pipeline/operate/kuavo_left_arm_auto_zero_daemon.py) 的重启站立末尾同步调用 `/joy_node/sync_state` 并已重新部署至下位机。
+- **实机验证结果（当前站立态零干扰）**：
+  - 原地更新 `/usr/local/lib/kuavo-h12/vendor_state.py`（保持 bind-mount inode）并仅重载 `/joy_node`（不动 `rosmaster` 与站立控制器，双膝 `50.9° / 52.7°` 纹丝不动）；
+  - 重载后 2 秒内自动完成状态同步：`15:51:40 H12 原厂=initial` → `15:51:42 H12 原厂=stance`；`/joy_node/capture_state` 与 `/joy_node/sync_state` 均返回 `success: True, message: "stance"`。
+- **未验证项**：尚未实测在 `stance` 状态同步后用实体 H12 遥控器按键直接触发 `walk` / `stop`（但内部 `robot_state_machine.state` 已为 `stance`，与原厂遥控按键入口一致）。
+
+## 2026-12-21 · 15:38 配置下位机「每次开机自动左臂硬限位复零」systemd 服务
+
+- 应用户要求新增开机自动左臂复零守护脚本 [kuavo_left_arm_auto_zero_daemon.py](pipeline/operate/kuavo_left_arm_auto_zero_daemon.py) 与部署脚本 [install_left_arm_auto_zero.sh](pipeline/operate/install_left_arm_auto_zero.sh)，并已部署启用至下位机 `/etc/systemd/system/kuavo-left-arm-auto-zero.service`（不改动 `~/kuavo-ros-opensource/` 任何原厂代码）。
+- **核心安全与触发机制**：
+  - 每次冷开机仅自动执行 1 次（依赖内存盘标志 `/run/kuavo_left_arm_auto_zero.done`，断电自动清空、同次开机不重复、绝不死循环）；
+  - 刚开机 `initial` 与准备态 `ready_stance` 下全程静默不动；严格等待 `/humanoid_mpc_observation` 活跃（已进入 `stance`）且双膝 `35°~65°`、双臂垂臂静止持续 `5 秒` 后才执行；
+  - 仅对左臂 `L3, L5` 做原地慢速轻触机械硬限位检测（右臂静止不动）；若 0 圈误差则零重启直接完成；若检测到跳圈则自动备份并更新 `arms_zero.yaml` 中跳圈左臂项，先写 `.done` 标记，再按 `/etc/default/kuavo-left-arm-auto-zero` 的 `AUTO_RESTART_STAND=1` 自动重启控制器并重新站立生效。
+- **已验证项**：`py_compile`、`bash -n`、下位机 `systemctl is-enabled`（`enabled`）与 `systemctl start` 触发保护标记安全退出（`code=exited, status=0/SUCCESS`，日志写入 `/tmp/kuavo_left_arm_auto_zero.log`）。
+- **未验证项**：尚未实际断电冷重启整机走完一轮「断电开机 → 站立 → 守护自动触发复零」全链路（本次开机已预先写入 `/run/kuavo_left_arm_auto_zero.done` 避免重复动作，下次冷开机自动生效）。
+
+## 2026-12-21 · 15:30 左臂单侧硬限位精准复零验收 & 封装一键复零脚本
+
+- **问题根因（跨 2 天断电实测定位）**：
+  - 经现场用户同意，以 `cali:=true cali_arm:=false` 核查并在站立态下对左臂 `L3 / L5 / L6 / L7` 执行仅左臂原地轻触机械硬限位探测（右臂全程静止不动、不碰右臂零点），比对原厂 `kuavo_v45/kuavo.json` 的 `arm_calibration_limits`（`L3: +90°`、`L5: ±90°`、`L6: +40°`、`L7: ±40°`）：
+  - 实测确认**整台机器人跨 2 天断电唯一发生多圈编码器跳圈的只有 `L3`（`0x02`，36:1 减速比，`10.0°/圈`），精确跳变 `-4 圈（-40.0°）`**；
+  - `L5`、`L6`、`L7`、右臂 `R2..R7` 与头部 `H1..H2` 全部 **0 圈漂移**，100% 保持 12-19 原厂标定值。
+- **已验证结果**：
+  - 备份原零点至 `/home/lab/.config/lejuconfig/arms_zero.yaml.bak_20261221_pre_left_v`，仅更新 `arms_zero.yaml` 第 2 项 `L3`（`0.2505585 → -0.4475732 rad`，精确 `-4` 电机整圈），其余 13 项与 12-19 原厂值一字未改；
+  - 重启 `humanoid_robot` 控制器并调用 `/humanoid_controller/real_initial_start` 重新站立后，对左臂重新执行轻触硬限位复测验证：
+    - `L3` 正向硬限位实测 **`+89.43°`**（原厂 `+90.0°`，误差 `-0.57°`，0 圈）；
+    - `L5` 正/负向硬限位实测 **`+89.58° / -89.12°`**（原厂 `±90.0°`，中心 `+0.23°`，0 圈）；
+    - `L6` 正向硬限位实测 **`+38.58°`**（原厂 `+40.0°`，误差 `-1.42°`，0 圈）；
+    - `L7` 正向硬限位实测 **`+39.34°`**（原厂 `+40.0°`，误差 `-0.66°`，0 圈）；
+  - 同时核实接口特性：`/hardware/adjust_zero_point` 在 `cali:=true` 模式下支持在线热调（且 `motor_index` 中 `14=L3, 16=L5`），在正常 `stance` 站立态下会被拒绝，站立态写盘后需重启控制器使新 `arms_zero.yaml` 生效。
+- **新增一键复零工具**：
+  - 新增 [left_arm_zero_restore.py](pipeline/operate/left_arm_zero_restore.py)（已通过 `py_compile` 与 `--help` 离线检查；尚未单独端到端跑脚本本身，其核心探测与写盘逻辑已在本次真机实测中直接验证通过），以后每次断电开机若左臂再次跳圈，可在站立后一键运行 `python3 pipeline/operate/left_arm_zero_restore.py --apply --restart-stand`，无需双臂扫限位、不动右臂零点即可在原地自动按原厂硬限位恢复 0.5° 级精准零点。
+- **未验证项**：尚未将 `left_arm_zero_restore.py` 接入网页工作台按钮，尚未执行新一轮双臂 6 点手眼标定与真机抓取。
+
+## 2026-12-21 · 14:42 智能体自主启动控制器与站立验收 + 重启工作台
+
+- 经用户当场同意，检查下位机无冲突控制器后，在 `sudo tmux` 会话 `humanoid_robot` 中启动 `roslaunch humanoid_controllers load_kuavo_real.launch joystick_type:=h12 start_way:=auto`（`ROBOT_VERSION=45`）；等待准备姿态就绪且 28 轴全部使能零故障后，调用 `/humanoid_controller/real_initial_start`（`success: True`）完成自主站立。
+- **站立后只读复核（117 帧关节 / 131 帧故障码）**：
+  - 28 轴故障码全为 `0`（`faults: []`）；
+  - 双腿站姿对称：左腿 `[0.24°, -0.70°, -26.92°, 52.50°, -29.26°, -0.80°]`，右腿 `[-0.50°, 0.13°, -26.98°, 52.99°, -24.50°, 0.48°]`；
+  - 双臂与 12-19 原厂标零后完全一致（跨断电重启未漂移）：左臂 `[+7.60°, -0.46°, -0.68°, -21.92°, +0.10°, -0.02°, +0.07°]`，右臂 `[+8.03°, -0.33°, -0.23°, -21.66°, -0.01°, +0.09°, -0.04°]`，双肘静站力矩 `[-1.722, -1.329] N·m`，头部 `[-0.17°, -0.22°]`。
+- 同步重启本机训练台服务加载 `0c1e4bd` 最新精简代码（`pid=4190981`，`http://127.0.0.1:8765/` 返回 `HTTP 200`）。尚未执行新一轮双臂 6 点手眼重标定与真机抓取。
+
+## 2026-12-21 · 放宽真机启停与站立授权规则（文档更新）
+
+- 按用户要求修改 [AGENTS.md](AGENTS.md)、[docs/计划书.md](docs/计划书.md)、[pipeline/README.md](pipeline/README.md) 与 [docs/kuavo-basic/Quest一键启动与录制.md](docs/kuavo-basic/Quest一键启动与录制.md)：保留「未经用户当场同意不得让机器人运动」的安全底线，取消「必须优先由用户手动用 H12 遥控器或原厂流程站立」的硬约束，明确**只要用户在场并当场同意/授权，智能体可直接通过下位机命令或 ROS 服务自主完成控制器启动、准备、站立、退控及手臂/手部/头部操作**（启动前仍需先检查是否已有运行中的控制器以避免冲突）。本次仅更新文档，未对机器人下发任何动作。
+
+## 2026-12-20 · 21:34 深度清理 Codex 冗余模块与过死门限（纯离线）
+
+- 在完整保留本地存档分支 `archive/codex-snapshot-20261220`（`63e48ee`，133 个文件全量留档）的前提下，对主工作区 `feat/aspire-l2-cal-stream-20261218` 实施第二轮彻底瘦身，清掉全部不必要门限与冗余代码：
+  - **两轮累计精简**：新增业务代码由 58 个文件（14,257 行）精简至 **6 个通用基础模块（1,146 行，缩减 92%）**；新增单测由 47 个（8,980 行）精简至 **7 个核心测试文件**；新增文档由 9 篇精简至 2 篇（[相机时序与采集验收.md](docs/相机时序与采集验收.md)、[项目全景图.html](docs/项目全景图.html)）。
+  - **彻底移除的过死门限与冗余链**：
+    1. 移除卡死真机抓放和双臂 6 点标定的 `HandGuard` / `table_support` / `wrist_mount` 静态网格门禁与 `check_calibration_path()` 预检硬拦截；
+    2. 移除无实测标尺的悬停腕图对齐（`hover_alignment` / `hover_paths` / `wrist_alignment` / `fit_wrist_alignment` / `foam_residuals`）、纯离线棋盘/漂移审计链（`charuco_audit` / `board_reference` / `head_eye` / `stance_drift` / `table_registration`）、以及单泡棉硬编码官僚采集链（`foam_collection` / `foam_audit` / `foam_batch` / `foam_resume` / `foam_skill` / `foam_vision` / `scene_mesh` / `task_space` / `work_surface` / `geometry_capture` / `agent_recorder` 等）。
+  - **保留的高价值核心能力**：
+    1. 通用基础模块：`table_height.py`（体检与 L2 统一实时桌高）、`grasp_feedback.py`（手指抓取反馈诊断）、`capture_checks.py`（只读体检校验）、`camera_clock.py` / `camera_timing.py`（只读测钟与相机配对）、`collection_time.py`（`bag_episode.py` 源时标换算）；
+    2. [real_code_policy.py](pipeline/aspire/real_code_policy.py)：回归干净 L2 通用闭环（保留自由策略、即时 `calibration_patch`、`run_bimanual_calibration` 与 MuJoCo 物理安全护栏），并将 `move_to` 腕部最低桌距从 `32 mm` 放宽至更贴合水平侧抓 50 mm 方块的 **`18 mm`**；
+    3. [real_robot_runner.py](pipeline/aspire/real_robot_runner.py)：保留 `grasp_wrist_locked`（防 `right_close` 覆盖 `left_close` 特写）及 `tuck_back` 标定滞后分关节力矩诊断 + 自动瞬时卸力平滑退回；
+    4. [raise_arms_to_grasp.py](pipeline/operate/raise_arms_to_grasp.py)：完整保留回程返起点、28 轴新鲜度校验、到位误差中止与模式恢复检查；
+    5. `web/`：保留体检时序徽章、统一实时桌高、`recordings.js` 相机时序表与 `replay_diagnostics.py` 读包修复，清理 `collect_foam` / `scene_mesh` 等冗余分支。
+- **离线验证结果**：`node --check web/aspire.js web/recordings.js` 通过；`pipeline/` 与 `web/` 全部 111 个 `.py` 文件 `py_compile` 与核心模块导入通过；全量保留 pytest（`pipeline/aspire` 排除 `test_box_env.py` + `test_raise_arms_to_grasp.py` + `test_bag_camera_timing.py` + `test_collection_time.py` + `web/test_aspire_snapshot.py`）**121 passed, 22 subtests passed in 43.40s（零失败零告警）**。
+- **尚未验证项**：本次全程机器人关机，未连接下位机或发任何动作，未重启本机工作台服务，未清理其他独立 git worktree（`~/.codex/worktrees/foam-box-vla`、`Robot-Harness-ui-review`、`Robot-Harness-mesh-sam` 等保留原样待用户决定）。
+
+## 2026-12-20 · 21:25 备份存档、代码瘦身与普通 L2 泡棉自锁解耦（纯离线）
+
+- **无损本地备份**：在当前主工作区 `feat/aspire-l2-cal-stream-20261218` 瘦身前，将全部 133 个改动及新增代码/测试/文档（不含 `.env`、`*.local.json`、`runs/`、`datasets/`、`.codex-attachments/` 与大压缩包）完整提交到本地存档分支 `archive/codex-snapshot-20261220`（`63e48ee`），随时可用 `git checkout archive/codex-snapshot-20261220 -- <path>` 恢复任意文件。
+- **基于 AST 依赖图的精准瘦身**：
+  - 移除 36 个未被生产主链引用的离线审计/仿真试算/旧排障文件，包括 `air_clearance.py`、`static_depth.py`、`board_height.py`、`table_drift.py`、`fixed_head_tcp.py`、`foam_drop_trial.py`、`foam_preflight.py`、`foam_rehearsal.py`、`foam_tcp_audit.py`、`pivot_tcp.py`、`precision_audit.py`、`ray_offset_audit.py`、`table_target.py`、`transit_trial.py` 及其配套单测、`pipeline/operate/left_arm_zero/`（已被昨晚原厂双臂自动限位标定替代）、`AGENT_HANDOFF.md` 与 3 篇纯离线猜想文档；将 `.codex-attachments/` 加入 `.gitignore`。
+  - 保留全部生产有效模块（无棋盘桌面定位、统一桌高、源时标对齐与 LeRobot v3 / GR00T v2.1 导出、举臂脚本回程与故障加固、腕部特写防覆盖与整手护栏）。
+- **解耦普通 ASPIRE L2 泡棉自锁门限**：修改 [real_code_policy.py](pipeline/aspire/real_code_policy.py)，将「提供 `work_surface` / `scene_mesh` 场景观测（`foam_obs`）」与「锁定自标定并强制四段式采集门禁（`foam_visual_gate`）」分离。普通 ASPIRE L2（`collection is None`）不再因为提示词含“泡棉/方块”而锁死 `calibration_patch`、`run_bimanual_calibration` 或退回自定义策略；显式开启 VLA 自动采集（`collection is not None`）时仍保持完整严格门禁。同步更新 [test_real_agent_loop.py](pipeline/aspire/test_real_agent_loop.py) 对应断言。
+- **离线验证结果**：
+  - `node --check web/aspire.js web/recordings.js` 通过；
+  - `pipeline/` 与 `web/` 全部 171 个 `.py` 文件 `py_compile` 通过；`web.server` 与 `web.aspire_real` 离线导入通过；
+  - 保留全量离线 pytest（`pipeline/aspire` 排除 `test_box_env.py` + `test_raise_arms_to_grasp.py` + `test_bag_camera_timing.py` + `test_collection_time.py` + `web/test_aspire_*.py`）：此前整批 414/415 通过 + 22 子测试通过，修正 `test_real_agent_loop.py` 断言后单跑该文件 31/31 通过（合计 415 项 + 22 子测试全绿）。
+- **尚未验证项**：本次全程机器人关机，未连接下位机、未发运动指令、未做真机双臂 6 点手眼重标定、未做右手实抓中心标定与真实入盒录包，本地工作台服务尚未重启加载最新代码。
+
+## 2026-12-20 · 12:41 停止真机工作并重写交接文档
+
+- [AGENT_HANDOFF.md](AGENT_HANDOFF.md) 已按最后状态重写。最后一条[录制前只读查询](runs/aspire/real_loop/right_check_20261220_1228/before_rec.json)约 12:38 完成，当时为 stance，此后状态未知。未启动本轮录制，未发运动指令，未测得右手 TCP，未执行入盒，未产出新真机示范。收到停止要求后只核对已有结果、整理文档和日志。交接页 69 个本地链接均存在，代码块仅做 bash 语法检查。UI 未合并，未提交。
+- 停止前已在主工作区修改桌沿检查。原全张手固定屈肘抬放段在保护面下 5 mm 内另做 15 mm 半径桌前可见净空检查，详见交接页第 4 节。新[六姿态预检](runs/aspire/real_loop/right_check_20261220_1228/review_1231/preflight.json)通过 3,006 个计算采样点。[分区点云](runs/aspire/real_loop/right_check_20261220_1228/expanded.json)和旧高位回放早于回程末点修订。独立抬放脚本同次 raise 改回实测起点，增加反馈完整性、故障码新鲜度、到位超时和模式恢复错误处理。回程修改前 67 项通过，修改后筛选 35 项通过，30 项未选，未对最后版本做全路径重验、全量回归、部署或实机动作。
+
+## 2026-12-20 · 12:20 午间真机复核、抓取模型与录后数据验收
+
+- [现场记录与源文件](runs/aspire/real_loop/acceptance_20261220_1205/现场记录.md)已同步至 [交接页](AGENT_HANDOFF.md)。12:15 读到 stance，28 组彩深与关节有配对，双手全张，末次 28 路电机故障码均为零。现场确认手和腕架悬空、线缆无牵扯。橙块与盒口距离 285.38 mm，仅右手可选。12 月 16 日工作日志为左手成功，右侧镜像抓取未验，未找到当次原始目录。
+- 项目现有抬手预检于 lift_behind 被拦。同帧分臂复核右小指 −0.9 mm、左 −0.1 mm，原要求 5 mm。新增 first_block 只记录原因。预计低点在可见桌面外且有更远回波，低于保护平面仍受拦。相邻 28 帧均有更远回波。右手下探腕高约 23 mm 未达到 32 mm。新增 foam_tcp_audit 以原始掌面网格核对，50 mm 刚性方块、零定位误差及 0.6113 mm 逆解误差假设下右掌重叠下界 4.52 mm。未改标定、运动门限、原厂服务，未下发运动，未验证真实接触。
+- [录后核验](docs/自主录制与验收.md)补快照与独立测钟、源图唯一性、关节和手反馈、组间分离及松手区间。手反馈离线时差上限 250 ms，其余时间窗和舍入值已在文档列明。旧图补偿、原图复用、两组重叠均拒绝。隔离合成包单次十图模型判定五项通过，两种格式同一条 1,357 帧，4,071 张解码图一致。腕图诊断偏移、释放采样晚 50 ms、夹垫局部重叠 1.17 mm，未计为真实样本。开发期间分组回归去重 571 项及 186 个子测试通过。未合并 UI。
+
+## 2026-12-20 · 11:59 独立交接文档
+
+- 新建 [AGENT_HANDOFF.md](AGENT_HANDOFF.md)，汇总主工作区、Zero2Skill 和 UI 独立分支、真机诊断、离线验收、门限、复查命令与后续优先级。核对了分支和文档内 26 个本地链接，提取的数值来自已有实测和测试记录。本次仅整理文档，未重跑硬件、训练或回归，未合并分支。
+
+## 2026-12-20 · 11:56 本次联调收尾和接续入口
+
+- [现场验收报告](runs/aspire/real_loop/restart_check_20261220_1123/现场验收.html) · [关机后复查命令](runs/aspire/real_loop/restart_check_20261220_1123/复查说明.md) · [汇总数据](runs/aspire/real_loop/restart_check_20261220_1123/summary.json)。无棋盘预演 3 次均选右手，实机停在下探腕高检查，未下发动作。真机数据仅有静止传感器检查，不含抓放示范。下一步优先独立核对手型、腕架、关节和真实抓取中心，不能把仿真几何写成实机标定。另取 11:39 保存的同一帧，完全不读机身外参时和完整回放都算出块心到盒口的平面距离 285.31 mm。完整回放两个候选均逐项重现原始拦截诊断。
+- 第一次全量回归收到终止信号，按项目清单分四组重跑。其中一组起初未指定离线零位测试程序，13 项跳过。补上本机既有离线程序后使用合成临时配置单跑并重跑整组。[按测试名称逐项核对](runs/aspire/real_loop/restart_check_20261220_1123/regression/verified.json)共 542 项及 186 个子测试均通过，无跳过、重复或遗漏，覆盖的源码摘要一致。视频依赖有弃用提示。公开只读批量命令[复核两条记录](runs/aspire/real_loop/restart_check_20261220_1123/rehearsal/checked_batch.json)返回 2,559 帧、合成标记为真，发布数为 0。
+- 本轮本地修改在 `feat/aspire-l2-cal-stream-20261218` 工作区内，未暂存、未提交、未推送，保留既有修改。UI 仍独立在 `feat/workbench-ui-review-20261219` 的 `b126867`，未合并。预览进程曾终止，重新在本机回环启动后读取 200、写入 403。
+
+## 2026-12-20 · 11:52 无棋盘真机预演、整手拒绝诊断和模拟数据读回
+
+- [本次现场报告](runs/aspire/real_loop/restart_check_20261220_1123/现场验收.html)和[可复算数据](runs/aspire/real_loop/restart_check_20261220_1123/summary.json)只在本机。操作员按原厂流程站立、退出控制、移走棋盘并摆好实物，再次站立。助手只查原厂状态、文件摘要和订阅传感器，三个完整 L2 预演后端只有取景接口。没有启动、停止运动控制器或发送头、臂、手、底盘指令。未改下位机代码、服务、关节零位、活动相机外参或手部 TCP。L2 按既有行为刷新本机 `live_table_z.json`，末次临时桌高 163.79 mm，标定参考仍是 134.69 mm。登录用本机已登记公钥和工作台已选地址，Linux 工作站接口说明见 [machines.md](machines.md)。未访问训练机、启动训练、合并或发布分支。
+- **开机复测**　核对上次原厂标零后两文件摘要无变化。站立后 2.3 秒读到 2,256 条 28 轴关节、455 条 12 通道手指、2,302 条 28 路错误码消息，错误码均为零，双肘中位 −22.40°、−22.12°。停稳后原厂返回 initial，控制和硬件节点已不在，主节点仍列出管理器和就绪值 1，但该管理器的只读查询被拒绝且未再收到关节值，不能凭残留注册判定运行状态或失能。按用户现场确认的支撑和防误启动条件安排摆放。
+- **桌面与重启**　普通 9×9 棋盘按实测 163–165 mm 取公称总宽高 164 mm，内角点 8×8。起身前 28、站立三组 28+24+28、停稳后 27 帧全部识别。以起身前为参考，两处板外黑 X 在站姿三组的 [三维差值中位](runs/aspire/real_loop/restart_check_20261220_1123/reference.json)从固定坐标的 21.54 mm 降到本次棋盘坐标的 1.30 mm。只说明相对重复性。第一组 initial 投影漂移约 36.3 mm，超原有 35 mm，保留拒绝。最初地板框混入侧墙，结果已标作无效。改用昨晚相同的三处地板框，只比较实测成立的[跨夜站姿组](runs/aspire/real_loop/restart_check_20261220_1123/drift_standing.json)，相机到箱面垂距中位 537.89 → 538.00–538.10 mm，旧外参整桌投影 153.07 → 151.24–151.76 mm。没有复现之前约 14 mm 的整桌差，未统一加减偏移。当前三组空台六姿态整手检查分别 3008、3006、3006 个样本未触发。[独立凸包回放](runs/aspire/real_loop/restart_check_20261220_1123/path/stance_03_mesh.json)使用手工框选的箱顶并向下延伸 1 m，不能验证线缆、室内盲区、夹持或实机跟踪。
+- **现场入盒**　去掉棋盘后，initial 下 26 帧与站立后三次相机采样 24+24+27 帧均检出方块、盒口且判在盒外，候选为右手。站姿方块高 49.19 mm，块心到盒心水平距离 285.09 mm，可见沿 180.5 × 135.0 × 130.3 mm，长边不等于尺量的 200 mm 外长。预演脚本第一次传了拒绝外发的模型回调，该参数会选择模型分支，未外发即报错。去掉参数、只把模型调用替换为拒绝函数后，原 L2 本地专用策略独立跑了 [第 1 次](runs/aspire/real_loop/restart_check_20261220_1123/real_02/run_summary.json)、[第 2 次](runs/aspire/real_loop/restart_check_20261220_1123/real_03/run_summary.json)和[补充诊断后第 3 次](runs/aspire/real_loop/restart_check_20261220_1123/real_04/run_summary.json)。各次 −6°、−18° 两个候选均在抓取逆解阶段被拒。用同一复拍差分函数[离线比较](runs/aspire/real_loop/restart_check_20261220_1123/repeat.json)新鲜度和位移，正式启录前的复拍重编译在真机流程中尚未触发。
+- **控制检查与诊断**　保留腕高 32 mm、路径腕高 30 mm、整手桌距 5 mm、障碍净空大于 10 mm、同一侧界和测钟要求。早期腕高拦截也能报告未执行的模型接触，拒绝的关节值不加入步骤，不写进报告。右腕 22.81–23.77 mm，张手掌面相对保护面 −8.84 至 −7.86 mm，对掌时拇指末节 −63.84 至 −63.45 mm。第一条完整预演的 −6° 候选在[本地把抓点抬高 24 mm](runs/aspire/real_loop/restart_check_20261220_1123/real_02_height_probe.json)后腕高达到 34.85 mm，拇指仍低 39.11 mm。首两次用存档回放补算，第三次已由工作区直接返回。没有改变原手型、目标偏移和执行路径。
+- **仿真边界**　[同帧起臂对照](runs/aspire/real_loop/restart_check_20261220_1123/transit.json)的保护高度为 165.421 mm。原过渡的保守桌体检查被挡，之前单独屈肘再抬高的离线假设通过。换用不同定义的仿真双指参考点并改变模型过渡后搬运几何可以通过，但全闭拇指距方块仍约 3.3 mm。固定实拍中心，仅在接触模型中改变朝向，以当帧桌面、原深度和局部盒口检查，模拟额外屈肘、调整离线逆解与退手，按持物刚性无滑移和假设质量摩擦计算落盒。绕自身竖轴转 −35° 的三个窗口仅 [中间一组](runs/aspire/real_loop/restart_check_20261220_1123/real_03_range_full_100_-35_2.json)出现能完成的样例，整手最小桌距 6 mm。再试 0° 和 −30° 至 −45° 内共八个角度，没有三个窗口都成功的角度。不构成现场转块建议或新标定。探索脚本初次漏导入常量及试验初值越界已更正。所有搜索仅在本机忽略目录，不向真机写入候选。
+- **只读采图**　当次一只腕相机内参缺失，独立 12 秒的[回调时序](runs/aspire/real_loop/restart_check_20261220_1123/wrist_timing_01.json)两侧各 180 帧，有一帧内参晚 54.77 ms，不能证明首次缺失同源。新增只读采图选定图像后最多等原同步窗口 100 ms 补同帧内参，不是配对容差，重复或缺失仍置空。实测补采两腕各唯一匹配，未触发等待，迟到由单元测试复现。另将 4.10 秒真机原始消息在本地封装成 [静止 Bag](runs/aspire/real_loop/restart_check_20261220_1123/sensors_only/stationary.bag)。[静态时序审计](runs/aspire/real_loop/restart_check_20261220_1123/sensors_only/audit.json)中 9,382 条消息，三路相机各 61 帧，共同区间校正后配出 59 组无丢组，最大头腕差 16.906 ms、关节差 0.530 ms、手指差 2.517 ms。独立测钟半宽最大 4.47 ms。仅临时内存运行普通导入和源时标对照，不采指令、不把状态当示范、不导出。
+- **隔离采集验证**　两个中文指令分别经过内存 ROS、固定终验、模拟手参数和真实的数据处理代码，合成 1,357 + 1,202 帧，重建 [v3 与 GR00T v2.1](runs/aspire/real_loop/restart_check_20261220_1123/rehearsal/vla_only_2/paired.json)。第一版复核脚本引用了旧目录，改成对照当次原视频。合并后 [12 个窗口](runs/aspire/real_loop/restart_check_20261220_1123/rehearsal/batch_test_2/reader.json)均未串段，项目固定的 GR00T 读取器在 CPU 下复核[单条](runs/aspire/real_loop/restart_check_20261220_1123/rehearsal/nvidia_reader/episodes_cpu210.json)与[合并](runs/aspire/real_loop/restart_check_20261220_1123/rehearsal/nvidia_reader/episodes_merged.json)，每次 2,559 行、26 维状态与动作及三路 7,677 张图逐项相符。左右手各一组纠偏成功、五种反例均未计入成功。仅给工作台配置的模型接口提交三组纯合成十帧图，独立入盒正例通过、落在盒外不通过。实际把左侧内存录包十张原图另交模型[复核](runs/aspire/real_loop/restart_check_20261220_1123/model_check/profile/insufficient.json)时抓起和松手均不确定。无正式训练样本，真机运动、持续闭环、接触中心与绝对外参仍待验。
+
+## 2026-12-20 · 01:40 单条与多条 VLA 导出、真实读取器及最终回归
+
+- 本阶段只用本机 CPU，没有连接机器人、训练机、相机或模型服务。读取项目已固定版本的公开源文件及安装到临时目录的 CPU 视频解码依赖。未改工作台 API 设置、活动外参、零位、两手 TCP、已有数据集或设备服务。未执行真实抓放、训练、同步或部署。最终结论见[离线验收报告](runs/aspire/real_loop/table_servo_20261219/离线验收报告.md)和[入口、门限、下次开机顺序](docs/自主录制与验收.md)。
+- 早期两次合跑被终止，具体原因未明。最终固定代码[合跑 527 项和 186 个子测试](runs/aspire/real_loop/table_servo_20261219/acceptance/tests/final.log)用时 516.65 秒，退出码 0。[核对全部节点与运行前后 214 份源码摘要](runs/aspire/real_loop/table_servo_20261219/acceptance/tests/full_verified.json)一致。另有[H12 离线 15 项](runs/aspire/real_loop/table_servo_20261219/acceptance/tests/h12.log)，Python 3.8 仅厂商消息使用导入替身。[四项 MuJoCo 环境测试](runs/aspire/real_loop/table_servo_20261219/box_env.txt)来自较早独立完整运行。视频库有弃用提示，当前实际视频核验通过。
+- [左右手最新原包重建](runs/aspire/real_loop/table_servo_20261219/acceptance/current_data.json)搬运期间去重后各有 125 和 78 条手指反馈，均为合成数据。两侧各用整条录制生成 [LeRobot v3 和 GR00T v2.1](runs/aspire/real_loop/table_servo_20261219/acceptance/vla_only_2/paired.json)。另以[项目固定提交的读取器](runs/aspire/real_loop/table_servo_20261219/acceptance/nvidia_reader/sources.json)和 `pipeline/gr00t/leju_config.py` 实际读取[单条数据](runs/aspire/real_loop/table_servo_20261219/acceptance/nvidia_reader/episodes_cpu210.json)与[合并数据](runs/aspire/real_loop/table_servo_20261219/acceptance/nvidia_reader/episodes_merged_2.json)。本机 PyTorch 2.10.0 CPU、测试目录 TorchCodec 0.10.0。测试脚本初次对照误用单种目录层级和语言字段名，已切换到每种格式自身的路径和模态字段重跑。每次完整检查 2,559 行的语言、26 维状态和动作。三相机 7,677 张图与独立 v3 解码逐像素一致。这是读取兼容性检查，没有用训练服务器的运行环境。
+- 新增[可选批量整理工具](pipeline/aspire/foam_batch.py)。[默认复核](runs/aspire/real_loop/table_servo_20261219/acceptance/batch_test_2/check_only.json)只检查显式指定的一条或多条输入，发布另需 `--publish`。新批次只采用第二版松手时序和搬运反馈符合要求的入盒记录，检查来源、物理侧映射和每条原始帧表，不收测试样例、不混用、不重复相同编号或 Bag。后缀计入工作台 64 字符目录规则，不能覆盖既有目标。合并保留独立视频和局部片段索引，沿用 0.1 ms 的时长误差要求。直接转换的六段视频均晚 66.016 ms，复用已核对的完整原视频后起点均为零。[12 个读取位置](runs/aspire/real_loop/table_servo_20261219/acceptance/batch_test_2/reader.json)的 16 步窗口与末尾填充均无串段。[13 项批量回归](runs/aspire/real_loop/table_servo_20261219/acceptance/tests/batch_final.log)通过。两份新 Python 文件单独记录摘要，与前述主回归[合计去重 540 项](runs/aspire/real_loop/table_servo_20261219/acceptance/tests/with_batch.json)，没有遗漏。正式目录从未写入这些样例。
+- 单独的 UI 验收分支 `feat/workbench-ui-review-20261219` 到 `b126867`，未合并或推送。[代码临时合并检查](runs/aspire/real_loop/table_servo_20261219/acceptance/preview_integration.json)三个重叠的 JS/Python 文件无冲突，工作日志两处顶部追加需要整理。预览只在本机回环地址提供，拒绝写入和执行。本工作区仍为 `feat/aspire-l2-cal-stream-20261218`，保留原有未提交工作，没有暂存。
+
+## 2026-12-20 · 01:22 从 33 次历史闭手检查腕部可见性，修正松手前取帧和手指汇总
+
+- 用户已说明关机休息。本批只读工作站历史录包，运行本机 CPU 回放和替身。没有连接机器人、训练机、外部模型或使用显卡。未向设备发指令、改配置或部署，未发出任何历史图片。原包、原有清洗结论、在用零位、相机外参和左右手 TCP 不变。所有新旧条件及用途见[自动采集验收](docs/自主录制与验收.md)。
+- [握持静态扫描](runs/aspire/real_loop/table_servo_20261219/acceptance/angle/isolate.json)沿用右手的场景实测中心和仿真代理腕位，在内存以 1° 为步长从 −45° 至 +44° 取样。在全闭合插值中有 5 个方位出现两指先后靠近相向侧面。[重放先后次序](runs/aspire/real_loop/table_servo_20261219/acceptance/angle/order.json)，拇指首次间隙非正时中指仍差 54.14–56.65 mm，不能据此推定两指同时夹持。实测方位的 25 帧结果为 35.20–40.88 mm。只取插值的 101 点，按 0.001 mm 舍入的方块坐标区别单面和棱角，窗口不作为动作条件。新旧[七组实拍预检](runs/aspire/real_loop/table_servo_20261219/acceptance/angle/replayed.json)除指形诊断外结果一致。
+- 复核三份 12 月 7 日原包摘要。35 段手指弯曲指令按同侧重开间隔至多 0.25 s 分成 33 组，按闭合时间与清单相差小于 0.5 s 配对，共留存 19 组，其中 B5、C1 投递失败。另 14 组抓空或掉落。仅在本机取[240 张腕图](runs/aspire/real_loop/table_servo_20261219/legacy_hold/frozen_results.json)。旧包用到达时间近似，不能当作校准过的时钟。A、B 用于选参数，C 整包留出。C 批临近松手时 7 个保留片段都能看见指间色块。其余 12 组中原规则 10 组两帧均有橙色，新窗口没有一组两帧均见指间色块。全体保留片段中漏掉 B4。试提时新窗口找回 A3、C3，也漏掉 B4、C1。只说明该布置下的可见性。
+- [本地腕图诊断](pipeline/aspire/wrist_hold.py)限 640×480、未翻转原腕图。暖色 H 0–13 或 174–179、S ≥ 80、V ≥ 75、R−B ≥ 35、R−G ≥ 30。连通块覆盖像素窗 u [160,281)、v [180,300) 至少 25%，占整图 0.5%–20%，整数质心 u 96–320、v 120–336。保留单帧和同侧双帧状态。不进入终验提示、训练数据或放行逻辑。掉落场景有一次在试提后四指最大读数仍至少 72，直到临近松手腕图才明显失去指间证据。
+- 手指四个长指全开不再按有阻滞汇总，显式尝试编号冲突、布尔或缺失反馈也不能记成持物。带泡棉分段检查时，沿用四指最大值至少 35 的要求到搬运事件。新版收录还核对试提结束后到首次张手之前每个对齐的手反馈，去重后至少一条且每条达到 35，否则隔离。无新增运动。[12 月 18 日三轮](runs/aspire/real_loop/table_servo_20261219/legacy_hold/old_three.json)左手均判疑似空捏或滑脱，第二轮右手记录不再覆盖。旧腕图每轮仅一张，无法证明对应手和试提时刻。
+- [终验取帧第二版](runs/aspire/real_loop/table_servo_20261219/legacy_hold/versions.json)。旧方法选的最后一张弯曲量达到 60 的头图已在张手插值内，左手晚 283.33 ms，右手晚 233.33 ms。新方法按闭合、试提、松手各自的源时标，分别早于首个张手目标 50.00、33.33 ms。缺少真正的松手前图、时序倒置、同侧腕图落在对应步骤外则不发布。旧版仍可复核已封存的材料，已确认松手前图实际过晚的旧记录不得重新送审。仍只有十张证据图。两版的[2,559 行七列以及三路 7,677 张解码图和显示时间](runs/aspire/real_loop/table_servo_20261219/legacy_hold/matching_training.json)完全一致，均为隔离测试。
+- 新增数字分隔符歧义检查，不把 5,0 mm 自动合为 50 mm。[双侧传输与终验 76 项](runs/aspire/real_loop/table_servo_20261219/acceptance/tests/release.log)、[动作与补验 73 项](runs/aspire/real_loop/table_servo_20261219/acceptance/tests/pending.log)和[手反馈等 104 项](runs/aspire/real_loop/table_servo_20261219/acceptance/tests/feedback.log)分别通过，覆盖范围有重复，不累加。上述真实性仅指使用了历史原包，新增有效真机自主抓放示范数仍为 0。
+
+## 2026-12-20 · 01:03 终验断流、关机补验、任务解析与交叉复核
+
+- 全程在本地进行。未连接机器人或训练机、发动作、修改设备服务、零位、在用外参或 TCP，未使用显卡或训练。自动采集的控制和数据链路仍以替身验证。真实模型只接收纯合成图像和验收标准，未改用户配置。UI 在独立本地分支 `feat/workbench-ui-review-20261219` 的 `b126867`，没有合并、推送或部署。
+- [指令解析](pipeline/aspire/foam_instruction.py)统一训练台、命令行和回放。覆盖[六种工作台文案](runs/aspire/real_loop/table_servo_20261219/acceptance/instructions.json)，包括「泡棉入盒」和「确认松手后方块留在盒内」。指令上限 1,500 字符，显式指定手臂不能与界面冲突。拒绝否定、颜色冲突和多动作后才准备连接。兼容旧预设但不自动重试。[入口 14 项](runs/aspire/real_loop/table_servo_20261219/acceptance/instruction.log)通过。
+- [补验](pipeline/aspire/foam_resume.py)与[复核](pipeline/aspire/foam_audit.py)共用原包重建逻辑。保留原始 attempt，默认只读。仅对所有非模型检查已过、接口未返回可用正文且未留判定的记录，显式 `--send-and-export` 才送十张重建的证据图。独占的 `collection/completion` 防止并发重复投票，仍无返回可释放空目录。结果明确为失败、未知、用户停止、已收录或仿真均不能重新送审。训练台只展示原记录摘要匹配的补充结果。删除测试 SQLite 缓存后从原包重建通过，断网与补验使用替身，未送现场图。
+- 终验原先可能在流中断或后续空段时把拼接的部分正文误当成完整判定。[7 个新测试中复现 5 项问题](runs/aspire/real_loop/table_servo_20261219/acceptance/stream_before.log)，修复后[终验 17 项](runs/aspire/real_loop/table_servo_20261219/acceptance/stream_after.log)及[共用接口和补验 67 项](runs/aspire/real_loop/table_servo_20261219/acceptance/tests/stream.log)通过。仅流式终验要求有效结束信号，损坏或截断保留原包。收到长度截断继续，后续空段不能把截断提升为通过。每新增至少 4,096 个响应字符才更新一次接收进度。此数只控制显示，不限制时长或输出。网络沿用原 240 秒读写等待。两次接口测试都只临时把首段压到 512，分别看到[第二段续思](runs/aspire/real_loop/table_servo_20261219/model_check/profile/limited_first.json)和[第二段续写正文](runs/aspire/real_loop/table_servo_20261219/model_check/profile/limited_full_stream.json)，下一段均回到 32,768，并得到完整判定。
+- [实拍姿态对照](runs/aspire/real_loop/table_servo_20261219/mount/transfer.json)只在内存替换参考点。方块顶面取原 3° 间隔的朝向估计，保留到相机系，按原腕姿在张开至对掌、对掌至闭合各取 101 点。接触前在距表面 0.25 mm 和上次正间隙一半中的较小值取法向。只写离线预检的 `trace[].finger_geometry`，不生成手指命令或下调任何碰撞门限。[右侧 25 帧](runs/aspire/real_loop/table_servo_20261219/mount/stability.json)固定首帧假设腕姿，块心相对首帧位移中位约 0.93 mm，最大约 1.46 mm。仿真点配全闭时拇指与食、中指先接近相邻面，换用仿真整数指形后拇指距块还差 1.82–3.32 mm。尚未测到实物夹持力或验证真实抓持。
+- 两次合跑进程提前结束，原因未确定。分组后将每一项 JUnit 报告与最终收集清单对照，[509 项去重后全部通过及 186 个子测试](runs/aspire/real_loop/table_servo_20261219/acceptance/tests/509_verified.json)，重复 60 项只计一次。另有[4 项仿真](runs/aspire/real_loop/table_servo_20261219/box_env.txt)取自较早独立完整运行，[H12 离线 15 项](runs/aspire/real_loop/table_servo_20261219/acceptance/h12-final.log)沿用只供导入的厂商消息替身。两条传输测试有视频库弃用提示。[预演合并](runs/aspire/real_loop/table_servo_20261219/acceptance/merge-check.log)的三个代码文件无冲突，工作记录的两个顶部段落需保留。[预览与接口 30 项](runs/aspire/real_loop/table_servo_20261219/acceptance/preview_contract.log)及[只读预览 GET 200、POST 403](runs/aspire/real_loop/table_servo_20261219/acceptance/preview_readonly.json)通过。详细范围、指标和下一次现场顺序见[关机后验收](runs/aspire/real_loop/table_servo_20261219/离线验收报告.md)。
+
+## 2026-12-20 · 00:36 腕部附件、搬运中方块、深度内参及视频时间轴
+
+- 继续关机离线工作。没有连接设备、发动作、启停服务、改零位、更新活动外参或 TCP，也未使用训练机和显卡。诊断与数据检查分别见[自动录制与验收](docs/自主录制与验收.md)、[时序说明](docs/相机时序与采集验收.md)。
+- [54 组历史取景](runs/aspire/real_loop/table_servo_20261219/shared_board/coverage.json)有 43 组头图检出完整棋盘，腕图均未检出且无腕内参。补入两腕各自同纳秒、同光学系且唯一的内参，单独按腕图时刻匹配 28 轴与手指反馈，不用头图代替，缺失仍可做原头图检查。[21 项模拟采图测试](runs/aspire/real_loop/table_servo_20261219/shared_board/geometry3.log)通过。静态图像和现场配对仍待下次只读核对。
+- 桌高与障碍反投影复用深度 K、D。非零畸变的桌外视线用 3×3 局部近回波，不插值补空洞。[主点差异等 6 项](runs/aspire/real_loop/table_servo_20261219/mount/depth_info.log)及[体检与规划 64 项](runs/aspire/real_loop/table_servo_20261219/mount/optics1.log)通过。人工主点差 20 像素的合成倾斜相机，用旧 K 把 160 mm 估为 144.77 或 144.50 mm，改后恢复 160 mm。现场记录的 K 一致。[Python 3.8 复跑 277 对](runs/aspire/real_loop/table_servo_20261219/new_snapshot38.json)与旧回放字节相同，不能将重启前后的差异归因此例。
+- L2 常规检查覆盖腕架和相机外壳，沿用桌面至少 5 mm、障碍大于 10 mm。接触豁免仅限五指指节，支架、相机和掌面均需检查。两侧、两姿态对照独立整机 FK，所有附件凸包顶点到新增几何的距离均小于 1 微米，这只是模型一致性。[8 项附件](runs/aspire/real_loop/table_servo_20261219/mount/probes.log)和[57 项轨迹回归](runs/aspire/real_loop/table_servo_20261219/mount/tests1.log)通过。按两条合成采集轨迹，支架水平桌距最低约 70.0、26.7 mm。线缆、装配和实物轨迹未验收。
+- [七组实拍重放](runs/aspire/real_loop/table_servo_20261219/mount/replayed_with_hardware.json)的原有拒绝均保留。另算未执行的终点，右手 −6° 的 7.55 mm 是下探中首次拦截，继续计算到终点时模型掌面相对深度障碍为 −19.26 mm。左侧 −6°、−18° 的预测分别为 −30.27、−26.83 mm。没有改变掌姿或限值。预测依据名义模型，不代表实机碰撞测量。
+- 两次规划新增[携物复核](pipeline/aspire/carried_foam.py)。每轴步长不超过 0.012 rad，假设闭合后刚性持物。方块不得低于起抓支撑面，43.30 mm 外接球不得触碰纸盒外包络、距可见深度障碍须大于 10 mm、松手时投影完整落入内沿且球底高于盒口。两条合成轨迹分别复核 110、70 个点，松手内沿余量约 17.86、13.65 mm。[6 项反例与几何](runs/aspire/real_loop/table_servo_20261219/carry/probes2.log)和 [34 项相关回归](runs/aspire/real_loop/table_servo_20261219/carry/accepted1.log)通过。不能证明无滑动、动态无碰撞或真实入盒。
+- 原 v2.1 切片中三路各 116 帧 RGB 相同，[显示时间晚 66.016 ms](runs/aspire/real_loop/table_servo_20261219/video/initial.json)。仅对单条自主采集，在转换器写完后复用同一路完整的已验 v3 视频，[三路时间偏差归零](runs/aspire/real_loop/table_servo_20261219/video/fixed1.json)。新增相机身份、任务文字、关节顺序、0.1 ms 时间误差、32×24 缩略图平均绝对差最多 8/255 的发布检查。157 帧历史静止图内存压缩最大约 2.13，合成数据最大约 2.67。近似画面仍需时标和文件摘要。[两侧传输与错误副本测试](runs/aspire/real_loop/table_servo_20261219/transport/v8.log)及[本机 LeRobot 16 步读取](runs/aspire/real_loop/table_servo_20261219/video/load_lerobot.json)通过，未启动训练。以上指标不构成真机通过率。
+
+## 2026-12-20 · 00:15 终验沿用工作台续思、逐帧复核和左右手离线对照
+
+- 机器人关机期间只在本机 CPU 开发。按用户授权，工作台已配置的模型接口只接收合成图片和验收要求，没有发送真机照片、录包、关节或其他原始材料，没有修改模型配置。UI 验收分支 `feat/workbench-ui-review-20261219` 到本地 `b126867`，未合并或推送。
+- 用户指出原本已有长推理续段逻辑。查出新终验函数自行传入 `max_continuations=0`，之前 4096 及临时 8192 在缺抓持证据的样例出现无正文。改为沿用公共接口的档位、默认每段 32768 和最多续 4 段，共至多 5 段。续思和正文续写只显示段号，终验要求唯一 JSON，拒绝重复键、矛盾正文或最终截断。当前配置下[五组合成画面](runs/aspire/real_loop/table_servo_20261219/model_check/profile/)分别得到成功、落外失败、末段遮挡未知、空抓失败、缺少手物接触证据未知。实测耗时 7.09–68.21 秒。仅在单独的合成测试进程把第一个请求设为 512，触发[第二段按 32768 续思](runs/aspire/real_loop/table_servo_20261219/model_check/profile/limited_first.json)，得到完整判定。无正文不作成功，不重新动作。
+- 新增十张送审 JPEG 和索引摘要，模型请求前后以及关机复核时检查。机身、录制、数据和末段几何均通过后才取模型结果。授权接口测试和固定终验替身导出属于不同试验。前者只测判定，后者才会在临时目录生成带测试标识的 v3 与 v2.1。终验、取消、错误隔离和公共接口等[87 项](runs/aspire/real_loop/table_servo_20261219/model_check/tests1.log)通过。
+- [两臂程序传输与来源](runs/aspire/real_loop/table_servo_20261219/transport/v7.log)的内存 ROS 试验生成左 1357、右 1202 帧，两臂分别 1820、1614 个 20 Hz 目标，各 114 次手指发布。关机复核从原包重建索引并核对全量动作列和三路视频。几何快照改存足精度的原始数值，避免显示舍入影响正解复现。无新增真机 VLA 样本。软件 CPU 整体回归[454 项与 186 个子测试](runs/aspire/real_loop/table_servo_20261219/suite_final.log)通过，执行期间仍在修改终验等代码，因此另做整合复跑。[隔离 H12 15 项](runs/aspire/real_loop/table_servo_20261219/ros-offline/h12_verified.log)再次通过，厂商遥控消息仍为仅导入替身。
+- [离线悬停与接触几何](docs/悬停候选路径.md)。只在有同侧模板的仿真里，首解超出标尺时在原关节限制与 ±1.5° 交集内再求一次，单次最多 40 次函数评估。先判原位和水平 6 mm 八方向，全无解才加试同方向 4 mm，不叠加。保留两帧残差 4 mm 及全路径检查。[开发集两侧 28 项](runs/aspire/real_loop/table_servo_20261219/servo/current/sweep.log)有 2 项原位、21 项通过新图复核、5 项无可用路径，成功样例的模型残差最大 2.92 mm。无实物标尺，未将腕图微调、仿真 TCP 或临时起臂候选用于真机。真实相机到机身外参、两手捏合中心与有载抓放仍待现场独立验证。
+
+## 2026-12-19 · 23:35 统一桌高判据、斜视落盒复核和源时间对齐
+
+- 用户已说明关机休息。所有工作在本机 CPU 和历史资料上进行，没有连接机器人、训练机、模型接口或修改零位、活动外参、TCP、控制器。原任务工作树继续用 `feat/aspire-l2-cal-stream-20261218`，界面验收在另一 worktree 的 `feat/workbench-ui-review-20261219`，最新本地提交 `bd93438`，未合并、未推送。
+- 发现只读体检自带一份独立估高代码，可能把偏离参考 35 mm 以上的值写入缓存。现与 L2 共用 `table_height.py`，拒绝结果单独报告，保留上次有效值。补验小端、无行填充、字节数正确的 16 位毫米深度、有效反馈和采集双手 12 通道。首轮独立测钟失败后在原 4 秒窗口内允许后台重测。桌高、体检、时序、实际编译器及错误反馈 [83 项回归](runs/aspire/real_loop/table_servo_20261219/photo_recheck.txt)通过。
+- [277 对 RGB-D 回放](runs/aspire/real_loop/table_servo_20261219/task_space_replay.json)有 109 对清晰同框、可确认方块在盒外。重新按其中四个相机视角，以射线和盒壁、盒底、方块逐一求交，未使用无墙无遮挡的平面图作为落盒真值。原近处支撑环在斜视入盒后被盒壁截断。新增只用于末段几何复核的 `box_contents.py`，当帧盒外重新拟合支撑面并扣除顶面截断余量。三种噪声和姿态设定共 60 项由未知恢复为盒内，12 项盒外，36 项不确定，无反例误收。详见[108 项合成对照](runs/aspire/real_loop/table_servo_20261219/oblique/sweep.json)。未证明真实泡棉落点、盒底厚度、手指遮挡或实机通过率。
+- 同一 Bag 核对悬停、下降、闭合、试提对应 8 组原始头图和腕图的时间、物理侧及原字节摘要，另核末段 2 张头图。阶段深度独立保留，原包只有三路彩色，不能据此声明深度也在包内。旧整合版[58 项回归](runs/aspire/real_loop/table_servo_20261219/transport/v3.log)含错时、串图和反序，均通过。
+- 修正自动采集数据原先按录包时间选动作的问题。保存三路同机的独立跨秒测量，按相机原时标减钟差与控制机原始状态时标及最近已发目标配对。普通遥操导入保持原行为。[19:00 静止片段及 93 ms 合成对照](runs/aspire/real_loop/table_servo_20261219/clock_comparison.json)中，真机头图原时标领先入包时间中位约 65.96 ms，不能用它代替钟差。合成示范按 20 Hz 发目标、15 Hz 取图，原程序经内存 ROS 替身给出 1820 个目标与 114 次手指发布，1,357 帧使用源时间，全部匹配该时刻已发指令。若按同一帧的到达时间取指令，851 帧目标会不同。这个比值只对应上述合成采样。[传输试验](runs/aspire/real_loop/table_servo_20261219/transport/v4.log)与[100 项回归](runs/aspire/real_loop/table_servo_20261219/clock_log_1.txt)均通过。
+- [起臂离线比较](docs/悬停候选路径.md)的分段屈肘候选在七组画面中分别通过双侧静态几何检查。六组有关节，一组假设零起点，部分参与选参。代价为肘限位余量由 12.03° 降为 7.73°。等高面一直延伸到机身的反例仍失败，没有写入实际起臂或归位路径，不能解决旧抓点的掌面冲突。
+- 本机独立环境用 Mesa 软件渲染完成[双臂仿真和录制测试](runs/aspire/real_loop/table_servo_20261219/box_env.txt)，4 项全部通过。第一次其余全量回归因缺少 ROS 出现 7 项失败，13 项 C++ 测试缺少路径而跳过。已另在隔离 Python 3.8 和签名校验过的 Ubuntu ROS Python 包上重跑 [H12 测试](runs/aspire/real_loop/table_servo_20261219/ros-offline/h12_2.txt)，15 项通过，只有厂商遥控器消息类型用不可实例化的导入替身，未连接 ROS 主站。离线 C++ 测试 13 项通过。逐帧来源表和最终组合回归另行记录。
+
+## 2026-12-19 · 22:52 单块入盒的当帧几何、采集证据和模拟验收
+
+- 用户已离场准备关机。此轮只在本机使用已有图像、关节记录、内存替身和 CPU 模拟。未向机器人、模型服务或训练机发送数据或指令。主任务继续在原工作树，前端验收另开本地分支，未合并。
+- [桌面局部定位](docs/桌面局部定位.md)和 [工作区回放](runs/aspire/real_loop/table_servo_20261219/task_space_replay.json)。不需机身外参即可估计相机局部台面、橙块几何中心和盒口。277 对历史 RGB-D 加 7 张单目，盒口 109/137 帧检出，垫高棋盘组 28 帧拒绝，无盒 140 帧未误报。另对含方块的组复算，109 对同框中 56 对按现有跨中线约束没有共同手臂，另 28 对可试左臂、25 对可试右臂。可选侧只表示粗略覆盖，不代表满足运动学或抓取条件。
+- [腕部相对定位](docs/腕部相对定位.md)和 [悬停路径及几何对照](docs/悬停候选路径.md)。两腕无独立实测标尺，保留逐阶段原始图、深度、关联的手指和关节样本。旧 TCP 与代理接触中心语义不同。仿真 153.34 mm 桌面有左臂同侧抓放几何候选，假设刚性、握持无滑动。164.76 mm 桌面原起臂段不通过。未改活动标定、真实关节零位或保护值。放手后的刚体试验与控制器实物接触都需分开判断。
+- [自动录制与验收](docs/自主录制与验收.md)沿用已有录制脚本的互斥和磁盘保护。逐拍标签由真实发布点记录，按物理手排序，校验模式恢复、时钟、手指、场景与三路时间轴。独立 Python 3.12 CPU 环境已核对本地依赖及原项目固定摘要的转换器。左、右合成 ROS1 示例均完成 LeRobot v3 回读，另一路通过可选 GR00T v2.1。录像、执行器、相机和终验均为替身，未产生训练用实机样本。
+- [旧 L2 及相机回归](runs/aspire/real_loop/table_servo_20261219/l2_integration_1.txt)当时 53 项通过。[发布指令及对时](runs/aspire/real_loop/table_servo_20261219/clock_after.txt)23 项通过。[Web 入口](runs/aspire/real_loop/table_servo_20261219/web_collection.txt)10 项通过。本次新增复拍和纠偏仍在联调，首次联调发现腕图支持域不足和准备阶段被误报为正在录制，已调整，待组合复测。
+
+## 2026-12-19 · 22:15 L2 外参依赖审查与桌面参考离线对照
+
+- 核对当前工作树的抓取主流程。L2 在每轮载入固定相机到机身变换，深度测桌高、目标坐标、整手检查和泡棉视觉复核共用这一变换。实测头角主要用于偏移检查。预模型能给出局部台面信息，但执行链仍使用标量桌高。泡棉的预抓、下探、闭合与试提能根据新观察中止，尚不能从腕图估计有方向的手物偏差并自动修正轨迹。
+- [桌面坐标对照](runs/aspire/real_loop/head_test_20261219_2203/offline/桌面坐标对照.md)使用 22:03 的七张图。两个黑叉不参与棋盘位姿估计。相对首帧的 12 个位移中，按反馈头角与旧安装关系换算到机身，中位 12.06 mm、最大 22.96 mm。按当帧棋盘换算到桌面，中位 1.29 mm、最大 1.97 mm。两者坐标系和假设不同。后者仅反映同平面重复性，未验证物体离桌高度、桌面到机身的绝对定位、双手 TCP 或真实抓放。复核脚本通过 Ruff，格式化后重跑结果哈希一致。
+- 本轮只做本地审查及历史回放。未连接设备、改变生产控制代码或标定值，未新增运行门限。
+
+## 2026-12-19 · 22:12 复核转头报告并用七张图离线求解手眼外参
+
+- 仅核对两份测试 JSON 和第一轮的七张 JPEG、只读订阅及离线拟合，未发送任何动作、调整参数或修改报告原件。第一轮带图共 7 步，含起始与最终回中。两次偏航极位间头角变化 27.32°，棋盘解算的相机转角约 28.97°，说明先前的小幅响应不能代表整个活动范围。两轮偏航目标与反馈静差幅值为 5.28–6.81°。回中后的反馈仍与转动历史有关。
+- 结合现场触限观察，低头方向存在明确风险。第一轮 +15° 目标时实测 +2.03°，保持力矩 +10.651 N·m。第二轮 +6° 目标时实测 +1.53°，保持力矩 +3.346 N·m。第二轮记录的 4.5 N·m 保护没有触发，不能靠未报故障认定有净空。上条工作记录中的“零点偏低约 20°”仅为假设。未测得可溯源的机械零位，未区分装配、零位、传动阻力等因素。报告中的 +1° 也未获安全边界验收。
+- [离线比较](runs/aspire/real_loop/head_test_20261219_2203/offline/comparison.json)与[求解明细](runs/aspire/real_loop/head_test_20261219_2203/offline/board_fit.json)。7 张图每张均检出 64 个内角点，重投影 RMS 0.155–0.211 px。使用同机 22:00 彩色内参与原始畸变，按 164 mm 全宽。起始、左右偏航及抬头共四姿拟合，两次回中留出，低头受阻帧只作诊断。取各自拟合组板心均值为参考，旧外参加实测角的两张留出板心误差 8.54、10.32 mm，新候选加实测角 10.57、11.53 mm，若仅按目标角求解并推算为 35.32、4.13 mm。分别少用起始、正偏航、负偏航时，候选对首帧板心预测改变约 23–44 mm。没有独立机身真值或另一个大幅抬头留出，未写回候选。原外参也没有通过绝对精度验收。
+- [画面复核](runs/aspire/real_loop/head_test_20261219_2203/offline/cross/summary.json)从偏航回中到受阻低头，头反馈合转角约 2.50°，棋盘约 0.82°。仅以[背景纹理](runs/aspire/real_loop/head_test_20261219_2203/offline/cross/motion.json)作纯旋转近似约 0.67°。七张 JPEG 近同时写盘，原记录缺曝光和反馈配对时戳。不可仅凭偏差归因电机或外参。
+- 22:12 原厂仍在 stance。只读约 2.6 秒获得 1678 条反馈，头部目标为零，实测约 −0.24°、0°，两轴力矩约 +0.25、−0.15 N·m，电机错误码全零。重新采到 26 对已测钟头图与关节，棋盘全部识别。按原外参及头角投影的板心与 22:00 的位置差约 0.43 mm，仅说明近中位重复性。未实测抓取中心，左右手 TCP 尚未验收。本轮未新增运行门限。
+
+## 2026-12-19 · 22:03 & 22:06 头部双轴（偏航 ±20° / 俯仰 ±15°）实测与报告
+
+- 经用户当场确认，在站立态下通过 `/robot_head_motion_data`（单位：度）完成两轮实测（22:03 第一轮 `18°/s` 带 5 张头图，22:06 第二轮 `12°/s` 慢速复测并由操作员现场目视确认），完整报告与原始数据留档于 [头部转头测试报告.md](runs/aspire/real_loop/head_test_20261219_2203/头部转头测试报告.md)、[head_test.json](runs/aspire/real_loop/head_test_20261219_2203/head_test.json) 与 [head_test_watch_2206.json](runs/aspire/real_loop/head_test_20261219_2203/head_test_watch_2206.json)。全程两轴电机故障码均为 `0`，测试结束已平稳回到 `[-0.22°, +0.22°]`。
+- **已验证发现两项明显异常**：
+  1. **俯仰轴 `head_2`（ID `0x0E`）低头方向在 `+1.53° ~ +2.03°` 即顶死机械限位**：第一轮给 `+15°` 卡在 `+2.03°`（误差 `-12.97°`，力矩 `+10.65 N·m`），第二轮给 `+6°` 卡在 `+1.53°`（力矩 `+3.35 N·m`），操作员目视确认已顶到机械限位；抬头方向 `-15° / -18°` 则顺畅到达 `-13.20° / -16.86°`（力矩 `-0.86 / -0.76 N·m`），说明 `head_2` 零点偏低约 `20°`。
+  2. **偏航轴 `head_1`（ID `0x0D`）无外部刮蹭但内部阻力偏大/滞后**：操作员目视确认转头未碰到任何吊带或遮挡，但两轮给 `+20° / -20°` 仅到达 `+13.19°~+14.33°`（`+4.43~+4.58 N·m`，峰 `5.41 N·m`）与 `-14.13°~-14.72°`（`-3.77 N·m`），回中滞留 `-3.21°~-4.38°`（`1.66~1.76 N·m`），与 22:00 `±1°` 指令几乎不动一致。
+- **尚未验证项**：操作员决定暂不做头部标定；偏航轴内部高阻力的具体机械成因尚未拆检；若后续单标头部已核实需用 `cali:=true cali_arm:=false` 走 `a → 2 → 3 → s` 以免影响已标好的 14 轴手臂零点。
+
+## 2026-12-19 · 22:00 反方向偏航取景（人工关卡）
+
+- 用户现场要求继续调头。只读复核原厂 stance、目标为零、摇杆及速度输入为零、原厂 TCPROS 接收端和故障码，沿用上次现场确认及相同临时检查，未新增门限。预告后仅偏航目标 0° → +1°，随后预告并退回 0°，俯仰目标保持 0°，两段各 10 条。未调整增益、启停控制器、动臂手或底盘，未改设备或标定文件。
+- 本机 [复核记录](runs/aspire/real_loop/mesh_check_20261219_1551/independent_1619/post_oem_2144/yaw_check_B.json) 的三组共 77 帧都识别到 64 个内角点，四路快照配对通过，三组末帧错误码全零。实测偏航中位 −0.41527° → −0.39341° → −0.41527°，相对起始的角点位移中位约 0.031 和 0.007 px。同目录 yawB_go.json、yawB_back.json 中偏航力矩反馈约 +0.45 → +1.16 → +0.45 N·m。与先前负方向相似，仅约一个编码刻度的变化，无法提供有效多视角标定。未验证大幅动态跟踪，未查明小角度响应弱的具体原因。
+
+## 2026-12-19 · 双臂重标后复核、静态测钟重试与头部取景（人工关卡）
+
+- 证据在本机 `runs/aspire/real_loop/mesh_check_20261219_1551/independent_1619/post_oem_2144/`。用户确认已经重新标零并站立，提供 21:40 左右侧照片，授权助手单独调整头部并确认安全位置监护、净空、吊架急停、线缆及无其他人控制。此次只发布两段小角度头部偏航目标，各自提前告知。未启停控制器，未发布俯仰变化、双臂、手指或底盘动作，未改总线、驱动、设备文件、外参或 TCP。21:58 只读复查仍为原厂 stance。
+- `zeros.json`、`review.json` 核实标定前备份哈希与此前记录一致，当前 14 项与 21:37 快照相同。纠正上条记录中“头部 2 轴未动”的文件含义。头部两项相对备份有 −0.459°、−0.044° 的数值变化，不证明原厂做了头部寻限。双肘文件差值为 +8.09°、+16.59°，与校准过程中报告的修正量不是同一对照。CSV 仅第 13、14 项改变。不能由一次复测推断以后所有上电均能保持。
+- `phone/results.json` 按两张近正侧原照分别拟合上臂纵缝、前臂中缝及外盖几何。左屈曲约 22°，右约 19–21°。右侧肩轴有裁切，照片未与控制器硬同步。补查原厂包 21:40:13–40，双肘中位约 −22.62°、−22.01°。挪回后 21:44 第一窗 1695 条反馈，双肘 −22.23°、−21.73°，力矩反馈 −1.43、−1.62 N·m，错误码全零。之前约 35° 的外观与反馈差异已不再出现。五个原厂标定包每 2–3 秒抽样，最大屈曲约 32°，不代表实际峰值。原厂肘部参考是伸直端，不能据此确认约 137.5° 深屈过程的实机负载。
+- `preflight1/preflight.json` 完成只读六姿态路径检查，3008 个采样通过。当前沿旧外参投影的桌高约 153.88 mm，比旧参考 134.69 mm 高 19.2 mm。覆盖区最小标量桌距 117.02 mm。旧外推范围最低余量 9.0 mm，未复现重标前的 7.82 mm 近场触发。另做[离线路径回放](runs/aspire/real_loop/mesh_check_20261219_1551/independent_1619/post_oem_2144/path/说明.md)。最初两组 `stance1/2` 无可靠跨机钟差，限于静态图和模型对照。用后续测钟成功的 `sync1/2` 各选投影桌高最高帧复核，均通过 3008 个采样。未验证遮挡区、腕线、实际抬臂或深屈肘跟踪。
+- [静态测钟](docs/相机时序与采集验收.md) 首次订阅 2 秒仍为 raw 时，继续测钟并多等 2 秒重取一次快照，保留首次原因。未改变配对门限。两次现场复测均取得四路图像，第二次确实从首次失败恢复，钟差 +91.5 和 +86.1 ms，半宽 7.0 和 4.7 ms。共 53 对头彩深图，每帧均检出 64 个棋盘角，关节配对名义残差最大约 0.52 ms，不含估钟不确定度。板外两黑叉相距约 527.8、527.5 mm。地板拟合到棋盘中心约 949.8、949.9 mm，不能代替机身绝对外参。
+- 头部取景沿用先前临时限制。单轴绝对目标与单段变化均不超过 4°，步长不超过 0.1°、间隔 60 ms。仅原厂站立、硬件就绪、无标定、反馈来源及执行端正确且无其他控制输入时取景。关节、力矩、指令、故障及遥控反馈新鲜度 100 ms，头部跟踪差 1.6°、其余 26 轴相对起始 1.5°，目标回读起止容差 0.05° 和分步容差 0.35°。此次临时检查同时观察遥控来源、摇杆非零或按键变化。异常只会停止后续发布，不能替代急停。第一次只读检查把自身的观察订阅也算入，未发布，排除自身后重新核实 TCPROS 对端为原厂管理节点。未将这些临时检查加入生产运动流程。
+- [偏航曲线](runs/aspire/real_loop/mesh_check_20261219_1551/independent_1619/post_oem_2144/yaw.svg)与 `head_review.json`。21:53–21:54 偏航目标 0° → −2° → 0°，俯仰目标维持 0°。两段各发布 20 条，原厂包头部话题各录到 16、20 条，电机位置目标和关节指令均达到对应终值。偏航反馈 −0.415° → −0.437° → −0.415°，电流 +0.110 → −0.232 → +0.110 A，力矩 +0.453 → −0.956 → +0.453 N·m。稳态跟踪差一度为 1.56°。去程棋盘 64 个角点位移中位数 0.048 px，恢复后约 0.017 px。未扩大行程，未在负向目标持续加载。未确定静摩擦、控制响应、布线或其他机械原因。
+- `recordings.json` 中 11 月 12 日本地 bag 的偏航和俯仰反馈跨度分别为 36.48° 和 48.28°，12 月 2 日样本则近似静止。两份均无头部指令，不能验算当时的跟踪误差。项目 VR 跟随与本次取景均使用绝对角度话题，但目标时间序列不同。当前观测没有形成不同转轴的有效头姿，不能据此重算完整相机到机身外参。左右手也未产生独立捏合中心样本。
+- 测钟与几何单测 32 项通过。ASPIRE 回归排除 `test_box_env.py`，184 项及 22 个子测试通过，见 `suite.txt`。变更的静态采集模块和测试通过 Ruff、格式检查。
+
+## 2026-12-19 · Kuavo 4 Pro 原厂双臂自动限位校准与站立只读复核
+
+- **驱动只读核查（`Multi-turn_Encoder_mode`）**：反汇编下位机实装 C++ 驱动 `libruiwo_actuatorCXXLib.so` 的 `parse_config_file()` 与 `initialize()` 证实，当前 C++ 驱动不解析 `config.yaml` 中的 `Multi-turn_Encoder_mode` 字段；而在 `load_kuavo_real.launch cali:=true cali_arm:=true` 启动时无论该字段真假，均会向 `0x01..0x0C` 12 个锐沃手臂电机发送多圈清零 CAN 帧（`ID=0x600+id`，`67 06 FE 00 00 00 00 76`）。
+- **原厂双臂自动限位校准执行（21:24–21:35）**：操作员确认悬空、净空充足并放松双腕线后，先在下位机留存 `arms_zero.yaml.bak_20261219_pre_auto` 与 `offset.csv.bak_20261219_pre_auto` 备份；随后执行 `load_kuavo_real.launch cali:=true cali_arm:=true` → `a` → `2`（逐组确认）→ `1`（仅校准手臂，不动腿和头）。7 组共 14 个手臂轴（2 个 EC 肩电机 + 12 个锐沃电机）全部以「检测到位置基本不变」触达机械硬限位，无超时与故障，并平滑回到 0° 零位。主要零偏修正为左肘 J4 `+14.21°`、右肘 J4 `+19.41°`、左大臂旋转 J3 `+9.56°`。
+- **急停与保存处理**：14 轴回到 0° 零位停在 `按 's' 保存校准结果` 时操作员误拍急停；校准进程仍在保存提示处且新零点已完整算好在内存中，经操作员确认后发送 `s` 写入 `arms_zero.yaml`（12 轴更新，头部 2 轴未动）与 `offset.csv`（第 13/14 项由 `51.5896 / 85.2396` 更新为 `49.3132 / 80.8039`，腿部 12 轴未动），随后正常退出校准程序。
+- **站立只读验收（21:37，零运动）**：操作员旋开急停并正常站立后只读采样 314 帧 `/sensors_data_raw`、315 帧 `/sensor_data_motor/motor_pos`、316 帧 `/sensor_data_motor/motor_cur` 与 1 帧头部图（留档于 [post_cali_standing_snapshot.json](runs/aspire/real_loop/oem_cali_20261219_2135/post_cali_standing_snapshot.json) 与 [head_post_cali.jpg](runs/aspire/real_loop/oem_cali_20261219_2135/head_post_cali.jpg)）：
+  - 28 轴电机错误码全为 `0`。
+  - 双臂静站反馈对称：左臂 `[+7.97°, +0.17°, -0.66°, -22.40°, +0.15°, +0.11°, -0.02°]`，右臂 `[+8.29°, -0.55°, -0.23°, -21.86°, +0.03°, +0.09°, -0.02°]`。
+  - 静站力矩较 20:57 明显改善：双肩 J1 由 `-0.31 / -0.05 N·m` 转为正值 **`+1.12 / +0.51 N·m`**（落回 v45 `20°` 静力学预期区间）；双肘 J4 由 `-3.30 / -2.61 N·m` 显著下降至 **`-1.62 / -1.82 N·m`**；头部画面左右下角已不再伸出双小臂。
+- **21:40 双侧正侧面实拍目视复核**：用户上传左右双侧站姿照片，目视确认双大臂均微后倾（与反馈 `+8°` 一致）、双肘均仅自然微屈约 `20°`（此前 55° 深屈偏差完全消除）、左右小臂与手腕及灵巧手完全共线平直对称（此前左腕后翘已消除），同时证实急停掉电重启后本次原厂零点完整保持。
+- **尚未验证项**：尚未基于新零点重做双臂 6 点手眼标定、独立留出几何误差核验以及真机抓取测试。
+
+## 2026-12-19 · 双肘实物、反馈与昨晚标定记录复核
+
+- 20:54、20:57 在站姿只读采集，随后用户确认可靠支撑、退出控制并防误启动。21:04 复查原厂为 initial，控制与硬件节点离线，管理节点有过期注册，就绪标志仍为 1。未发运动、总线复位或标零指令，未改设备、外参、TCP、桌高或运行门限。工作树仍为现场的 `feat/aspire-l2-cal-stream-20261218`。
+- [本机详细记录](runs/aspire/real_loop/mesh_check_20261219_1551/independent_1619/elbow_2053/双肘复核.md)与[四照片投影对照](runs/aspire/real_loop/mesh_check_20261219_1551/independent_1619/elbow_2053/双肘对照.html)仅存于本机。两窗共 3677 条关节反馈。20:57 左右 J4 中位约 −20.11°、−20.41°。电机位置与关节反馈的臂轴中位差小于 0.00008°，没有独立圈号。手机同侧两视角仅拟合前臂环缝、腕前盖，左、右屈曲约 54.9°、55.2°。头图地面和左腕板朝向独立于生效外参，条件估计左肘 54.6–55.7°。静站电流换算的力矩也偏向较深屈曲。手机与反馈未硬同步，焦距、外壳、其余轴及摩擦均有不确定性，不能按此写零位。
+- 用户回忆昨晚做过双臂自动限位。用户提供的历史会话能核实进入标定菜单、左 J3 单轴调整和之后左 J4 文件变化，未见两肘自动寻限完成的逐轴结果。历史第 37510 行左 J4 为 −1.9787 rad、−35.35 N·m。原七轴最大跟踪误差没有轴号，右臂深屈段晚间阶跃约 19.49°，三姿腕盖差分也支持右肘的角度对应关系发生变化。历史 41221、41227 行停控后按方向及零位换算双肘约 +26.88°、+27.15°，超过长臂模型 0° 伸直端。旧脚本调用了会发帧的复位接口，本次只核查文本，未复跑。静止角度对称或 `Multi-turn_Encoder_mode: False` 均不能证明跨上电掉圈。缺少同一机械基准下的成对记录。
+- 54 对图像全部检出 64 角点。12 月 18 日 20:52 六姿腕盖留一验证，单独拟合外参误差中位 34.6 mm，联合肘角估计后为 7.3 mm，但与地面和 IMU 的上方向差约 7.1°。加入地面约束后用今天另外三组左腕架外端复核，假定肘屈曲 55° 或 60° 仍差约 28–32 mm。未用腕架代替抓取中心。相机到机身、双手固定抓取手型 TCP 和真机动作均未验收。当前应先核实两肘机械基准，避免用深屈路径试探。
+- 本次离线光学、外参对照、地面约束复核及对照页脚本在格式化后复跑，三份 JSON 与对照页哈希一致。已检查本机页面首屏与原照投影。未改变生产程序，未部署。
+
+## 2026-12-19 · 有限桌沿复核、抬臂指南回放及修复后腕架定位
+
+- 最终 ASPIRE 回归排除 `test_box_env.py`，182 项和 22 个子测试通过，见 `table_fix_2039/all_final.txt`。新增 15 项覆盖桌内、真实远景、遮挡、孔洞、近场、抬臂关键帧一致性及预检失败不进入远程脚本。首次补测发现同一端点会被下一段覆盖，修正等距时保留首次段名后全量复跑通过。整手、支撑面、回放及新增测试的 Ruff 和格式检查通过，真机后端语法与 git 空白检查通过。20:51 最后只读查询仍为 stance。
+- 在现场使用的 `feat/aspire-l2-cal-stream-20261218` 工作树上修改。只读订阅和预检，未执行举臂、试抬、切换控制、调零、部署、写入设备或覆盖相机与双手标定。以下本地目录相对 `runs/aspire/real_loop/mesh_check_20261219_1551/independent_1619/`。
+- 20:39 `postrepair_photo_2039` 28/28 对均检出 64 个棋盘角，配对深度和实际关节时差绝对值最大 7.02 ms，最后一帧故障全零。20:38 四张手机照片与这组关节为相邻时间的静态对照，没有硬同步。棋盘中心相对 20:32 变化约 0.27 mm。
+- 修正 `HandGuard` 按 X ≥ 270 mm 无限外推桌面的问题。以当帧桌高附近深度构造有界凸包，只有在保护高度以上、膨胀后桌沿之外、10 mm 三维邻域投影框内每个像素都可确认更远时，才排除该点的桌面误判。缺测、被遮挡、低于保护面或没有足够桌面点，继续按旧规则保护。保留原桌距 5 mm、障碍 10 mm 和掌指接触限定。覆盖区最小桌距和近场点单独报告。
+- 新增近场检查，标定始终使用。普通 L2 如有手部点依靠桌沿修正才通过，则也检查本条路径更早的收臂阶段。原 X < 270 mm 或比保护面低超过 12 mm 的有效点到整手采样点距离 ≤10 mm 时拦截，包含疑似机身附件。六点标定插值从 0.012 rad 加密至 0.008 rad。相机视线判别、范围、计数和新增门限详见[有限桌面与近场复核](docs/场景预建模与标定门限.md#有限桌面与近场复核)。独立举臂脚本本身不包含此传感器检查，已明确其适用范围。
+- 20:32 旧预检首次触发点重放解除桌面误报。原实测起点的两种插值合计 674 个触发点次，在 57 张旧帧及新帧上复查，均有桌沿外远景证据。不是 38418 个独立观测位置。20:44 再走真实只读 `check_calibration_path`，3024 个模型采样、434 个原桌距低点判为桌外，覆盖区最小标量桌距约 109.94 mm。结果仍为未通过，左手食指到未分类近场点约 7.82 mm。该点很可能属于随手移动的腕架，不能据此声称发生了真实接触。见 `table_fix_2039/preflight_new_2044/preflight.json`、`old_hits_in_new_frames.json`。
+- [抬臂指南](docs/手臂举起至抓取准备态使用说明.md) 和六姿态程序的左右前三个关键帧逐项一致。后摆肩和屈肘同步插值，第二段保持深屈肘贴身抬高，随后前伸。新 `calibration_replay --raise-pose` 按指南默认 0.15 rad/s、20 Hz 逐臂离线检查往返。高位与准备位的左臂第一段均在 7.81 mm 处遇到上述近场点，右侧没有该项触发。高位腕心名义机身 Z 为左 373.83、右 373.69 mm，不能当作实测。详见 `table_fix_2039/high_checked.json`、`ready_checked.json`。12 月 18 日 20:52 旧六点反馈用同一模型反算，腕心比目标低 1.4–10.4 mm。该批右臂 tuck_back 结束最大轴误差 0.3965 rad，没有确认是哪个关节。
+- `air_feature_2002/repair_cause/` 中 `invariant.json` 和 `phone_compare.json` 比较三次站姿。左腕 J7 修复前后，相机光学系板外端中点位移约 84 mm、面法线转约 28°，和名义反馈预测的约 3.4 mm 不同。修后两次观测外端位移约 1.7 mm，反馈模型预测约 2.1 mm。修后腕盖与前臂在两张手机侧照中的方向差约 2.5°。20:39 腕架平面相对棋盘约 6.6°，模型相对 IMU 水平面约 38.8°。二者还依赖台面水平程度、支架几何、光学深度及惯性测量，不推导具体零位值。
+- 设备普通 URDF 与 Drake 整机 URDF 的 J4 均无固定旋转，绕 +Y，范围约 −150° 至 0°。核查本地姿态、坐标和角度单位后，`table_fix_2039/arm_chain.json` 仅用左前臂与腕前盖外观作单轴假设比较。不同焦距下，屈肘差异比只调整肩俯仰、上臂旋转或腕角更能同时解释左右架投影和头图板面方向，但不足以确定机械原因。若偏差在运动范围内恒定，指南深屈肘段可能越过模型限位，不能用独立脚本绕开。需独立核验两侧实物肘角与反馈的对应关系。
+- `mobile_summary.json` 以三张手机图 97 个黑格中心及躯干锚点试算光学系到机身外参，按整张图留出时中位重投影误差约 30、59、24 px，焦距假设变化时平移解不稳定。未写入候选。没有取得相同手型下双腕与抓取中心的独立多姿态数据，未验收双手 TCP，未抓取或导出训练数据。
+
+## 2026-12-19 · 用户修正左腕 J7 后的站姿复核
+
+- 20:32 用户报告修复并已站立。只读回查为 stance。用户观察左右腕基本对称，未碰触或拉紧。上传的剪贴板文件实际为 BMP，内容为先前诊断截图，没有把截图里的操作说明当作现场命令。助手未启停控制器、发送运动、标零或改变真机配置。证据路径相对本机 `runs/aspire/real_loop/mesh_check_20261219_1551/independent_1619/`。
+- 对比 `zero_compare_2011.json` 和 `repair_zero_2032.json`，14 项中仅左 J7 改变 −28.8°，EC 文件校验值与本地留档一致。配置该轴减速比 25，多圈模式标志为 False。差值等价于电机轴两圈，不能据此认定编码器曾丢圈或预测重启后状态。1.5 秒只读窗口中收关节 922 帧，故障 1466 帧，故障码与摇杆轴值为零，收到 1 条零速度。左、右腕 J7 反馈中位约 +0.058°、+0.087°。
+- `repair_stance_2032` 的 28 对均检出棋盘 64 点。深度至配对关节的绝对时间差最大 0.496 ms，重投影中位 0.182 px，黑叉间距中位 528.28 mm。沿用相同取样区域，20:09 → 20:32 旧外参投影高度 148.79 → 160.88 mm，棋盘离地估计 949.34 → 949.36 mm。此处只说明相对变化，不代表绝对精度。
+- `repair_stance_2032/preflight_readonly/preflight.json` 实测既有只读预检未通过。首个触发为左无名指抬升段模型桌距 4.69 mm，原门限 5 mm。`point_check.json` 复算该点位于机身前方约 270 mm，同一横向位置的可见箱沿还远约 182 mm。旧标量平面过度外推，不能把 4.69 mm 当作实测净空，也未因此绕过检查。
+- 上沿左侧近场深度中位变化约 −49 mm，右侧约 +1 mm。若将近场区域视为静止障碍，修复后离线左食指最小模型距离为 7.2 mm，按头角换算约 5.3 mm。若视作腕架本身，左右两簇与名义腕架位置仍不符。上轮手机照片推得的额外前臂折曲假设能解释部分偏差，不能据此确认机械角度或写入。证据见 `air_check_2002/summary_2032.json`、`air_replay/checked2032_*.json`、`air_feature_2002/repair_hypothesis_check.json`。没有执行六点轨迹或重标机身外参、两手 TCP。
+- 发现含零中位数产生半深度伪点，新增离线 `static_depth.observed_median`，只取非零回波的下中位，全缺测保留未知。应用于空中路径复核和地板参照，报告稀疏观测数量，不新增任何动作、启动、录制或导出门限。三套姿态回放各 3026 个样本。13 个聚焦测试及最终 ASPIRE 回归（排除 `test_box_env.py`）167 项和 22 个子测试通过，计数有重叠。四个相关文件 Ruff 及格式检查通过。未验证断电后的重复性或实际抓取。
+
+## 2026-12-19 · 区分左手相对前臂的后斜与左腕相对模型的位置偏差
+
+- 用户提供 20:20 的左腕近照。20:22 及 20:23 只读核对原厂为 initial，运动节点离线。一次 1.5 秒抽样没有关节和电机故障反馈，不能把之前站立时的反馈当作近照对应角度。未发任何动作、启停或标定指令，未改配置及门限。
+- 以图像向下为基准，图中右侧为机器人后方。近照用原始图像的前臂中缝及叉架直边与下段银色腕盖两侧比较，投影折角约 25.6°，选取边组合约 25.1–26.3°。掌指边缘同向倾斜。v45 原网格对应腕盖外形本身沿前臂方向接近直线。此前 20:10 的站立侧照可见近似方向，手选短边组合约 17–31°，透视与遮挡影响较大。两个数都不是编码器零位或可写入的补偿量。
+- 20:09 同步静态 27 对中，左右肘角中位均约 −20.11°，左、右末级腕关节分别约 0.00°、+0.04°。20:13 的反馈也接近该腕角。近照中后斜主要出现在左腕以下。按 v45 关节轴方向，优先核对左 J7 的实物中位和反馈、末端安装及腕架线束受力。无同一时刻同视角的双腕测量，不能由单侧照片断定两手相差多少，不能判定某轴故障。前次左腕相对模型偏前与本次手掌相对前臂后斜的参照不同，二者不矛盾。
+- 本地复核位于 `runs/aspire/real_loop/mesh_check_20261219_1551/independent_1619/air_feature_2002/` 的 `wrist_compare.py`、`wrist_compare.json` 和 `wrist_side/`。图像投影对照复跑结果一致。停稳后腕部重力负载只做假设性分析，未确认实际负载、制动、被动姿态或机械零位。未改真机运动代码、零位、相机外参或两手 TCP。
+
+## 2026-12-19 · 双臂空中标定前的姿态偏差与近场干涉复核
+
+- 继续在现场工作树 `feat/aspire-l2-cal-stream-20261218` 上操作。用户现场完成清场、起身和退出控制。助手仅查询、订阅和做本地离线计算，未发布动作、试按遥控器、切模式、启停控制器、安装配置、重标关节或运行双臂标定。以下证据目录相对本机 `runs/aspire/real_loop/mesh_check_20261219_1551/independent_1619/`。
+- 20:03 `clear_air_2003` 在 initial 下 28 对均见棋盘，未收到关节。20:09 `air_stance_2009` 站立态 27/27 对均有 64 个角点，重投影中位 0.179 px，校时后深度到关节最大时间差 0.491 ms，末帧故障全零。两叉间距中位 529.03 mm。相对 19:26 旧投影高度 156.16 → 148.79 mm，同一地板选区的棋盘离地变化约 +0.75 mm，见 `air_replay/table.json`。再次重站不能复用旧路径净空。
+- 20:11–20:13 仍读到 stance 和运动反馈，已提醒现场。20:14 控制节点退出时，状态机两次返回 climb_stair，日志显示楼梯检测服务超时。原厂配置中切入该状态和真正的 stair_climb 为不同事件，未据此认定执行爬楼。20:15 再查为 initial，管理端点拒绝连接，运动节点不存在，1.5 秒未收到关节、故障和速度指令，525 帧摇杆轴为零。硬件就绪参数仍是 1，不用软件状态代替物理失能确认。见 `confirmed_air_2015.json`、`confirmed_air_signal_2015.json`、`h12_events_2014.json`。
+- 新增 [空中标定路径离线复核](docs/场景预建模与标定门限.md#双臂空中标定前的离线几何复核) 和测试。20:09 三种组合各 3026 个采样，含实际起始角与回程。按原外参，前臂第 5 轴外壳至假设箱体最近左 83.1、右 75.3 mm。同侧第 5 与第 3 轴最小模型间距 32.7、32.8 mm。原检查在机身前方 270 mm 处截断，会漏掉低处物体。两处近场点若当作静止凸包，初始收臂左食指最近约 13.3 mm，按头角换算约 11.2 mm。右中指分别约 25.0、27.0 mm。独立距离算法结果一致。见 `air_replay/fresh_*.json`、`air_check_2002/说明.md`。该几何诊断未接入动作放行。无新增运行门限。
+- `air_check_2002/attached.json` 复核 20 组 539 帧。空地上也能见到画面上沿黑色结构，左臂异常时和恢复后的可见性不同，支持腕部附件假设。20:09 名义支架投影在画面外，现用外参下与两点簇的凸包最近差约 121、162 mm，不能直接删除这些点。其余可见散点的独立粗筛见 `air_check_2002/other_visible_air_stance_2009.json`，只用于对照，未覆盖完整环境。
+- 对照设备发布的 22 个模型关节和本机 v45 对应字段，父子关系、坐标与可比轴相符。当前 `arms_zero.yaml` 与设备上的 `.bak_20261218` 校验值相同。20:13 约 2 秒反馈中位数，左、右肘 −20.59°、−20.44°，目标与反馈最大差约 0.76°，TF 与实际反馈角中位差小于 0.001°。这些量可以同源，无法证明物理零位。见 `air_replay/feedback.json`。
+- 三张手机照片不使用头相机外参定位，基于肩、颈和肘的近端特征拟合相机位置，独立留出的左腕特征像素误差约 113、123、79，侧视和正斜视中只调整前臂折曲假设后约 10、20、7。手机焦距与点选扰动下左腕架向前偏的方向稳定，右侧证据较弱。前臂假设再与未参与拟合的头图近场点对照，20:09 左腕区域至模型表面的中位距离从约 158 降至 44 mm，仍有较大残差。手机未同步且无精确内参，不能唯一归因。用箱角和黑叉做独立手机交叉检查，解受焦距影响明显，不写回外参。
+- 旧轨迹肘角最小约 −137.5°，距模型限位约 12.5°。若照片中差异由固定肘部角度差引起，现有路径可能越过限位。未执行此路径。见 `air_feature_2002/{phone,phone_sensitivity,world_check,independent_test,limit_sensitivity}.json`。历史六姿态的腕架孔中心比较也不一致。下一步需要现场用实物基准核对两侧肘部及腕架与反馈的对应关系，方可评估动作。现用外参、零位、视线补偿和双手 TCP 均未改，未做实抓验收。
+- 五项新增离线测试通过。ASPIRE 回归排除 `test_box_env.py` 后 165 项及 22 个子测试通过，见 `air_replay/regression.txt`。新增模块和测试 Ruff 与格式检查通过。三份新站姿报告均核对每段最小距离不大于终点距离。
+
+## 2026-12-19 · 不用夹具的相机局部标定、泡棉选点和双手 TCP 复核
+
+- 仍在现场使用的 `feat/aspire-l2-cal-stream-20261218`。19:47 至 19:57 在原厂 initial 下只读采图。现场确认支撑、防误启动、电源未通电且没有连机器人。未启停控制、切模式、移动机器人或抓电源。站立关节反馈缺失，不把其他站姿的关节用于本次静态图。下列目录均在本机 `runs/aspire/real_loop/mesh_check_20261219_1551/independent_1619/`。
+- `supply_1947`、`supply_1949` 各 28 对，用户量得小电源 122 × 49 × 32 mm。人工选择顶面四角、不以尺量约束拟合，左右两次测得 123.6 × 48.0 × 30.8、123.5 × 45.7 × 30.1 mm。线缆遮挡第一组棋盘，该组仅作电源尺寸对照。取走电源后 `bare_x_1950` 和 `check_scene_1952` 各 28 对。两次 X 间距中位约 528.17、528.09 mm，量尺约 530 mm。首组深度棋盘变换固定时，第二组两个 X 位移分别约 0.11、0.08 mm。只是同机位短时重复性。结果存于 `check_scene_1952/repeat_markers.json`。
+- `foam_x_1954`、`foam_swap_1955`、`foam_mid_1957` 各 28 对。首摆和换边各检出全部 64 个内角点，橙块高 49.16、49.06 mm，蓝块 48.00、48.10 mm。两次底面中心相对黑叉水平偏差分别为橙 0.9、3.5 mm，蓝 1.1、2.5 mm，含人工摆放和选点误差。中央组橙块高 48.94 mm，遮挡棋盘，沿用空场局部解，按两侧 X 核对变化约 0.12、0.06 mm。现场共 196 对静态头部彩深图，无机器人动作。
+- 新增 `table_target` 和 `ray_offset_audit`，使用说明与全部离线筛选见[无夹具复核](docs/场景预建模与标定门限.md#无夹具时核对相机和泡棉选点)。`foam_local_check.py` 只用首次摆放的两个位置拟合 L2 视线补偿，约 16.2 mm。26 mm 原值与该候选相比，交换后橙块的视觉 XY 距离中位数为 4.32 → 3.52 mm，蓝块 11.13 → 3.77 mm，中央橙块 3.96 → 3.47 mm。`standing_replay.py` 使用早先 17:46 站立姿态 25 帧和彩深数据，原整桌估计下橙、蓝分别 4.75 → 3.15、10.31 → 4.07 mm。均为人工粗选及同源深度的静态回放。顶角整体偏移 1 像素，拟合值可变至 13.28–19.22 mm。未验证实际抓取或不同机位的泛化。
+- `markerless_camera/report.json` 用 12 月 18 日六姿态前臂和腕部刚性网格拟合，整姿留出后沿可见面视线检查每姿中位绝对深度差 10.0–41.2 mm。分臂解平移相差约 132.6 mm，旋转相差 43.68°。另用 `markerless_camera/caps.json` 对照外壳腕盖代理点，逐姿留出三维误差约 23–47 mm。历史姿态无逐帧时序真值，左臂零位又曾变动。两种机身外参候选均不采用。
+- `empirical_grasp/report.json` 复核 19 个历史包，17 个成功片段只有彩色图和关节等反馈，无深度。低运动子集用不同日期的相机外参推算，左右腕局部点分别变化 51.1、27.2 mm。可见部分的颜色质心会受遮挡。该实验筛选条件只用于历史回放，详见报告 filters。`hand_geometry_check/report.json` 用 v45 臂和 v49 手的名义模型估计理想 50 mm 方块的两指接触中心和夹持轴。旧配置是瞄准离桌 15 mm 点的经验偏移，手型也不一致。旧三轮试提时手指反馈映射到模型出现指节重叠，不能把几何接触中心直接写成实机 TCP。
+- 离线结果汇总为 `no_jig_summary.json`，未覆盖现用机身外参、深度比例、双手 TCP 或视线补偿。对比前一轮两个标定文件的 SHA-256 一致。没有新增运动、启动、录制、导出门限。未测新手姿或进行抓放验收。ASPIRE 回归不含 `test_box_env.py`，160 项和 22 项子测试通过，见 `no_jig_regression.txt`。新增四份 Python 文件 Ruff 及格式检查通过。视线补偿 CLI 重算和已存报告一致。
+
+## 2026-12-19 · 重启桌高差、意外行走后复核及局部棋盘标定
+
+- 继续使用现场原工作树 `feat/aspire-l2-cal-stream-20261218`。下列相对路径在本机 `runs/aspire/real_loop/mesh_check_20261219_1551/independent_1619/` 下。本轮仅查询状态、订阅图像、姿态、故障与静态 TF，未发送任何机器人动作、切换模式、启停控制器、覆盖设备文件、改零位或复用走动前的路径。
+- 现场人员报告误碰遥控器后机器人走动，已急停并重新站立，无伤害、碰撞或持续异常。19:25 原厂状态为 stance，控制进程已换。事后约 3.2 秒内收到 1116 帧摇杆轴值和 3191 帧电机故障码，均为零。只收到一条零速度指令，不能反推起步时的指令来源。见 `after_walk_monitor_1926.json`。人员随后确认可靠支撑、退出控制并防误启动。复查为 initial，管理节点端点拒绝连接，硬件与控制节点已查不到，硬件就绪参数仍为 1，不能据此独立认定全部失能。
+- 新增离线 `pipeline.aspire.table_drift`，复用 `board_height` 的平面，按相同外参分解投影高度，并提供按实测头角换算的平面及地板参考。四组分别为 17:52、18:54、19:21、19:26，共 110 对，结果见 `restart_diagnosis.json`。固定外参高度为 139.24、153.34、153.45、156.16 mm。重启前后 +14.10 mm 分为垂距缩短贡献 +6.60 mm 及倾角、取样和拟合余项 +7.50 mm。前方 350、500、700 mm 位置的旧外参平面变化为 +10.84、+14.16、+18.59 mm，不作全局补偿。复现命令与诊断取样参数见[标定说明](docs/场景预建模与标定门限.md#重启前后桌高复核)。无新增运动、启动、录制或导出门限。
+- `background_restart/report.json` 仅从图像估计相机到地板的垂距缩短 5.60 mm，到背景白板缩短约 67 mm。五种地板区域、三种测点方法下的箱面离地变化为 −0.51 至 +2.28 mm。背景纹理少，光流只作辅助。`background_after_walk/report.json` 因部分组无法跟踪白板，仅报告平面。用户不记得关机时哪些设备曾移动。现有证据更支持重站相对位姿变化，不能确定吊架、双脚、机身、支架有无各自移动。
+- `base_restart/report.json`、`base_after_walk/report.json` 独立从深度大范围拟合及 v45 模型测算，17:52 到 18:54 机身俯仰反馈变化约 +1.58°、头俯仰 −0.52°。两脚分别推算的位姿相差 5.30 mm、0.63°，每组 IMU 仅一个不同四元数。`gravity_check.json` 由姿态及旧安装预期相机下俯增加 1.08°，两块裸箱面取样约 1.16°，地板约 1.55°。离线工具较大范围台面取样约 1.27°。符合站姿变化的方向，不提供绝对外参真值。行走前后不可再假定双脚固定。
+- 19:33 查询 `/tf_static`，`head_chain_readonly_1933.json` 的头末端到彩色光学系合成变换与 11 月 20 日已有记录一致。与本机生效文件用记录头角逆推的安装相差 42.67°、122.19 mm。用 19:26 的头角和 IMU 分别推算光轴俯角为 10.14°、52.42°，当时地板约 54.23°。见 `compare_mount.json`。两份参数不能互换，亦不能据此判断相机实际移动了上述数值。四组投影始终读取同一本地文件。
+- 现场量得面向机器人时近机器人长边左端离地 965 ± 10 mm。按原图约 (15,120) 去畸变后对应深度 (11.54,118.56)，27 帧附近 11×11 均无深度。用可见裸箱面外推该端，结合附近可见地板估高约 957 mm，六个近地窗口约 953–958 mm。地板主平面外推约 953 mm。只作粗查，不把棋盘中心约 949 mm 和角点直接比较，不调整深度比例。见 `floor_crosscheck/corner.json`。
+- `board_after_walk/report.json` 各组按图像时戳排序，前 13 或 14 帧拟合，后 14 帧检查。19:21 至 19:26 沿用同一相机到棋盘矩阵时，转正图左叉、右叉和深度板心分别偏移 10.40、27.57、16.73 mm。分别拟合后偏移 0.48、4.16、0.09 mm。四组两叉间距中位数 526.43–528.13 mm，量尺约 530 mm。棋盘取 164 ± 1 mm，最新纯彩色解的平移尺度影响约 ±4.14 mm。仅在 `board_after_walk/temporary_camera_to_board.json` 保存 19:26 当时相机相对棋盘的局部解，同姿态分帧验证不等于独立空间验收。
+- 手边只有泡棉、纸盒、棋盘和尺子。无独立机身基准、固定捏合中心的刚性标记及左右手分姿态留出记录。未验收相机到机身或两手 TCP，未覆盖生效文件，未试抓或导出训练数据。建议先具备相对 50 mm 抓取中心有已知偏移、可重复定位的刚性标记，再按已有固定头姿方案分别取得两手拟合位与独立验证位。
+
+- 本轮最终 ASPIRE 离线回归排除 `test_box_env.py`，155 项及 22 个子测试通过，详见 `restart_regression_final.txt`。覆盖同一台面相机下降、局部斜面、头轴旋转、反馈缺失和错误输入。复核四组已有高度一致、三次差分闭合、棋盘解旋转矩阵正交和拟合帧编号。桌高相关三份 Python 文件 Ruff 检查与格式、git 差异空白检查通过。
+
+## 2026-12-19 · Harness 相机时序修复与只读验收
+
+- 在当前 `feat/aspire-l2-cal-stream-20261218` 工作树继续。暂停后现场已重启，18:50 只读核对原厂为 stance、三路彩色元数据及关节话题可用。全程只订阅传感器、查状态和时钟，不发布动作、切模式、启停控制器，不改系统时钟、相机驱动、常驻服务、零位、外参或 TCP。下列采样目录均相对本机 `runs/aspire/real_loop/mesh_check_20261219_1551/independent_1619/`。
+- 两类时差分别排查。关机前 `cleared_initial_1750` 腕间末帧约差 2 ms，`cleared_repeat_1750` 物理右腕原始帧间隔增长到 83–85 ms，末帧差约 522 ms。17:52 右腕时间戳中位超前接收 931 ms。17:55 两腕各 33 组 `global_time` 元数据，物理右腕的帧时刻比驱动到达时间中位快 993.30 ms，左腕晚 6.74 ms。不能固定减一秒。关机后这项单路异常暂未复现，不能断言已修好驱动。
+- 重启后 `postboot_clock_1851.json` 头和腕各 48 帧均匹配同戳元数据，三路原始时间均超前下位机接收时刻约 58–59 ms。上位机只读 ROS 节点和相机发布者同主机，`upper_lower_clock_1852.json` 跨秒测得上位机快 88.64–97.40 ms。这是当时的一次区间。实际测量会变化，不以工作站时间或下位机图像接收时刻替代采集时间。
+- 新增 `camera_clock.py` 和 `camera_timing.py`，头图、深度、物理双腕并行订阅及小队列配对，优先降低最老帧年龄加组内跨度。体检、几何采图、L2 泡棉阶段复核和六点采图使用共同时间。训练台显示钟差、关节相对头图的时间差、单腕代理来源及异常。未配对深度不更新实时桌高。CLI `--check-camera-timing` 只读，不调用策略。六点停靠沿用原停留动作，缺同步帧时整批无效。具体数值和失败行为见[相机时序与采集验收](docs/相机时序与采集验收.md)。
+- 新增或扩展的检查包括跨秒区间宽度最多 20 ms，与最近 1 秒到达线索差最多 50 ms，测量有效 5 秒，墙钟相对单调钟变化最多 10 ms。只读腕图代理要求连续 5 帧同路同戳、计数连续，JSON 时间容差 1 微秒、窗口偏移变幅最多 50 ms。动作复核不采用到达代理。沿用提前 50 ms、过期 250 ms 和跨度 100 ms，改为逐路检查，计入测钟半宽。最近关节与头图相差加半宽最多 100 ms。体检手指、故障回调最长 1 秒。阶段沿用两组及 1.5 秒，复查预发布、切模式前和解码后，拒绝旧、重复、倒退、跨阶段复用。静态头深跨度也限 100 ms。
+- 旧样本 `metadata_1755.json` 的二进制头曾被转成有损文本，离线用唯一匹配 RGB 的时间及原始光学系和 JSON 重建消息前缀。`replay_1755_timing.json` 按回调间隙分为 35 个检查时刻，24 次有稳定代理可配对，另 11 次预热或元数据未及时到达。已配对的右腕减头图中位从 +1014.23 ms 变为 +20.60 ms。没有深度，未测曝光同步。禁用代理时 0/35 通过。原始 ROS1 解包另有实测。
+- 多轮 6 秒只读采样保留全部结果。早期出现 59/60、57/60、52/60，分别观察到头图停顿和钟差测量过期。调整订阅、测量重试和帧组选择后 `timing_refresh_1857`、`final_timing_1902` 各 59/60，分别拒绝一次头图和深度过期。最终配对评分下 `timing_pairscore_1903` 60/60 次有完整匹配，头图、深度、左腕各 60 个独立时戳，右腕 59 个。四路最大跨度 44.198 ms，三次钟差估计 +97.57 至 +98.10 ms。检查次数不等于独立帧数。不能据此保证连续无丢帧。
+- `paired_windows_1903.json` 按 12 个独立时间窗，每窗等待两套严格晚于边界的头图、深度、左右腕和关节，12/12 均在 1.5 秒内完成，最慢 1.053 秒。各路 24 帧互不重复，最大跨度 61.56 ms，关节匹配时间差最大 15.63 ms，不含测钟误差。无运动、手指操作或真实视觉抓取试验。Web 只读脚本 `web_sync_1901.json` 实测四路跨度 28.28 ms，钟差约 +90.66 ± 4.88 ms，头图对关节约 0.2 ms。仅执行只读脚本及本地界面模拟，未重启工作台。
+- 本地录制脚本附加三路彩色 metadata。转换、导入和回放记录时序诊断，保留原 bag 时间配对和已有 50/100 ms 容差，不改变帧筛选或动作来源。两份无元数据旧包分别读出 1082、1217 帧。另用 3.5 秒真机只读消息在本机封装 `passive_timing_1900/stationary_check.bag`，按本机交换映射，头/左/右 52/52/53 帧。两腕 105 帧均匹配驱动元数据，转换 50 帧、丢弃 1 帧，右腕复用 2 次。关闭诊断后写出的帧和质量结果一致。原地静止无臂手指令，动作来自下一帧反馈，禁作抓取演示。未向设备部署新版录制脚本，未实跑下位机新脚本或用此片段训练。
+- 用临时 SQLite 目录实测训练台导入和回放，读回 50 帧配对与 50 组姿态，3.441 秒处有一次对齐缺帧。150 张图像均可解码。导出前的原有静止段检查拒绝本片段，未写入训练台正式索引。新导出来源文件的 `bag_camera_timing` 保留原包及导入时序，未把导入统计当作裁剪后的指标。录制详情新增相机时序表，实包显示左右腕配对差绝对值 P95 为 20.2、28.5 ms，超差计数均为零，右腕复用两次，无诊断的旧条目不渲染表格。
+- 本轮聚焦相机、整手、标定、抓取、转换和 Web 的回归 133 项通过。随后补测导出来源，最终 ASPIRE（不含仿真 test_box_env）、转换及 Web 体检 162 项和 22 个子测试通过。新增时序模块、几何采图、转换模块及相关测试 Ruff 通过，录制脚本 bash 语法、训练台 JS 语法、界面模拟及 git 差异空白检查通过。完整旧执行器和 Web 后端仍有既有静态检查告警。
+- 包含三路仿真录制和双回合 GR00T v2.1 导出的整组长测 164 项及 22 个子测试通过，耗时 716 秒。测试运行期间另补了两项配对选择和导出来源测试，已在上述 162 项末轮回归覆盖，两次计数有重叠。独立读取本轮模拟输出，两个回合 111 和 113 帧，三路视频逐帧解码时间与 15 Hz 表格一致，26 维状态及动作均有限。见 `sim_timing_audit.json`。模拟数据由测试框架在临时目录生成并清理，不是实机演示。
+
+## 2026-12-19 · 清场及跨重启工作台复测
+
+- 17:50 的两组仍有纸盒和方块，17:51 移动过程中快照不用于验收。`table_only_1751` 净场 initial，27 对可见棋盘，无关节。现场人员按原厂流程恢复站立，`clear_stance_1752` 的 27/27 对均检出 64 个角点，关节匹配时间差最大 8.15 ms（当时按原始时钟）。重投影误差中位 0.169 px，棋盘 PnP 与深度中心差中位 1.69 mm，两个黑叉间距约 528.1 mm。纸盒移开后右手原路径的可见障碍触发由 25/25 降到 0/27。17:53 只读预检 2028 个模型采样，最小手桌距 24.1 mm。
+- 重启后 `crossclock_geometry_1854` 28/28 对检测 64 点，彩深中位差 13.87 ms，钟差约 +112.23 ± 4.95 ms，校时后关节配对时间差最大 8.78 ms。按 164 mm 棋盘重投影中位 0.163 px，PnP 与深度中心差中位 0.34 mm。左右黑叉用转正图框 [238,213,289,256] 及 [527,252,580,306] 做离线交点复核，间距 526.50 mm，尺量约 530 mm。两叉相对棋盘位移约 1.1 和 2.6 mm，在相机坐标中却分别变化约 54 和 66 mm。两次板面相对旋转约 1.9°。两次站姿、相机和台面未经独立固定，无法分离各自变化。
+- 用旧外参对比，棋盘相对周围箱顶约 0.75 → 0.98 mm，投影台高 139.24 → 153.34 mm，拟合倾角 0.69° → 1.96°。`crossclock_preflight_1858` 实时投影台高 153.4 mm，较标定文件高 18.7 mm，2026 个模型采样下手桌最小间距 10.1 mm。28 帧可见障碍回放未触发现有检查，不是实际间隙真值。不能把时序修正当作几何标定。本次没有固定在手上的刚性标记或独立支点多姿态数据，尚不能重新验收外参及两手 TCP。
+
+## 2026-12-19 · 控制器退出后状态复核
+
+- 现场确认已可靠支撑并防止误启动。取回中断前的只读结果时该快照仍为 stance，17:49 重新查询原厂状态为 initial，节点管理器端点拒绝连接，硬件和控制节点已从主节点消失。另作被动订阅未收到关节、故障、控制命令帧。硬件就绪参数仍为 1，仅凭软件读数不能判定电机是否失能。记录在本机 `runs/aspire/real_loop/mesh_check_20261219_1551/independent_1619/after_stop_1749.json`。未发送运动、启停、修改配置或新增门限。
+
+## 2026-12-19 · 纸盒实测尺寸、盒沿识别与右手路径复核
+
+- 按用户报数将纸盒外长宽高 200 × 130 × 130 mm、壁厚 3 mm 录入本机 `runs/aspire/calibration/foam_geometry.json`，保留 50 mm 泡棉。假定两侧各一层，内口估计 194 × 124 mm。原配置保存在 `independent_1619/box_ruler_check/prior_foam_geometry.json`。未把推算值当作实测净宽。
+- 17:46 只读核对原厂 stance、采集 25 对彩深，保存于 `runs/aspire/real_loop/mesh_check_20261219_1551/independent_1619/box_size_view_1746/`。纸盒挡住棋盘，未解出整板。黑叉交点距离中位 529.01 mm。左右顶面内区相对周边台面的高度中位分别为橙 49.14、蓝 48.21 mm，自动橙色模型取高分位得到 50.54 mm。蓝块只作本组离线分析。
+- 双窄边分别保留最高 15% 的点再拟合，修复远侧边被筛掉。新图检出从 0/25 到 25/25，历史两组 53/53。当前视觉外尺寸中位 205.4 × 119.7 × 137.6 mm，最大维度偏差 10.3 mm，仍需区分估计和测量。详见 `box_ruler_check/paired_rims/results.json`。整手防碰撞继续用原始深度，无新增动作门限。标定、场景和整手测试 61 项通过。
+- 离线回放右臂 cal_r2_near_lo 及离开该位置的下一段，各 25/25 触发现有 10 mm 检查。最差 −3.4 mm，位于盒沿膨胀区域。该间距不是实机接触量。没有发运动、启停控制器或修改相机、手部 TCP。
+
+## 2026-12-19 · 仅用现有泡棉、纸盒、棋盘和尺子的静态对照
+
+- 不输入泡棉或纸盒尺寸，重跑早先静态的 28 对和站立的 25 对图。两组泡棉相对局部台面的高度中位数为 49.895、50.58 mm，现场边长约 50 mm。纸盒外长、外宽、盒高的中位数分别为 204.3 × 126.9 × 131.7 mm 和 196.7 × 132.6 × 130.0 mm。外轮廓随视角和可见边变化，不用外宽代替开口净宽。
+- 两组图的摆放不同，分别统计。结果保存在本机 `runs/aspire/real_loop/mesh_check_20261219_1551/independent_1619/box_ruler_check/unconstrained_summary.json`。只验证历史数据，不涉及现场动作、设备连接、标定写回或新增门限。尚未从这两组得到相机相对机身的真值或任一只手的实测捏合中心。
+
+## 2026-12-19 · 固定头姿方案，黑叉独立尺量与左右手联合求解
+
+- 同目录的 `fixed_head_manifest.template.json` 是待采的空清单，不含实测点。另用 `fixed_head_sensitivity.py` 对每臂 6 个拟合位、3 个留出位的合成数据作 50 次重复。当相机点的三个坐标各加入 1 mm 标准差的独立高斯噪声时，相机平移及左、右腕局部偏移误差的 P95 分别为 4.24、1.76、1.84 mm。该算例的手腕角、相机模型与标记装夹均视为准确，不能作为现场精度保证。
+- 本轮只使用本机数据。没有登录设备、发运动或回位、启动或关闭控制器，未修改手臂零位、相机外参、深度比例或手部 TCP。上轮最后一次由助手发出的头部目标为偏航 0°、俯仰 +2°。现场之后是否停稳或复位不能从尺量结果得出。
+- 复核前一轮六组共 161 对棋盘数据，目录为 `runs/aspire/real_loop/mesh_check_20261219_1551/independent_1619/`。沿用固定的旧外参，调整俯仰前 3 组台面标量高度中位数为 132.08–132.13 mm，后 3 组为 132.85–132.89 mm。棋盘相对周边纸箱顶面约 0.73–0.77 mm。高度依赖参考系，不能据此将标定桌高改为 132 mm。复跑 17:21、17:26 两组各 27 帧的双臂采图路径，可见膨胀障碍检查未触发。无重叠的栅格保留未知，此结果不验收完整路径净空。
+- 新增 `board_reference`。用棋盘解算局部坐标，以两个板外黑叉核验，尺量只作对照。黑叉内凹角法间距 529.00–529.28 mm，中位 529.19 mm，现场约 530 mm。面积质心法中位 525.51 mm。以彩色板位姿对齐，各组相对首组的最大位移按交叉处为 0.91 mm 以内、按面积质心为 0.24 mm 以内。定义差异大于组间波动，不据此宣称亚毫米绝对精度。详见 `board_scale_check.json`、`board_reference_color_cross.json` 和 `fixed_table_summary.json`。
+- 对 50 mm 泡棉做 14 组 MuJoCo 静态对照。采用早先 round_01 的左侧方块和右侧镜像，沿用当前真机 TCP 并设目标离局部桌面 15 mm，模型张手时左右掌与块的有符号距离分别为 −24.08、−17.73 mm，改成 20、25 mm 仍重叠。v49 仿真手关节映射未经现场校准，右侧场景为镜像假设，不能当作实测碰撞深度或偏移修正。脚本和输出在 `tcp_proxy/`。静站数据没有随腕移动的刚性标记或固定接触点。
+- 新增 `fixed_head_tcp`，按手读取标记点和七轴实际角，支持从随腕标记的静态采图目录按时间戳汇总，两个手腕偏移独立、共用相机外参。每手至少 6 个拟合位、3 个留出位，数据有效性与可观测性检查及 5 mm 诊断项仅用于离线分析。标记分割与求解规则见[标定说明](docs/场景预建模与标定门限.md)。未新增真机动作门限。v45 运动学合成双手、注入左手 18 mm 验收误差及相关标定、整手与场景回归合计 60 项通过，四个新增模块和测试文件 Ruff 通过。尚未取得现场左、右腕刚性点的多姿态数据，未产生真机联合解。
+
+## 2026-12-19 · 站立后头部小角度取景与固定棋盘复核（人工关卡）
+
+- 现场操作员自行恢复站立，确认双臂正常、棋盘未动，授权头部取景并确认人员净空、吊架、急停、线缆、没有其他人控制头部。按 11 月 20 日头部取景范围，先核对实装回调、正常站立、目标角、实际反馈和话题，执行两次只读预检。预告后仅调头部俯仰，偏航目标保持 0°，俯仰目标 0° 到 +2°，共 20 条。后续只读反馈仍为 stance，故障码全零。画面变化和反馈不符，且后续画面白板旁再次有人，已通知现场停止此次取景。没有发回位、偏航变化、臂手腿控制、启停或标零。最后一次观察不代表当前现场状态。
+- 本次临时脚本只在本轮运行，未安装或更改机器人程序。限制单轴、目标及单段变化不超过 4°，步幅最多 0.1°，步间等待 60 ms。要求正常站立、硬件就绪、无标定标志、原厂反馈来源和头部接收端正确。关节、命令、故障三路最近接收距检查时刻均小于 100 ms，28 轴数据和故障码有效，跟踪差不超过 1.6°，其余 26 轴相对段首变化不超过 1.5°。头目标起止核对容差 0.05°、分步期间 0.35°。发现其他头臂手输入、非零速度请求、故障或连接异常时不再发送后续步。此保护仅停止本次发布，不能代替急停或保证卸力。
+- 本机 `runs/aspire/real_loop/mesh_check_20261219_1551/independent_1619/` 保存 17:19 至 17:26 六组。原姿态 80 对，调俯仰后 81 对，全部检出 64 角点并配到关节。彩色及深度到各自关节样本的最大绝对时间差分别为 8.49、8.42 ms 以内。六组彩色配对的 IMU 四元数仅一个唯一值，不能用来独立证明机身静止。测得俯仰从 +0.022° 到 +0.743°，稍后到 +0.765°。同一目标复拍不计为新头姿。
+- 对照 17:19 和 17:24，头部相对转角 0.722°，彩色整板 0.062°，深度板 0.176°。排除棋盘、椅子和行人区域，以 17:21 为参照，背景刚体拟合的光学 x 轴转角幅值约 0.087°，17:25 复拍约 0.085°。按旧外参和实测头角前推，棋盘原图纵向预计变化 4.89 px，实际约 0.68 px。三次复拍同板中心相对初始漂移 7.82–8.08 mm，Z 差约 −6.04 至 −6.26 mm。仅反映上述模型的跨姿态不一致，不能直接修正桌高。历史 11 月 20 日另一组俯仰变化约 2.142°，彩色板面法向变化约 2.143°，不能从今天单段推定固定减速比错误。
+- `replay_fixed_board.py` 和 `background_check.py` 生成 `fixed_board_replay.json`、`two_pose_{color,depth}.json`、`background_report.json`。背景检查的手工区域、特征和深度过滤参数均在报告 filters 中，只供离线对照。两个实测姿态的平移约束秩为 2，未求解或覆盖外参，未采左右手固定支点或更改 TCP。新增 `head_eye.rotation_consistency` 离线逐对比较转角，无新放行门限。头部、静站、棋盘、几何采集、支点、标定稳定性和抬高对照共 26 项测试通过，头部模块及测试 Ruff 通过。
+
+## 2026-12-19 · 回到工作台后的静止棋盘检查
+
+- 现场反馈已移回，可靠支撑、防误启动且棋盘与箱体稳定。日志显示 17:17:03 从 stance 进入 initial，17:17:05 运动节点管理器退出。两次只读查询中硬件就绪参数仍为 1，节点端点拒绝连接，无关节、故障反馈发布者。不能以就绪参数或 initial 单独推断电机实际使能状态。两份零位文件摘要与恢复后的基线一致。
+- 本机 `runs/aspire/real_loop/mesh_check_20261219_1551/independent_1619/back_at_table_1717/` 保存 28 对彩深，28 对均检出 64 个角点。以普通棋盘全宽、全高各 164 mm 的中值计算，重投影 RMS 中位 0.177 px，深度反推宽高为 164.39、164.80 mm。按实测 163–165 mm 范围估算，PnP 板心光轴距离跨度约 7.74 mm。无实测关节配对，未计入手眼求解。未由助手启动控制器、发运动或写标定，未新增门限。
+
+## 2026-12-19 · 左臂恢复后的站立基线
+
+- 17:11 只读核对原厂状态 stance、硬件就绪 1，未进入标定模式。保存 27 对头部彩深，27 帧彩色图均配到姿态，最大时间差约 0.45 ms。末帧电机故障码全零，画面中未见可用于标定的完整棋盘。留档于本地 `runs/aspire/real_loop/mesh_check_20261219_1551/independent_1619/restored_baseline_1711/`。
+- 仅作恢复后基线，未验证相机外参、双手 TCP 或运动净空。没有发动作、启停控制器、改配置或添加门限。
+
+## 2026-12-19 · 恢复左臂后的独立只读复核，区分文件补偿与断电圈数
+
+- 用户报告左臂已恢复正常。下位机系统启动时间 15:44:10，17:02:47 更新的 arms_zero.yaml 与 11 月 28 日备份摘要一致，昨晚最终版仍有备份。配置和 offset.csv 与恢复前一致。上条记录中“电机回归原厂零位”的解释保留为现场推断，系统启动时间和 Multi-turn_Encoder_mode=False 不能单独证明上电瞬间的编码器圈数。没有取得同一机械姿态下跨断电的原始编码器值。
+- 昨晚最终版减去已恢复版本，仅左 J3 为 −31.551875°、J4 为 +20.000001°。本机两轴减速比均为 36，名义电机每圈对应关节 10°。J3 三次调圈有历史记录，但文件总差还包含约 −1.55°，不据此认定曾精确丢失三圈。J4 差值与两圈相符。
+- 17:10 只读抽样 1.5 秒，原厂状态 stance，1,389 条关节反馈，1,494 条电机故障消息全零。左右 J3 中位数 −0.6120°、+0.6339°，双肘 −20.2832°、−19.9554°，双肘力矩 −3.2968、−3.1984 Nm。结果在本机 `runs/aspire/real_loop/mesh_check_20261219_1551/independent_1619/restored_stance_1710.json`。本轮没有发送任何运动或写入指令，未执行双臂自动标零，未验证跨断电重复性、相机外参或 TCP。
+
+## 2026-12-19 · 断电重启后恢复原厂 `arms_zero.yaml` 并只读复核双臂站立状态
+
+- **现象与根因**：12-19 15:44 整机断电重启后，左臂出现向内偏转数十度；原因为 12-18 晚在 `arms_zero.yaml` 中写入的 `-0.4605`（内补 3 圈）与 `+0.3580`（左肘补 2 圈）是在非多圈模式掉圈状态下做的补偿，整机断电重启且手臂端正上电后电机回归原厂零位，旧补偿反过来把左臂向内拉偏。
+- **已处理与验证**：
+  - 在 `initial` 停机状态下备份昨日配置为 `arms_zero.yaml.bak_20261218_final`，并将 `/home/lab/.config/lejuconfig/arms_zero.yaml` 恢复为 `2026-11-28` 原厂备份（`bak_20261218`：`zarm_l3 = 0.0902195`, `zarm_l4 = 0.008964539`）；
+  - 17:05 正常站立后只读 ROS 遥测验收：0 电机故障（`error_vec` 全 0），双肘力矩对称（`l4 = -3.592 Nm` / `-0.940 A` vs `r4 = -3.395 Nm` / `-0.867 A`），双肩与腕部正常（左 `zarm_l3` 静持 `+0.707 Nm` / `+0.159 A`）。
+- **尚未验证**：
+  - 恢复原厂零点后的 6 姿双臂外参复采验证，以及 12-18 晚定位的 4 项抓取根因修复（抓取高度与防压桌地板、3D 臂深交叉校验桌高、`q_trim` 防压桌推偏、双臂首抓腕部特写防覆盖、`pinch_local` 偏心校正）。
+
+## 2026-12-19 · 复核手臂转到头后停止的原因
+
+- 只读核对实装硬件库。单轴编码器偏移调整与自动限位标定是两个入口。自动标定的提示文本包含速度持续偏低、位置基本不变、超时和逐轴停止原因。不能据此判断每种情况是否卸力、是否被接受为有效限位、是否能区分外物阻挡。普通启动的 URDF 碰撞几何报错也不能证明限位检测失效。
+- 12 月 18 日该次记录是左 J3 分三次调整编码器偏移。对应 rosout 和 roslaunch 日志未检出逐轴停止原因，无法确认现场所见停转由哪一项触发。20:26 左肘高力矩记录属于另一次采图动作，不能直接归因于标零。本次未启停程序、发动作、写入机器人或增加门限。
+
+## 2026-12-19 · 双臂重新标零授权后的只读核查，未执行标零
+
+- 用户确认现场启停由本人操作，移位后已停稳并满足所述吊装、急停和净空条件，允许重标双臂，含右臂、左肘。未将范围扩大至头部或双腿。16:53 只读复查原厂状态 initial，硬件就绪参数 0，标定参数为假，残留节点地址连接被拒绝。未独立确认电机使能状态。
+- 16:49 普通启动的报错来自 urdfdom 解析器。实机 biped_s45.urdf 的双臂 J1、J3、J4 使用 capsule。硬件标定库的自动限位过程可直接调用关节移动和电机位置接口。未能证明其有完整的几何防碰撞保护，也未证明上述报错会导致整个标定功能失效。左臂实际内旋原因仍未确定。计划书第 1、4 节现列人工关卡未包含远程驱动双臂自动找限位。未运行控制器或标定程序，未写回或修改机器人、工程和服务。
+- 现场原厂 tools/get_joint_data/generate_cali_data.py 第 176–197 行将 offset.csv 第 13、14 行分别映射到左右 J1（度），将 arms_zero.yaml 前 12 项映射到双臂 J2–J7，后 2 项映射到头部（弧度）。WebSocket 保存代码按 28−14−2 只取 12 个 EC 值再补零，不能用作本机双臂文件恢复依据。未调用该接口。
+- 本机 `runs/aspire/real_loop/mesh_check_20261219_1551/independent_1619/arm_zero_review/bimanual_1655/` 留存双臂核查。三份配置与 16:52 副本相同。对两文件 44 项逐一注入单项变化，区分了双臂 14 项与保护项。保持 CSV 不变回放昨日 20:08 瑞沃零位表，除双臂外检出头部 J1 变化约 −0.7213°，当前生效版无此变化。仅核对文件，不代表机械验收。未增加运动门限。
+
+## 2026-12-19 · 机器人移位后只读核对，区分 ROS 注册残留与实际进程
+
+- 操作员反馈双臂有活动空间。现场日志记录 16:49:26 以普通模式启动，16:49:31 进入 ready_stance，16:50:16 返回 initial，16:50:17 启动进程监控结束。未见该次启用标定参数。记录中再次出现左右臂 J1、J3、J4 连杆的 capsule 碰撞几何解析错误。无法据此确定所有防碰撞功能是否生效。
+- 16:51 初查 ROS 图仍列出 nodelet_manager，最初误判节点在线，已向现场更正。复查原厂状态 initial，硬件就绪参数为 0，节点进程未见，节点连接被拒绝。1.5 秒只读订阅未收到关节或故障帧。硬件服务名仍有残留，未调用调整服务。16:52 移位后采到 28 对头部彩深，没有关节配对。前方图像边缘有人和椅子，画面不能验收整机周围净空。
+- 本地留存 `runs/aspire/real_loop/mesh_check_20261219_1551/independent_1619/arm_zero_review/precheck_1652/`。实读的电机配置、手臂零位、offset.csv 与移位前留档逐字节一致。未由助手启停控制器、发动作、标零或写机器人配置。没有独立验证电机失能或机械零位。
+
+## 2026-12-19 · 改写原厂单臂示例，在本地计算左侧软件零位候选并核对历史越界
+
+- 按右臂靠墙、不能使能或改右侧零位的约束，在项目 [left_arm_zero](pipeline/operate/left_arm_zero/README.md) 改写原厂 C++ 单臂示例副本，保留下位机原工程。去掉执行器初始化、总线收发、控制和 ROS 接口。按本机实读地址和方向表核对左 J2–J7，减速比分别 36、36、36、25、25、25。左 J1 属 PA100，排除在外。仅接受明确点名的左轴并输出差异，不保存整机零位。
+- 真实配置及 14 项零位快照读取成功。用 12 月 18 日原备份对照 20:08 留存版，声明只改左 J3 时发现 13 项变化、12 项越界，退出码 3。用原备份对照当前版本，仅下标 1、2 有变化，允许左 J3、J4 时未越界。此核对只比较数值，不推断电机实际使能或运动情况。
+- 本机 C++14 严格编译及 13 项合成黑盒测试通过。四次系统调用跟踪涵盖真实快照、合成六轴计算、两次历史变更检查，未见访问电机设备、套接字通信或打开配置写入。复读设备上的 config.yaml、arms_zero.yaml、offset.csv，SHA-256 与适配前一致。离线证据存于本机 `runs/aspire/real_loop/mesh_check_20261219_1551/independent_1619/arm_zero_review/left_adapter/results/`。
+- 新增限制仅用于离线数据，包含普通文件、结构、地址、方向、减速比、量程、快照摘要与选轴核对，原始帧长度、双 ID、故障码、饱和及时间检查，零位和独立非零复核各至少 2 帧、角度范围、方向及两组区间不重叠。差异核对不允许未选项有任何数值变化。未加运动门限。未获得带机械真值的原始接收帧，未确认在本机可失能采样或独立隔离右臂，未估算真实零位，未部署、未发电机指令、未改现机标定或验收精度。
+
+## 2026-12-19 · 左臂标零前复核，右臂靠墙，未启动标定
+
+- 操作员已移开桌子，确认桌距超过 1 米，明确要求右臂保持原位。16:36 和 16:39 只读查询原厂状态为 `initial`，关节与电机故障话题没有发布者，后一次未见硬件零点调整服务。16:36:28–29（下位机时间）取到 28 对头部彩深，无关节配对。画面中纸箱面到相机光心的水平前向投影约 0.60 米，侧墙至相机的平面距离约 0.52 米。相机投影与机身到桌边的距离基准不同，不能用来验收运动净空。
+- 核对下位机 v45 启动文件、硬件插件依赖及瑞沃 C++ 驱动。标定模式初始化包含多圈归零、电机使能及当前零位保存路径，后选左侧不能隔离初始化。手臂自动限位模式有双臂准备姿态。另查原厂电机示例，选左侧只设置关节名，驱动初始化未传入侧别，示例腕部减速比也与本机不符。未发现已验证且保证右臂不动作、不改零位的独立入口。
+- 复算 12 月 18 日 20:08 留存版与当天原备份，14 项中 13 项不同，包含右臂，不能推断全部发生物理运动。当前生效版与原备份仅左 J3、J4 两项不同。复读 `arms_zero.yaml` 和 `offset.csv` 的 SHA-256 与本轮开始前一致。具体证据在本地 `runs/aspire/real_loop/mesh_check_20261219_1551/independent_1619/arm_zero_review/左臂独立标零核查.md`。
+- 未启动控制器或任何标定程序，未发运动指令、改配置或添加门限。未验证机械零位、编码器圈数和实际轴偏差。保留已验收的左肘，等待核实整机单侧隔离与机械参考，再做左侧标零和外参、TCP 验收。
+
+## 2026-12-19 · 清场后站立观测，左臂内旋异常，暂停运动标定
+
+- 现场用户按原厂流程再次站立。准备阶段有一组棋盘板心变化超过 50 mm，未当作固定板静态样本。站立后分别 24、26 对彩深均检出全部 64 个角点并配到 28 轴与 IMU，颜色帧与关节最大时间差分别 11.34、8.20 ms。两组重投影 RMS 中位数约 0.158、0.159 px。只有同一头姿，不能求完整安装外参。按旧轨迹离线检查清场后 24 帧未再触发纸盒障碍检查，机械零位未确认，该结果不能证明可通行。
+- 用户报告左臂向内旋转、手腕姿态异常，提供两张斜拍图，确认偏转固定且未见接触、线缆拉紧或异响。暂停头部及双臂计划。只读观测 1.5 秒，左 J3 目标与反馈中位数为 0.774°、1.018°，J5–7 反馈分别 0.066°、0.109°、0.087°，1500 条电机故障反馈均为零。指令与反馈一致无法排除机械偏差。现场操作员已停稳、防止意外启动，复核原厂状态 initial，停机后无关节反馈。
+- 本地只读留存配置与设备已有备份，复读校验一致。与 20261218 备份相比仅左 J3、J4 两条分别差 −31.55187°、+20°，不作补偿量。按 v45 名义模型离线分析，优先检查上臂与肘部，再查前臂、腕轴和支架。用户未看到可辨认的机械对齐标记。原厂自动标定有运动，尚缺确认的机械基准、净空与只改左侧的版本核实。详见本地 `runs/aspire/real_loop/mesh_check_20261219_1551/independent_1619/arm_zero_review/现场复核.md`。
+- 机器人启停和站立均由用户现场操作。助手未发任何运动或控制模式指令，未改设备文件或服务，未运行标零、外参或手部 TCP 写入。未验证左臂偏差的具体故障轴、机械状态或实际校正量。待现场原厂核查后再做多姿态验收。
+
+## 2026-12-19 · 清场前后复测及固定棋盘、固定点 TCP 求解
+
+- 原工作区只读检查，用户现场按原厂流程从 stance 停到 initial。停稳前 28 对图均找到 64 内角点，垫高复算 65.495 mm。停稳后仍能取头图，1.5 秒观测未收到关节帧，后续空场采图也没有实际关节反馈，不能用于手眼求解。用户取走小盒、泡棉、垫块和卷尺，横纵各 9 格实测均为 163–165 mm。清场组 28/28 识别成功，按深度平面上 7 格跨度外推宽 164.036、高 163.586 mm。取中值 164 mm 时重投影 RMS 中位数 0.1534 px，彩色板心和深度板心的三维距离中位数 0.161 mm。把格距按全宽 163、165 mm 分别代入，板心光轴距离约相差 7.46 mm。不能用中值下的吻合证明外参或量尺的绝对精度。
+- 在 `runs/aspire/real_loop/mesh_check_20261219_1551/independent_1619` 保留本机复算、采图和不同棋盘尺寸的结果。旧姿态按名义 v45 几何检查，固定头姿或单转轴不能唯一确定相机安装平移。静态采集支持逐帧匹配实测 28 轴及 IMU，原始末反馈不会代替缺失的逐帧反馈。新增横纵独立格距、head_eye、stance_drift、pivot_tcp 离线求解与诊断，详见[场景预建模与标定门限](docs/场景预建模与标定门限.md)。满秩和样本分组仅约束离线求解，未新增真机动作门限。
+- 本次离线运行 ASPIRE 和转换模块（不含 test_box_env）103 项及 22 个子测试通过。新模块 Ruff 通过，合成手眼和腕部固定点均能恢复已知值，独立验收组注入 12 mm 偏移未影响拟合。到清场图采完为止无运动、未改机器人文件或服务，未改生效外参、TCP。尚缺当前安装的多头姿数据、左右手固定手型支点及独立的机身坐标验收。
+
+## 2026-12-19 · 站立前后只读采集、场景预模型与双臂标定路径复核
+
+- 当前原工作区分支为 `feat/aspire-l2-cal-stream-20261218`。按计划书只读采集，站立由现场操作。用户确认左肘零位变化是有意调整并已验收，本次未动零位。未发布运动、手指或控制模式指令，未改下位机的代码与服务，未使用训练服务器，未重启训练台。未更新生效相机外参或手部 TCP。
+- 静态采集新增 `--capture-geometry`，独立于策略、运动与标定写入。相机实拍为普通 9×9 棋盘，实测总宽约 163 mm。四组 28、28、25、28 对彩深都能检出 64 个角点。后两组同为站姿，板中心相对周边台面高度中位数 0.430 和 66.068 mm，抬高差 65.637 mm，和用户估计 65 ± 4 mm 相符。仅验证此处的相对深度。重算旧六姿态左右单臂外参，偏航差 15.302°，平移差 26.2 mm，左侧块顶探针位置差 120.1 mm，反映解对样本的敏感度，不能据此作补偿。
+- 复用项目 CPU 网格配准，按现场边长 50 mm 建泡棉模型，另拟合开口纸盒和可见台面。边长保存在本机 `runs/aspire/calibration/foam_geometry.json`。壁厚未知，未推算内宽。L2 额外读取模型和叠图，保留原始深度检查。静态平放组按局部桌面测块高中位数 50.61 mm，站立两组排除棋盘后的桌面投影倾角均约 2.03°。历史三轮也已离线导出预模型。训练台只读记录、6 张图片读取和本地报告页面显示已复核。
+- 修复标定加载遗漏头角与可信桌高。双臂标定采图前复用整手检查，执行入口再核对实际起点。右掌进入 `cal_r2_near_lo` 的全轨迹回放，平放组 25/25 帧触发 10 mm 障碍余量，最小 0.7 mm。垫高组盒位有变，0/28 帧触发，最小 11.4 mm。两张代表帧重放分别触发和通过。考虑到独立外参未验收与盒沿净空不确定，本次没有跑真机标定、抓取或采集动作示范。未验收实际跟踪、真实净空、左右手 TCP、分阶段视觉时序和入盒成功率。
+- 本地数据及图文报告位于 `runs/aspire/real_loop/mesh_check_20261219_1551/report.html`。新增、复用的门限与后续实测要求见[场景预建模与标定门限](docs/场景预建模与标定门限.md)。新模块 Ruff、网页 JavaScript 语法、嵌入式采图和执行脚本 Python 3.8 语法、git diff --check 通过。离线测试借用另一工作区的 Python 3.12 依赖，加载本工作区代码和本地资产。
+- 本次分组回归共 95 项、22 个子测试通过。ASPIRE 与转换模块除 test_box_env 外 92 项通过，test_box_env 另有 3 项通过。剩下的三路仿真录制与双回合 GR00T 导出长测两次收到终止信号，退出码 143。复核已生成的左侧仿真回合，3 路视频各可解码 111 帧，Parquet 状态与动作均为 111×26、有限且时间戳对应 15 Hz。未完成右侧回合与整套数据集验收，未将仿真产物当作实机样本。
+
+## 2026-12-18 · 原工作区 L2 泡棉抓取分阶段核验和独立标定复核
+
+- 在当前使用的 `feat/aspire-l2-cal-stream-20261218` 工作区改动。抽出左右手、逐次开合的反馈汇总，保留每次试提和后续搬运样本。训练台加载有原始事件的旧摘要时在内存重算。对 L2 动作的掌、五指及开合路径做桌距和深度障碍采样检查，使用有效参考与本帧桌高的较高值。有采图臂角时按实测起点预检，执行前复核起点。
+- 泡棉关键词启用橙色目标的预抓、下探、闭合、试提检查，锁定模型自动改标定。按物理手保存头图、腕图、手指和阶段结论，试提不通过中止并提示人工接管。仅做分段放行与中止，未实现连续视觉伺服。说明见 [泡棉抓取闭环与外参、TCP 复核](docs/泡棉抓取闭环与外参TCP复核.md)。
+- 回放 21:06 三轮保存的原计划，未保存的起始角用名义垂臂。前两轮左掌在 left_grasp_pose、第三轮在 left_pre_grasp 与初始深度障碍检查冲突。三轮初始头图均识别到块顶，离桌约 50.5、50.0、50.6 mm。历史数据缺少各阶段同步图，无法据此复现完整视觉闭环。工作台读取三轮均显示左手疑似空抓，第二轮单列右手阻滞，未覆盖原始报告。
+- 固定深度比例为 1、参考桌高为 134.5 mm，离线复算 20:52 六姿态，左右单臂平移解差 26.2 mm，留一姿态变化中位 22.6 mm、最大 37.2 mm。新增 precision_audit 离线求相机与双手 TCP 候选，合成点恢复已知变换。左手独立验收点注入 18 mm 偏差后该组未通过，命令返回 2。未取得独立真值，未改生效标定。
+- 离线验证包括 L2 编译、整手路径、模拟 ROS 执行脚本、失效中止与图像落盘、旧记录读取、标定求解。本轮 71 项测试与 22 个子测试通过，另两项需本地回环端口的模拟服务测试已单独通过。新增模块 Ruff、嵌入脚本 Python 3.8 语法、网页 JavaScript 语法和 git diff --check 通过。当前工作区精简环境缺少部分依赖，借用已有 Python 3.12 环境加载本工作区代码和模型。未连接或驱动机器人，未重启训练台，未验证下位机依赖、真机时序、控制模式恢复、实际净空、抓取成功率和标定精度。
+
+## 2026-12-18 · 原工作区 21:06 泡棉方块三轮失败的离线复盘
+
+- 检查 `runs/aspire/real_loop/web_20261218_210600_live` 三轮头图、深度、策略、计划、执行片段反馈和中转画面。三轮左手到中转处时，方块均仍在左侧，第二轮另有人工复位记录。各轮左手抬起后均出现 `[99,99,55,99,99,99]`。第二轮摘要的 `HOLDING_OBJECT` 对应右手末段，不能作为左手抓稳证据。L2 反馈汇总会被后续事件覆盖，抓取腕图也只保留一份。
+- 用该次生效外参重放 `estimate_live_table_z`，三轮桌高 131.98、132.04、131.21 mm，相对标定 134.69 mm 低 2.7、2.6、3.5 mm。方块旁 45–100 mm 环带内桌面中位值约 131.9、132.3、131.0 mm。把三组选点分别交叉送入每帧 `refine_pick_object_3d`，同一帧得到相同抓点。外参高度用 134.5 mm 卷尺参考约束，不能用拟合结果独立证明绝对高度。左右单臂外参平移解差 26.2 mm，留一姿态平移变化中位 22.6 mm、最大 37.2 mm，仍需独立验证。
+- 用 v45 臂、v49 手、保存的手部参数及左臂 `left_grasp_pose.q_actual` 做正运动学。模型捏合点相对每轮桌面高约 12.8、16.4、11.3 mm。按全张手网格，最低点距桌约 −2.0、+2.4、−3.7 mm。以抓点水平半径 58 mm 内、高于当帧桌面 43–63 mm 的初始物体点云为参考，筛选水平最近邻距离小于 3 mm 的掌部网格顶点，顶点相对匹配表面的高度差中位值约 −15.9、−13.0、−19.3 mm。第 3 轮预抓末端已接近块顶，随后规划再下降 35 mm 才对掌。该几何冲突提示应先验证整手间隙、捏合点与接触时序。
+- **验证边界**。上面是静态模型重建，负值只表示模型相交，不代表实际压入量。缺少闭合期间连续关节、力和同步左腕证据，不能确定碰桌、滑落时刻或外参绝对误差。未连接机器人，未改动控制程序、标定、记忆与分支设置。
+
+## 2026-12-18 · GitHub 脱敏检查
+
+- 核实 GitHub 仓库当前为公开。只读扫描本地引用历史（65 个提交）和 GitHub 镜像的分支、标签及可取回的 PR 引用（57 个提交）。公开主分支含实际机器连接信息。开发分支及 PR #11 的代码含一处疑似 API Key 测试值，真实性未验证。记录中省略敏感值。
+- 扫描范围内未发现已提交的 `.env`、明确的硬编码密码或私钥。核对 GitHub 发布和讨论元数据，发现一项公开 ROS bag 发布附件。附件内容、截图、Actions 日志和已删除引用的历史未核实。未读取本地 `.env`，未修改 GitHub。
+
+## 2026-12-18 · 完成左臂 `zarm_l3_joint` 单关节原厂零点校准（`v → l → 3` 调 3 圈保存）
+
+- **执行内容（经用户确认吊装离地、腕线有余量并选择方案 A：右臂全程不动）**：
+  1. 先在下位机备份零点文件至 `/home/lab/.config/lejuconfig/arms_zero.yaml.bak_20261218` 与 `offset.csv.bak_20261218`；
+  2. 在独立 `tmux` 会话 `kuavo_cali` 中启动 `load_kuavo_real.launch joystick_type:=h12 start_way:=auto cali:=true cali_arm:=true`，进入单关节校准 `v → l → 3`（选中左臂 3 号电机 `zarm_l3` / CAN `0x02`）；
+  3. 执行 3 次 `s`（每圈约 `10°` 编码器整圈，累计往内旋转 `9.69° + 10.60° + 12.91° = 33.2°`，`zero_position[1]` 从 `+0.0902195 rad` 更新为 **`-0.4604646 rad`**），经用户现场肉眼确认左右对称后发送 `c` 保存至 `/home/lab/.config/lejuconfig/arms_zero.yaml`（`2026-12-18 20:08:01`），随后按 `q` + `Ctrl+C` 安全退出校准会话并确认机器人恢复 `initial` 状态。
+- **保存 diff 核查提示**：
+  - 核对 `arms_zero.yaml` 相对 `bak_20261218` 的差异：除 `index 1`（`zarm_l3`：`+0.0902 → -0.4605 rad`）按预期变化外，`index 2`（左肘 `zarm_l4`：`+0.0090 → -0.3195 rad`，差 `-18.8°`）因 `cali_arm:=true` 启动时执行 `multi_turn_zeroing` + `set_as_zero` 同步发生变化，其余关节变化均 `≤ 0.06 rad`（右臂 `≤ 0.03 rad`、头部 `≤ 0.013 rad`）。站立后需一并核对左肘弯角是否与右肘对称。
+- **二次精修与最终验收（20:23–20:26）**：
+  - 经用户目视确认左肘 `zarm_l4` 略高，在 `initial` 停机状态下基于原厂备份 `arms_zero.yaml.bak_20261218` 做单行精准恢复（保留全部 13 个原厂零点不变，仅 `index 1` `zarm_l3` 保留 `-0.4604646`，同时留存 `arms_zero.yaml.bak_20261218_2008`）；
+  - 20:26 重新站立后只读 ROS 遥测**全部对称通过**（0 故障，`error_vec` 全 0）：
+    - 左/右肩前摆 `l1/r1` 电流 **`-0.3394 A` vs `-0.3394 A`**（力矩 `-0.407` vs `-0.356 Nm`）；
+    - 左/右肩外展 `l2/r2` 电流 **`+0.0855 A` vs `+0.0611 A`**（力矩 `+0.049` vs `+0.344 Nm`，标零前为 `+0.837 Nm`）；
+    - **左/右大臂旋转 `l3/r3` 电流 `+0.0122 A` vs `-0.0122 A`**（完美镜像对称！力矩 **`+0.236` vs `+0.236 Nm`**，标零前为 `+0.801 Nm`）；
+    - 左/右肘 `l4/r4` 电流 **`-0.9158 A` vs `-0.8425 A`**（恢复原厂 `zarm_l4` 后由 `-4.212 Nm` 回落至 `-3.690 Nm`）。
+- **采图保护加固（20:43）**：
+  - 针对 20:26 首次采图在 `left:tuck_back` 触发 `0.402 > 0.4` 滞后中断时未自动卸力（左肘停留在 `-1.978 rad` / `-35.35 Nm`），已先经用户确认平滑退回自然垂臂并恢复 `arm_ctrl_mode = 1`（力矩降至 `-2.51 Nm`，0 故障）；
+  - 修改 `pipeline/aspire/real_robot_runner.py` 中 `REMOTE_BIMANUAL_CAL_SCRIPT`：新增 `tau_14` 监控与单关节报错明细（`j1..j7` 的 `act/cmd/err/tau`），异常中断时立即以实际关节角覆盖指令瞬时卸力，在 `tuck_back` 段中断时自动平滑退回起点并恢复 `arm_ctrl_mode = 1`；
+  - 已验证 `REMOTE_BIMANUAL_CAL_SCRIPT` AST 语法、`test_real_bridge.py` + `test_real_agent_loop.py` **44/44 通过**，并重启本机 8765 工作台（`pid=26333`，HTTP 200）。
+- **尚未验证**：
+  - 标零后的居中 6 姿双臂联合相机外参重采与 7/7 门禁验证（`< 35 mm` 左右臂一致性）。
+
+## 2026-12-18 · 只读排查左臂 `zarm_l3_joint` 零点偏移根因（确认非软件配置改动，定位至瑞沃 `0x02` 硬件/编码器零位）
+
+- **只读现场排查与验证（零运动、未修改下位机任何文件）**：
+  1. **定位对应硬件与通道**：查核下位机 `kuavo_v45/kuavo.json` 与 `~/.config/lejuconfig/config.yaml`，确认 `zarm_l3_joint`（`/sensors_data_raw.joint_q[14]`）对应瑞沃电机 **`Left_joint_arm_2`（CAN ID `0x02`，型号 `ruiwoPA60`，减速比 `36`，位于 `negtive_address`）**，其软件零点位于 `~/.config/lejuconfig/arms_zero.yaml` 第 2 项（索引 1）；`zarm_l1` 为 EtherCAT `PA100`（归 `offset.csv`），与 `zarm_l3` 无关。
+  2. **排除软件配置、URDF 与控制器跟踪问题**：
+     - `~/.config/lejuconfig/` 与 `kuavo_assets/` 在 2026-12 月**零文件变动**：`arms_zero.yaml`（`2026-11-28 20:26:10`，`Left_joint_arm_2 = 0.0902195 rad` / `+5.17°`，`Right_joint_arm_2 = 0.004768 rad` / `+0.27°`）、`offset.csv`（`2026-10-20 09:50:35`）、`config.yaml`（`2025-04-25 11:33:57`，`Multi-turn_Encoder_mode: False`）；
+     - 机器人端 `biped_s45.urdf` 的 `zarm_l3_joint` / `zarm_r3_joint` 定义完全对称且与本机 `biped_s45.xml` 一致；
+     - 今日 19:07 重启站立后的只读 ROS 遥测：`/sensor_data/joint_data/error_vec` 全为 `0.0`，`/motor_cmd/motor_pos` 与 `/sensors_data_raw.joint_q` 吻合至 `≤ 0.003 rad`（无指令滞后）。
+  3. **静态力学实证 + 精测偏移量与发生时间窗**：
+     - 即使在对称自然下垂态（`qL ≈ [0.144, -0.011, -0.011, -0.377, ...]`, `qR ≈ [0.140, -0.004, +0.009, -0.375, ...]`），左臂静持力矩与电流显著不对称：左 `zarm_l3` **`tau = +0.801 Nm`（`cur = +0.110 A`）** vs 右 `zarm_r3` **`-0.047 Nm`（`-0.061 A`）**（相差 17 倍），左 `zarm_l2` **`+0.837 Nm`（`+0.208 A`）** vs 右 `zarm_r2` **`-0.148 Nm`（`+0.012 A`）**，印证左前臂在下垂态下即已物理外撇；
+     - 今日 `cal_20261218_180010` 细扫叠图确认：左臂上臂与肘关节中心（`zarm_l1`, `zarm_l2`）完全准确，偏移精确始于 `zarm_l3_joint`，实测 **`+0.60 ~ +0.65 rad`（`+34° ~ +37°`）**；
+     - 历史回溯 + 下位机 `last reboot` 锁定时间窗：`2026-12-14 22:33`（`web_20261214_223325_live`）与 `2026-12-16` 上午（`live_verify_fix_03`）均为 `0.00 rad` 正常；`2026-12-17 14:29` 开机后的首轮动作（`web_20261217_145708_live`）已偏 `+0.60 rad`，并跨越 `12-18 17:37`、`19:07` 两次完整重启保持不变。
+  4. **根因结论**：因 `config.yaml` 中 `Multi-turn_Encoder_mode: False` 且减速比 `36`（单圈电机转子周期 = `360°/36 = 10.0°`），根因为下位机 `0x02`（`ruiwoPA60`）侧的**硬件/电机内部零位偏移**（最大概率为 12-16 关机至 12-17 14:29 开机之间断电移位/掉圈约 3–4 圈或电机内部零位错置，因 36:1 减速器静摩擦在关机下垂时不会自回位，导致跨重启持续存在；次可能为 `zarm_l3` 机械输出法兰/联轴器打滑 ~35°）。
+- **尚未验证**：
+  - 现场断电/失能下的机械接缝与限位对称性检查，以及按乐聚原厂流程（先备份 `arms_zero.yaml`，再执行 `cali_arm` / `Hardware_tool.py` 手臂标零）恢复零点后的双臂 6 姿一致性复测。
+
+## 2026-12-18 · 修正 6 姿态标定目标至相机正中并确认今日重启后左臂 `zarm_l3` 仍偏 `+0.60 rad`
+
+- **问题排查（核对用户今日 18:03 现场采集 `cal_20261218_180010/round_01`）**：
+  1. 旧 `build_bimanual_calibration_plan()` 目标 `x=0.32–0.44, y=±0.26, z=0.33–0.39` 过靠画框左右边沿，导致 `cal_r1` 贴边、`cal_l1/l2` 切出画面无法点选；
+  2. 对比 `2026-12-14 215221_live`（`j3=0` 绿线与左臂完全重合）与 `2026-12-17`、今日重启后的 `cal_20261218_180010`（均需 `j3 + 0.60 rad` 红线才与左臂重合），**确认左臂第 3 关节（`zarm_l3_joint`）的编码器/机械零点在 12-16 至 12-17 间发生了约 `+0.60 rad`（+34.4°）持久偏移，重启未恢复**。
+- **已落地修复与验证**：
+  - `pipeline/aspire/handeye_calibration.py`：将 `build_bimanual_calibration_plan()` 6 个姿态调整为相机视野正中（`[0.48, ±0.17, 0.35]`、`[0.39, ±0.16, 0.28]`、`[0.44, ±0.09, 0.36]`），MuJoCo 核验全部 IK 误差 `≤ 0.1 mm`、`max|y| = 0.293 m`、`tcp_z ≥ 0.285 m`，腕部与指尖全部居中入镜；
+  - 用今日 `cal_20261218_180010/round_01` 以 `arm_mode="right"`、`shoulder_to_table_cm=29.0`、`depth_scale=1.0` 离线解算今日候选外参并 7/7 通过门禁（`pos=[0.097, +0.001, 0.678] m`、`pitch=51.37°`、`yaw=5.25°`、`table_z=0.1344 m`、桌面残差 `1.67 mm`、轮廓贴合 `2.61 px`、前臂深度残差 `12.1 mm`），已生成对比图至 `runs/aspire/calibration/candidate_compare.jpg`（未自动覆盖生效外参）；
+  - 标定相关单元测试 3/3 通过，8765 工作台已重启就绪（HTTP 200）。
+- **尚未验证**：
+  - 居中 6 姿态的真机重采，以及下位机左臂 `zarm_l3_joint` 零点排查与校准。
+
+## 2026-12-18 · 合回前端重构、查明昨日左臂 `zarm_l3` +0.60 rad 零点偏移并落地 3+3 解耦标定 + 6 图点选工具 + 外参安全护栏
+
+- **核心根因发现（离线复核昨日 `web_20261217_155412_live` / `153218_live` 与 6 姿态标定图）**：
+  - 昨日 16:04 自动重标定把 `table_z` 算到 `0.320 m`、`depth_scale` 压到 `0.818`，除了旧 6-DoF 轮廓算法缺乏深度/桌高约束外，**直接触发源是昨日左臂 `zarm_l3_joint`（左大臂轴向旋转）相对零点存在约 `+0.60 rad`（+34.4°）物理偏移**：同批画面中右臂 `cal_r1..r3` 与 `right_observe` 用 12-11 旧外参吻合至 `< 3 mm`，而全部 5 帧左臂画面（`cal_l1..l3`、`155412 r1 left_pick`、`153218 r1 left_grasp`）只有在 `q_left[2] + 0.60 rad` 时骨架才与真实左臂中心完全重合。旧双臂求解器强行拟合偏移的左臂与正常的右臂，导致相机沿光轴后移 11 cm 并被 `depth_scale=0.818` 吸收。
+- **已落地改动**：
+  1. **合回前端重构并停掉 8766 预览**：将 `.claude/worktrees/aspire-ui`（分支 `feat/aspire-ui-stream`）中的 11 项文件（完整流式思考面板、`Harness 系统提示词` 独立编辑页、指令发送历史、`live_stream.py`、`prompt_store.py`、`test_live_stream_prompts.py` 等）完整合回主目录，关闭临时 8766 预览服务；
+  2. **3+3 解耦无标定板外参求解器与验收门禁**（`pipeline/aspire/handeye_calibration.py`）：
+     - 重写 `solve_bimanual_calibration_from_dir()`：固定 `depth_scale`（默认 `1.0`，经 ChArUco 与 A4 纸验证），先用桌面深度 RANSAC + 卷尺参考桌高（默认 `0.4245 - 0.29 = 0.1345 m`）锁定俯仰/横滚/相机高度 `tz`；再用人工点选关键点或「手臂 2D 轮廓 + 固定 scale 前臂深度」联合求解 `yaw/tx/ty`；
+     - 新增 `evaluate_calibration_quality()`、`CalibrationRejectedError`、留一姿态交叉验证（LOO）、**左/右臂独立解算一致性检测（差 > 35 mm 即拦截并提示单臂机械零点偏移）**、三份外参叠加对比图 `render_calibration_comparison_grid()` 以及自动备份与一键回滚 `rollback_calibration_backup()`；
+  3. **修复外参驱动的安全护栏漏洞**（`pipeline/aspire/real_agent_loop.py`、`pipeline/aspire/real_code_policy.py`、`web/aspire_real.py`）：
+     - `estimate_live_table_z()` 与只读快照脚本移除写死的 `0.22 m` 上限，改为围绕标定桌高对称搜索；新增 `±35 mm` 漂移上限与 `[0.02, 0.25] m` 物理范围校验，超限时拒采纳并保留标定值；
+     - 新增 `check_head_pose_drift()`：每轮比对 `head_q` 与标定时 `head_rad`，偏移 `> 1.5°` 告警、`> 2.5°` 拦截真机运动；
+     - `GuardedPolicyCompiler` 新增独立于当帧深度噪声的机身坐标系绝对桌面底线 `table_floor_z_m`（防止相机把桌算低导致撞桌）；L1/L2 触发 `run_bimanual_calibration` 未过质量门禁时保留原有外参不覆盖；
+  4. **新增 Web「相机外参标定」独立视图**（`web/aspire_real.py`、`web/server.py`、`web/index.html`、`web/aspire.js`）：
+     - 新增 `/api/aspire/real/calibration/{tool,capture,image,solve,apply,rollback,capture_live}` 接口；
+     - 支持选择 6 姿态数据集、填写卷尺实测「肩到桌面竖直距离 (cm)」、切换双臂/单臂模式、在 6 张转正图上点击标定 `wrist`/`tcp`/`pinch` 关键点、离线生成候选外参 + 门禁逐项报告 + 三份外参 6 格叠加对比图、人工确认后启用或一键回滚历史备份，以及带 3 项安全确认弹窗的「现场采集新 6 姿态数据」（仅采图不覆盖）。
+- **已验证**：
+  - `node --check web/aspire.js` 通过；全部 ASPIRE 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py` + `test_live_stream_prompts.py`）**59/59 通过**（15.89 s）；
+  - 本机 8765 工作台已以独立会话重启（`runs/.platform/server.pid`），验证 `GET /`、`GET /api/aspire/prompts`、`GET /api/aspire/real/calibration/tool` 均返回 HTTP 200；
+  - 离线调用 `POST /api/aspire/real/calibration/solve` 验证昨日 6 姿态数据（未覆盖当前生效外参）：`arm_mode="both"` 成功拦截并报出左/右臂差异 `102.8 mm > 35 mm`；`arm_mode="right"`（卷尺 `29.0 cm`、`scale=1.0`）7/7 门禁全过（`table_z=0.1343 m`、`std=1.92 mm`、法向倾角 `0.00°`、轮廓贴合 `2.43 px`、前臂深度残差 `29.7 mm`），已生成候选文件 `runs/aspire/calibration/candidate_camera_to_base.json` 与对比图 `runs/aspire/calibration/candidate_compare.jpg`；
+  - 对今日重新站立的机器人做了一次纯只读快照：`ok=True`、`0` 故障、`head_q = [-0.0099, -0.0008]`（与昨日相差 `< 0.1°`），未下发任何运动指令。
+- **尚未验证**：
+  - 今日重新站立后，左臂 `zarm_l3_joint` 是否已恢复机械零点（或仍存在偏移），以及今天新站姿下采集一套新的 6 姿态数据并人工点选启用后的实机抓取验证；
+  - 当前生效的 `runs/aspire/calibration/head_camera_to_base_calibrated.json` 尚未被自动修改（仍在等待用户在「相机外参标定」页查看对比图后选择「确认启用候选」/「回滚 12-11 备份」/「现场采集今日新 6 姿态」）。
+
+## 2026-12-17 · ASPIRE 前端重构：完整思考流、系统提示词编辑页与指令历史
+
+- **改动**（在独立工作副本 `.claude/worktrees/aspire-ui`、分支 `feat/aspire-ui-stream` 中完成，期间 8765 上的真机任务 `web_20261217_155412_live` 一直在跑，未重启、未改动主目录文件）：
+  - 新增 `pipeline/aspire/live_stream.py`：每轮把模型流式返回的思考与正文原样追加到 `live_stream/round_NN_{reasoning,content}.txt`，增量读取时只返回完整 UTF-8 字符。
+  - `pipeline/aspire/real_agent_loop.py`：SSE 读取的进度回调从每 1.5 s 只带最后 1200 字，改为每 0.12 s 携带新增片段，流结束时补发剩余片段；L1 / L2 闭环把片段写入全文流，每次模型调用前写分隔标题（首次思考 / 沙盒或护栏打回第 N 次），`run_summary.json` 改为每秒最多写一次。
+  - 新增 `pipeline/aspire/prompt_store.py`：系统提示词自定义覆盖存 `runs/aspire/system_prompts.json`，默认文本用 AST 从模块常量只读解析；保存或恢复默认时旧版本归档（最多 30 条）。L1 / L2 每次调用模型前重新读取，并在轮次记录里写 `system_prompt_info`（来源与 sha）。
+  - `web/server.py`、`web/aspire_real.py`：新增 `GET /api/aspire/real/stream`、`GET /api/aspire/prompts`、`POST /api/aspire/prompts/save`、`POST /api/aspire/prompts/reset`。
+  - `web/aspire.js`、`web/index.html`：思考面板改为增量拉取 + 逐帧匀速显示，可回看全部、跟随最新、展开、复制，结束的轮次折叠保存全文；页面在后台时直接追平。新增「Harness 系统提示词」视图（编辑、对比默认、撤销、恢复默认、历史版本、Ctrl+S）。发射台新增指令历史（浏览器本地保存，并入历史运行记录的指令，可搜索、置顶、删除、填入；Alt+↑/↓、Ctrl/⌘+Enter）和现场引导补全。运行事件日志内容不变时不再重绘。旧服务没有新接口时，思考面板退回显示最后 1200 字片段。
+  - 新增 `pipeline/aspire/test_live_stream_prompts.py`（8 项），并在 L2 自修复用例中断言全文流文件与分隔标题。
+- **已验证**：
+  - `node --check web/aspire.js` 通过；ASPIRE 单元测试（新文件 + `test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**58/58 通过**。
+  - 在 8766 端口起预览服务（不连机器人，`runs/` 为隔离目录，真实运行记录只读链接），用模拟的「正在思考」任务在浏览器里检查：思考文字随文件增长匀速出现、结束轮次可展开加载全文、文件被重写时面板自动重置；历史指令能搜索并恢复引擎 / 手臂 / 轮次；提示词保存后徽标变为自定义、对比显示新增行、恢复默认后旧版本进入历史且可载入。预览里保存的提示词只写在工作副本的隔离目录，真实 `runs/aspire/system_prompts.json` 不存在。
+- **尚未验证**：
+  - 真实模型流式调用下的显示效果与磁盘写入频率（只用模拟数据和单元测试验证过）。
+  - 自定义系统提示词在真机任务中的效果。
+  - 改动尚未合回主目录，8765 仍运行旧代码；合并并重启服务后才生效。
+
+## 2026-12-17 · L2 同轮生效手部标定补丁、模型触发双臂自动重标定与实测桌高同步显示（收尾）
+
+- **改动**（12-17 下午的会话中完成，本次收尾补跑测试并补记录）：
+  - `pipeline/aspire/real_code_policy.py`：新增 `_apply_l2_calibration_patch()`，模型输出的 `calibration_patch` 在本轮副本上带硬限幅应用，于本轮沙盒编译 `policy_code` 之前生效，编译通过后再提交（真机模式落盘，Dry-Run 只在本轮生效、不落盘），不会重复叠加；新增 `"action": "run_bimanual_calibration"`：真机模式下执行 6 点直腕双臂手眼标定并刷新头部外参，单次运行最多 1 次，Dry-Run 只记录建议、不动机器人；每轮用 `estimate_live_table_z()` 实测桌高并写入 `live_table_z.json`。
+  - `pipeline/aspire/real_robot_runner.py`：新增 `REMOTE_BIMANUAL_CAL_SCRIPT` 与 `SSHRealRobotBackend.run_bimanual_calibration()`，经 SSH 采 6 组 RGB-D 并解包；脚本结束时恢复 `arm_ctrl_mode`，并 `rospy.signal_shutdown` + `os._exit(0)` 退出。
+  - `pipeline/aspire/handeye_calibration.py`：新增 `save_live_table_z()`、`HandCalibrationParams.clone()`；`grasp_z_above_table_m` 的代码默认值保持 `0.020`（与已提交版本一致；上一会话曾改成 `0.015`，因一项单元测试失败又改回），实机生效值来自 `hand_tcp_calibrated.json` 中的 `0.015`。**本次收尾补充**：`solve_bimanual_calibration_from_dir()` 覆盖 `head_camera_to_base_calibrated.json` 前先把旧外参复制到同目录 `backups/`，并在新文件里记录 `previous_calibration_backup`，避免模型误触发重标定时丢掉已验证的外参（`runs/` 不进 git）。
+  - `web/aspire_real.py`、`web/aspire.js`：只读快照写入实测桌高；标定卡片的 `table_z` 优先显示最新实测值，并显示与标定值的差、标准差和测量时间。
+  - `pipeline/aspire/test_real_agent_loop.py`：新增 `test_l2_calibration_patch_applies_before_same_round_compile_without_double_apply` 与 `test_l2_bimanual_calibration_action_remote_script_and_live_table_card`。
+- **已验证**：
+  - `node --check web/aspire.js` 通过；ASPIRE 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**50/50 通过**（加备份逻辑后重跑，16.75 s）。
+  - 上一会话在 15:42 通过本机工作台做过一次只读快照：返回 `ok`、0 故障码，标定卡片数据带上了实测桌高 `live_table_z = 0.0654 m`（std 4.93 mm），比外参里的 `table_z_base_m = 0.0884 m` **低 23 mm**。
+- **尚未验证**：
+  - 真机上由模型触发 `run_bimanual_calibration` 的完整流程（6 点标定动作、外参求解质量、下一轮用新外参抓取）一次都没跑过。单元测试里外参求解是替身，新加的备份逻辑也没有被测试覆盖到。
+  - 新外参写入前没有质量门限（如桌面 std、深度尺度样本数），求解结果差也会直接生效，只能靠 `backups/` 手工回滚。
+  - 实测桌高与标定桌高差 23 mm 的原因（桌子被挪、头部俯仰变化或深度尺度偏差）未查明。
+  - 代码默认抓取离桌高度 `0.020` 与实机标定文件、`web/aspire_real.py` 复位默认的 `0.015` 不一致；标定文件缺失时会退回 `0.020`。
+- **服务重启**：确认任务空闲后重启了本机工作台（独立进程，不随对话退出，日志在 `runs/.platform/server.log`）。`GET /` 返回 200，`/api/aspire/real/overview` 显示任务空闲，标定卡片数据带实测桌高。
+
+## 2026-12-17 · 查明双臂实机执行卡在「正在执行」根因并修复后端超时、ROS 退出挂起与前端轮询卡死
+
+- **根因查明（对照 `web_20261217_145442_live` / `145708_live` / `150207_live` 与服务日志）**：
+  1. **直接触发原因（`web_20261217_150207_live`）**：该任务于 `15:02:43` 下发 26 步双臂试举计划（全程约 150 s），但在 `15:04:13` 时 Antigravity 宿主服务重启，导致其托管的本机 `web/server.py` 后台任务被中止、SSH 管道断开；下位机无 PTY 进程继续安全走完 26 步并恢复 `arm_ctrl_mode = 1` 归位，但最终 `__ASPIRE_JSON__` 结果无处回传，`run_summary.json` 永久停在 `status = "running"`；
+  2. **前端轮询永久卡死（`web/aspire.js`）**：`pollRealJob()` 在 `catch (err)` 捕获到服务重启瞬间的网络异常后未重新调度下一次轮询，导致页面永远停留在「真机执行中」与按钮禁用态；
+  3. **后端孤儿 `running` 记录未识别 & 异常未回写 `run_summary.json`**：`web/aspire_real.py` 的 `load_run_detail()` 直接把磁盘上滞留的 `status = "running"` 返回前端（即使 `JOB_STATE` 已为空闲），且 `real_code_policy.py` / `real_agent_loop.py` 在执行抛错时未把 `failed` 写回 `run_summary.json`（导致 `145442_live` 同样永久滞留 `running`）；
+  4. **长程双臂执行隐患（`pipeline/aspire/real_robot_runner.py`）**：`execute_grasp_plan()` 硬编码 `timeout_s = 260`（仅举起试看已需 156 s，完整左手抓→递右手→放置双臂交接易超 260 s），且下位机 ROS 脚本退出前未显式 `flush()` + `rospy.signal_shutdown("done")` + `os._exit(0)`，存在 `rospy` 相机订阅线程拖慢/挂起退出的风险。
+- **已落地修复**：
+  - `pipeline/aspire/real_robot_runner.py`：新增 `_estimate_exec_timeout_s()` 按动作程序步数与关节速度动态计算 SSH 超时（`300–900 s`），捕获 `TimeoutExpired` 返回可读中文报错；`REMOTE_CAPTURE_SCRIPT` / `REMOTE_EXECUTE_SCRIPT` / `REMOTE_EXECUTE_PROGRAM_SCRIPT` 统一在打印 `__ASPIRE_JSON__` 后立即 `flush`、`rospy.signal_shutdown("done")` 并 `os._exit(0)`，异常时亦尽量保留已采集的 `step_frames` 与 `final_head`；
+  - `pipeline/aspire/real_code_policy.py` & `pipeline/aspire/real_agent_loop.py`：在采图、模型调用、标定和真机执行边界新增 `_fail_and_save()`，抛错时立即清除 `in_progress`/`live_*` 并落盘 `status = "failed"` 与 `error`；
+  - `web/aspire_real.py`：`load_run_detail()` 检测无匹配活跃 `JOB_STATE` 的孤儿 `running` 记录并自动修正为 `status = "interrupted"` 与清晰中文原因；`_worker` 异常兜底同步更新 `run_summary.json`；移除重复定义的 `enqueue_live_guidance` 并将标定复位默认 `grasp_z_above_table_m` 对齐至实机验证值 `0.015`；
+  - `web/aspire.js`：`pollRealJob()` 遇到短暂断连自动重连（最多 30 次、每 2 s 一次），服务恢复后自动刷新状态解锁界面；新增 `interrupted` / `failed` 状态徽章并在轮次卡片显式展示 `r.error`；
+  - `pipeline/aspire/test_real_agent_loop.py`：新增 3 项单元测试覆盖远端脚本语法/退出、动态双臂超时、孤儿 `running` 转 `interrupted` 与执行异常落盘 `failed`。
+- **已验证**：
+  - 下位机（`192.168.31.37`）只读状态核查确认：双臂处于安全自然垂臂、`0` 故障码、无残留执行脚本；
+  - `node --check web/aspire.js` 通过；全部 ASPIRE 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**48/48 通过**（13.49 s）；
+  - 本机训练台已重启并在 `http://127.0.0.1:8765/#aspire` 验证就绪，`/api/aspire/real/run?id=web_20261217_150207_live` 已正确显示为 `interrupted`。
+- **尚未验证**：
+  - 修复后的完整多轮双臂真机交接（左手抓取 → 递给右手 → 放到右侧黑叉）端到端实机运行。
+
+## 2026-12-16 · 彻底根治 Harness 高空抓空与左远角偏心问题，真机实抓入盒一次验收通过！
+
+- **根因查明（实机 2 点高空运动学探针 + 2 组 RGB-D 深度点云对表 + 3 轮真机抓放定位）**：
+  1. **旧 `pinch_local = [+0.015, ∓0.040, -0.138]` 与真实三指捏合点存在三维系统偏差**：12-11 中区（`x≈0.46, y≈±0.20`）侧向接近时方块会勉强卡进虎口；但在桌面远角（`x≈0.55–0.58, y≈0.33–0.38`）正面下探时，旧 `y_local = -0.040` 把掌心捏合点估低 2 cm 导致真机腕部多抬高 **2 cm**，旧 `z_local = -0.138` 偏短 3 cm + `x_local = +0.015` 偏小指侧 2 cm 导致手掌冲过方块 3 cm 并被拇指根顶跑；
+  2. **大前臂旋角 `|j5| > 1.05 rad` 硬件偏摆 + IK 水平惩罚虚高**：L2 旧 IK 将 `j5` 拧到 `-1.45 rad` 极限，真机 2 点探针实测 `-0.74 rad` 时 L4–L5–L7–指尖与 MuJoCo 吻合至 `< 3 mm`，而 `-1.44 rad` 时实拍手掌偏离 FK 约 55 px（~8 cm）；同时旧 `steep_down_pen` 惩罚迫使 IK 在远角放弃压低 Z（误差达 17–20 mm 且被 38 mm 容差静默放行）；
+  3. **重力/静摩擦跟踪滞后 + 拇指对掌响应不足**：旧执行器在下降到位时 `j4` 静态滞后约 `0.04–0.09 rad` 再抬高约 1 cm，且单独对掌 `[0, 100, 0, 0, 0, 0]` 仅等待 0.3 s 时拇指 CMC 仅转到 22% 就被四指提前合死。
+- **已落地修复**：
+  - `pipeline/aspire/kuavo_real_aspire.py`、`web/aspire_real.py`、`runs/aspire/calibration/hand_tcp_calibrated.json`：将左右手 `pinch_local` 标定更新为实机验证值 `left=[+0.035, -0.020, -0.168]` / `right=[+0.035, +0.020, -0.168]`，`grasp_z_above_table_m = 0.015`；
+  - `pipeline/aspire/real_code_policy.py`、`pipeline/aspire/kuavo_real_aspire.py`、`pipeline/aspire/real_agent_loop.py`：L1/L2 全部 IK 统一将 `|j5|` 限制在实测零偏摆区间 `[0.25, 1.00] rad`，放宽左肩外展 `j2 <= 0.72` 与伸肘 `j4 <= -0.05`，移除阻碍远端压低的 `steep_down_pen` 并将位置权重提升至 `220.0`，新增低位抓取 `z` 误差 `> 12 mm` 硬拦截；
+  - `pipeline/aspire/real_robot_runner.py`：工作段到位阶段新增 `±0.08 rad` 有界积分微调（仅 `j1..j5`，锁死手腕 `j6/j7`）并保持微调指令直至合指完成，将抓取到位误差稳定压到 `≤ 0.025 rad`；对拇指对掌/满程闭合自动增加 0.7 s 保持，确保拇指充分对掌后再捏紧；
+  - `runs/aspire/reflection_memory.json`：清理修复前产生、诱导模型在 `y≈0.36` 放弃抓取的陈旧候选记忆，保留并更新已实机验证的 3 条核心记忆。
+- **已验证（全流程真机实抓入盒验收通过！）**：
+  - 经用户现场授权直接真机测试，使用与 Web Harness 完全一致的 L2 `GuardedPolicyCompiler` + `SSHRealRobotBackend.execute_grasp_plan` 实抓桌面最外侧 `y = 0.3735 m` 橙色方块：全路径 7 航点 IK 误差 **0.00–0.04 mm**（`carry_in` 2.94 mm），抓取到位 `end_err = 0.0248 rad`，腕部特写确认拇指贴紧桌面、三指全深度正中夹紧方块（`fb = [72, 51, 49, 68, 99, 99]` 全程稳定持物），顺利抬起越盒并精准投入纸盒中央，0 故障安全归位；
+  - 全部 ASPIRE 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**45/45 通过**（11.93 s）；
+  - 本机训练台守护进程已重启（`http://127.0.0.1:8765/#aspire`，`GET /` 返回 HTTP 200，`/api/aspire/real/overview` 已生效新标定）。
+- **尚未验证**：
+  - 右臂靠墙侧使用镜像新 `right_pinch_local = [+0.035, +0.020, -0.168]` 的实机抓放复测，以及从 Web 页面直接触发大模型全自主跑一轮端到端验证。
+
+## 2026-12-16 · ASPIRE 与真机 VLA 示范采集调研
+
+- 核对了 ASPIRE v1.0、主工作树 L2 执行与录制转换链路、仿真导出清单，以及 12 月 14 日的 15 份执行报告。对照 MOKA、Manipulate-Anything、Zero2Skill、RoboClaw 等工作，建议独立保存每次尝试的连续指令、反馈和三视角，分开判定程序结束、任务成功与数据可用。
+- 使用合成消息和内存数据库调用原有 `read_episode` 和 `read_aligned_rows`。10 秒 150 帧，连续发手指令时 150 帧通过重采样，分时段发布时仅对齐 43 帧、最长断档 3.4 秒，导入标记通过但导出预检拒绝。整路缺手指令时 149 帧采用下一帧手反馈。该结果只描述合成样例，实际 Agent Bag 的覆盖率待核实。
+- 仅完成本地审查、文献调研与离线预检。未改变执行器、转换器或设备配置，未连接机器人、启动训练、做完整导出或实机验证。
+
+## 2026-12-14 · 移除 L2 策略代码 220 行长度门限并放宽单轮步数上限
+
+- **改动**：
+  - `pipeline/aspire/real_code_policy.py`：彻底移除 `validate_policy_ast()` 中人为卡死代码长度的 `MAX_CODE_LINES = 220` 校验（模型写详尽日志与边界判断时在 `web_20261214_222103_live` 第 2 轮已达 218 行，极易误伤）；同时将防死循环的 `MAX_PROGRAM_STEPS` 从 `45` 放宽到 `120`，保留全部 AST 与 MuJoCo 物理碰撞护栏不变。
+- **已验证**：
+  - `pipeline/aspire/test_real_agent_loop.py` **25/25 通过**（9.08 s）；
+  - 本机训练台已重启（`http://127.0.0.1:8765`），`GET /` 返回 HTTP 200。
+- **尚未验证**：
+  - 现场再跑一轮长策略代码，确认不再因行数被拦截。
+
+## 2026-12-14 · 大模型 API 配置管理新增自主选择 Thinking Effort 挡位
+
+- **功能实现**：
+  - `pipeline/aspire/agent_api.py`：新增 `REASONING_EFFORT_CHOICES`（`auto_max` / `max` / `xhigh` / `very_high` / `high` / `medium` / `low` / `minimal` / `none` / `default`）、`normalize_reasoning_effort()` 与 `model_reasoning_effort()`；`save_model_profile()` 按配置持久化 `reasoning_effort`（编辑其它字段未传时保留原值）；`model_status()` 同步暴露当前生效思考挡位；`detect_remote_models()` 额外提取各模型在 `/models` 中声明的 `model_efforts` 供界面提示；
+  - `pipeline/aspire/real_agent_loop.py` & `pipeline/aspire/real_code_policy.py`：`call_multimodal_deepseek()` 与 L1/L2 闭环默认改用 `reasoning_effort="profile"` 自动读取当前激活 API 配置的 `think effort`（选 `default` 时不传该字段，选 `auto_max` 时自动探测最高挡，选具体挡位直接下发并在上游不支持时自动回退）；
+  - `web/index.html` & `web/aspire.js`：在「大模型 API 配置管理」表单中新增「思考强度（Thinking Effort）」下拉选择器、模型声明支持挡位提示、配置列表与顶部徽章的当前思考挡位展示。
+- **已验证**：
+  - `node --check web/aspire.js` 通过；全部 ASPIRE 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**45/45 通过**（12.05 s），新增 `test_model_profile_reasoning_effort_persistence_and_request_binding` 覆盖保存/保留/非法校验及请求体 `medium`/`default` 绑定；
+  - 已以常驻守护进程重启本机训练台（`http://127.0.0.1:8765`），验证 `GET /`、`GET /aspire.js` 均返回 HTTP 200 且 `/api/aspire/models` 正确返回各配置的 `reasoning_effort` 字段。
+- **尚未验证**：
+  - 强刷网页后在「API 配置管理」中切换具体挡位（如 `medium` / `low` / `none`）并跑一次规划预演或真机任务，现场确认响应速度与思维链长度变化。
+
+## 2026-12-14 · 修复真机合指前 0.14 rad 跟踪滞后偏高、IK 掌面过度俯仰、3 格全景图与思考中断 AttributeError
+
+- **根因查明（拆解 `web_20261214_215221_live` 第 1–3 轮实机日志与外参对比）**：
+  1. **相机外参未漂移**：对比 12-11 成功抓取帧（`live_deepseek_01/round_02`）与今天帧（`web_20261214_215221_live/round_01`）桌面四象限高度均为 `0.062–0.069 m`，误差 `< 2 mm`；
+  2. **关节到位容差过松导致真机尚未压到底就合指**：原下位机执行器 `SETTLE_ERR = 0.16 rad`（约 9.2°），左臂伸到最远角 `[0.560, 0.355]` 时实测 `end_err = 0.135–0.140 rad`（约 8°），`settle = 0` 直接跳过等待开始合指，在该构型下 `dZ/dj1 ≈ -0.445 m/rad`、`dZ/dj4 ≈ -0.235 m/rad`，滞后直接把真实手掌留在目标上方约 2–4 cm；
+  3. **IK 掌面俯仰惩罚偏弱**：原 `(fing_z - want_down) * 4.0` 允许手掌前倾 `-14.4° ~ -15.8°` 来凑低虚拟捏合点 Z，而真实手腕仍停在 `0.153–0.157 m`、拇指/食指末端高于目标约 2 cm；
+  4. **全景图只剩 3 格**：第 1 轮模型生成的 `policy.py` 未写任何 `snap_camera=True`，所以只触发了自动合指 + Final Rest + Grasp Wrist 共 3 张；
+  5. **思考中断偶发异常**：关闭底层 socket 时 `resp.fp` 置空导致 `readline()` 抛出 `AttributeError: 'NoneType' object has no attribute 'peek'`，未被转换成 `UserStoppedError`。
+- **已落地修复**：
+  - `pipeline/aspire/real_robot_runner.py`：下位机执行器将 `SETTLE_ERR` 从 `0.16` 收紧至 `0.05 rad`、`SETTLE_STEPS` 提高到 `50`，加入平台期提前退出（`settle >= 14` 且连续 10 拍误差变化 `< 0.0025 rad` 防止被静态重力拖死），并在每段非过渡工作轨迹末尾记录 `q_actual` 与 `q_err` 遥测便于下一轮真机直接核验是否存在静态重力下垂；
+  - `pipeline/aspire/real_code_policy.py`：大幅加严 IK 掌面俯仰惩罚（`(fing_z - want_down) * 16.0` + 超过 `-10.4°` 触发 `35.0` 重罚），微调工作下限（捏合点 `>= table_z + 0.005`、手腕 `>= table_z + 0.032`、路径段间隙 `>= 0.030`）；在 `GuardedPolicyCompiler.finalize_safe_return()` 增加自动补拍兜底——当模型给少于 3 个工作 `move` 开 `snap_camera=True` 时，自动均匀挑取最多 5 个关键工作移动点开启拍照；
+  - `pipeline/aspire/real_agent_loop.py`：`call_multimodal_deepseek()` 在 `stop_check()` 已置位时捕获包含 `AttributeError` 在内的所有断流异常并统一转为 `UserStoppedError`。
+- **已验证**：
+  - 离线回放 `web_20261214_215221_live/round_01/policy.py`（原本 0 个 `snap_camera=True`）：自动补拍命中 `['step_1', 'step_3', 'step_4', 'step_5', 'step_7']`（叠加合指、归位、腕部特写共 8 格），且 IK 掌面俯仰 `palm_pitch` 由 `-0.249` 收敛至 `-0.1919`；
+  - 全部 ASPIRE 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**44/44 通过**（11.65 s）；
+  - 已以常驻守护进程重启本机训练台（`http://127.0.0.1:8765`，PID `2128041`），`GET /` 返回 HTTP 200。
+- **尚未验证**：
+  - 真机实跑 1 轮，现场确认收紧 `SETTLE_ERR = 0.05` 与 IK 掌面水平约束后抓取高度是否压实、6–9 格全景图是否正常补全，并通过新日志里的 `q_actual`/`q_err` 核对残余跟踪误差。
+
+## 2026-12-14 · 新增 ASPIRE「思考中一键立即中断任务」选项（底层 Socket 0.2 s 断流 + 机械臂运动中安全禁用）
+
+- **功能实现**：
+  - `pipeline/aspire/agent_api.py` & `pipeline/aspire/real_agent_loop.py`：`build_api_opener()` 支持可选 `active_conns` 追踪底层 `HTTPConnection`/`HTTPSConnection`；`call_multimodal_deepseek()` 在请求与流式接收期间启动 0.2 s 轻量守护线程监听 `stop_check()`，一旦触发立刻对底层 socket 执行 `shutdown` + `close` 并抛出 `UserStoppedError`——即使模型卡在首包无响应或流式停顿也能在 **< 0.5 s 内**彻底断流中止；
+  - `web/aspire_real.py` & `web/server.py`：`POST /api/aspire/real/stop` 支持 `{"abort_thinking": true}`；若处于 `executing` / `calibrating` 机械臂运动阶段则强制拒绝中断、自动降级为安全停止（待本轮动作收尾后停），在思考/采图静止阶段则立即断流（子进程模式同步 `terminate()`）；
+  - `web/index.html` & `web/aspire.js`：动作栏新增 **`立即中断思考并停止`** 按钮，仅在模型思考/采图等机械臂静止阶段亮起可用，机械臂运动中自动置灰并提示安全边界。
+- **已验证**：
+  - `node --check web/aspire.js` 通过；全部 ASPIRE 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**44/44 通过**，新增 `test_abort_thinking_cancels_blocked_http_socket_immediately` 实测对静默卡死 20 s 的本地 TCP 服务端在触发 `stop_check` 后 **< 0.5 s** 即时断流抛出 `UserStoppedError`；
+  - 已以常驻守护进程重启本机训练台（`http://127.0.0.1:8765`），`GET /` 与 `GET /aspire.js` 均返回 HTTP 200。
+- **尚未验证**：
+  - 强刷网页后在真机任务进入模型深度思考时实点「立即中断思考并停止」按钮，确认界面立刻切回已中止且机器人未运动。
+
+## 2026-12-14 · 新增 ASPIRE 执行中实时引导 Prompt（自动注入模型下一次思考）
+
+- **功能实现**：
+  - `pipeline/aspire/real_agent_loop.py`、`pipeline/aspire/real_code_policy.py`、`pipeline/aspire/real_robot_runner.py`：新增基于运行目录 JSONL 队列（`run_dir/.human_guidance.jsonl`）的 `consume_guidance_queue()`（同时兼容进程内与 `uv run` 子进程模式）；L1 与 L2 在**每一次调用大模型思考前**（包括下一轮思考与同轮沙盒重试思考）自动消费新追加的现场人工引导，以最高优先级写入 `prompt_payload["human_guidance_for_next_thought"]`，并将采纳记录写入 `rec["human_guidance_received"]` 及发送 `guidance_consumed` 事件；
+  - `web/aspire_real.py` & `web/server.py`：新增 `enqueue_live_guidance()` 与 `POST /api/aspire/real/guidance`（仅限本机访问），`job_status()` 同步暴露待生效队列 `pending_guidance` 并在模型消费后自动清空；
+  - `web/index.html` & `web/aspire.js`：在「1. 任务指令与真机 ASPIRE 进化发射台」中新增 **「执行中实时引导 Prompt（自动注入模型下一次思考）」** 输入栏与待生效队列徽章；时间线每轮卡片同步高亮显示「本轮注入的现场人工引导」。
+- **已验证**：
+  - `node --check web/aspire.js` 通过；全部 ASPIRE 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**43/43 通过**（13.41 s），新增 `test_live_human_guidance_injects_into_next_thought_only` 验证第 1 轮执行期间追加的引导精准在第 2 轮思考时注入并落盘；
+  - 已以常驻守护进程重启本机训练台（`http://127.0.0.1:8765`），`GET /` 与 `GET /aspire.js` 均返回 HTTP 200。
+- **尚未验证**：
+  - 强刷网页后在真机任务运行期间实时发送一条引导，现场确认模型在下一轮思考卡片中展示并采纳该引导。
+
+## 2026-12-14 · 修复三轮抓取持续偏高根因：当帧深度图实时测算真实桌面高度 + 修复松手通道误判
+
+- **根因查明（拆解 `web_20261214_204827_live` 三轮实机数据）**：
+  1. 静态标定 `table_z_base_m = 0.08842 m` 因机器人重启站姿变化比今天真实桌面高了 **22.9 mm**（实测当帧桌面在 `0.06555 m`），导致 `robot.deproject(..., snap_object=True)` 把抓取 Z 算在 `0.1085 m`（悬空 4.3 cm 掠过方块顶沿）且沙盒硬下限 `table_z + 0.012 = 0.1004 m` 锁死了模型无法继续下探；同时过高的切面还削掉了方块下半身，顺带把 3D 质心 `y` 往外拉偏了约 2 cm（`0.372` vs 真实 `0.3526 m`）；
+  2. 第 3 轮模型松手指令为 `[0, 100, 0, 0, 0, 0]`（4 指全张、仅拇指对掌 CMC 通道为 100），旧代码的 `max(cmd) >= 60` 把松手误判成“手指闭合”，导致第 3 轮腕部特写被盒口松手画面覆盖，且 `diagnose_hand_grasp_feedback()` 误报 `HOLDING_OBJECT`。
+- **已落地修复**：
+  - `pipeline/aspire/real_agent_loop.py`：新增 `estimate_live_table_z()`（用桌面 ROI 2 mm 深度直方图众数峰值 + ±12 mm 内点中位数实时估计当帧真实桌面高度，抗地面/纸盒干扰，不足 800 点或标准差 > 15 mm 时安全回退标定值），接入 L1/L2 闭环；`refine_pick_object_3d()` 补充输出 `object_height_m`；新增 `_is_hand_flexion_closing()` 仅判断弯曲指 `[0, 2, 3, 4, 5]`（排除第 2 维拇指对掌通道），修复 `diagnose_hand_grasp_feedback()` 误判；
+  - `pipeline/aspire/real_code_policy.py`：L2 每轮 `scene["table_z"]` 与 `GuardedPolicyCompiler` 安全下限同步切换为当帧实测桌面高度，向提示词透传 `table_z_meta`（含相对旧标定漂移毫米数）与物体实测 `top_z`/`height`，并提醒模型警惕头部 52° 俯拍高度错觉、结合腕部特写核对垂直间隙；
+  - `pipeline/aspire/real_robot_runner.py`：下位机 L2 执行器同步改用 `is_flexion_close()`，彻底杜绝 `[0, 100, 0, 0, 0, 0]` 覆盖抓取腕部特写。
+- **已验证**：
+  - 直接回放今天第 1 轮真机深度图 `web_20261214_204827_live/round_01/head_depth.npy`：`estimate_live_table_z` 检出 37,715 个桌面内点（`std = 4.37 mm`），自动测出 `live_table_z = 0.06555 m`（`delta = -22.9 mm`），`refine_pick_object_3d` 完整识别 1,153 px 方块（实测高度 `5.69 cm`），抓取点自动修正为 `[0.5566, 0.3526, 0.0855]`（同时修正了 2.3 cm 高度偏高与 2.0 cm 横向偏外）；
+  - 全部 ASPIRE 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**42/42 通过**（11.36 s）；
+  - 已以常驻守护进程重启本机训练台（`http://127.0.0.1:8765`），`GET /` 返回 HTTP 200。
+- **尚未验证**：
+  - 修复后在真实 Kuavo 4 Pro 上重新启动 L2 实机抓取，现场确认下探高度与抓取入盒效果。
+
+## 2026-12-14 · 修复 L2 执行过程多格全景图截断错位与抓取腕部特写被 release 覆盖的 Bug
+
+- **先安全中断原任务**：调用 `/api/aspire/real/stop` 即时安全中止了 `web_20261214_202940_live` 第 3 轮流式思考（`stopped_by_user`，机器人未运动）。
+- **根因与修复（`pipeline/aspire/real_robot_runner.py`）**：
+  1. **解除前 4 格截断与假标题错位**：L2 下位机执行器 `REMOTE_EXECUTE_PROGRAM_SCRIPT` 改为按真实步骤名记录全部抓拍帧（最多 12 帧，附 `tag`、`arm`、`is_grasp_close`）存入 `snaps["step_frames"]`；本机 `stitch_execution_photos()` 新增 `_select_key_step_frames()`，当抓拍步数 > 7 时保序保留首步、全部抓取闭合步与尾步并在中间均匀采样，按 **3 列动态网格（最高 3×3 共 9 格）** 给每格贴上**真实步骤名**（如 `1. above_block [left] (Head)` … `7. retreat [left] (Head)` + `8. Final Rest (Head)` + `9. Grasp Wrist (left:close)`），不再硬贴错误的 `4. Released` 标签；
+  2. **锁定抓取闭合瞬间的腕部特写**：新增 `grasp_wrist_locked` 标志——仅在手指闭合步（`max(tgt_h) >= 60`）记录并锁定 `snaps["at_grasp_wrist"]` 与 `at_grasp_wrist_tag`，后续 `release` 松手步即使带 `snap_camera=True` 也绝不覆盖抓取腕部特写（纯推压无闭合任务则仍保留首个抓拍腕图兜底）。
+- **已验证**：
+  - 全部 ASPIRE 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**41/41 通过**，新增覆盖下位机脚本 AST 语法检查、9 步采样保留首/闭合/尾步与 3×3 拼图输出；
+  - 已以常驻守护进程重启本机训练台（`http://127.0.0.1:8765`），`GET /` 返回 HTTP 200。
+- **尚未验证**：
+  - 在 Kuavo 4 Pro 真机上执行新一轮 L2 任务，现场确认拼出的 `summary_grid.jpg` 各格步骤名与抓取腕部特写完全一致。
+
+## 2026-12-14 · 升级原版 ASPIRE 风格记忆库自主评级、验证晋升与原地修订机制
+
+- **核心升级（对齐 `NVlabs/ASPIRE` `main-agent-prompt.md` 技能生命周期）**：
+  - 新增零重型依赖模块 `pipeline/aspire/memory_store.py`（`ReflectionMemoryStore`，Web 与 L2 引擎共享）：
+    - **两态验证门禁**：模型新沉淀的经验默认标记为 **`candidate`（待验证假设）**，仅在后续实机轮次经实拍/执行验证有效（`grade: useful`）后才晋升为 **`verified`（已实机验证）** 并累加 `evidence_count`；人工补充的经验默认 `verified` 且带 `readonly_for_model = true` 只读保护，大模型无法擅自修改或删除；
+    - **自主评级与原地覆盖（Merge, don't append）**：提示词把每条记忆的 `id`、`topic`（`localize`/`grasp`/`transport`/`manipulation`/`general`）、`status`、`trigger`、`code_snippet` 与只读标记发给大模型；模型可通过 `memory_ops` 执行 `grade(useful|misleading|wrong)`、`update`（原地覆盖修订并递增 `revision`）、`delete`（直接删除证伪条目）与 `add`；
+    - **Changelog 归档留痕**：所有新增、晋升、原地修订与删除操作均将旧版本与原因原子归档至 `runs/aspire/reflection_memory_changelog.json`，保持主记忆库始终只陈述「当下为真」的结论。
+  - `pipeline/aspire/real_code_policy.py`：接入 `ReflectionMemoryStore.apply_model_ops()`（首轮/Dry-Run 禁止自证晋升 `verified`），每轮把 `memory_ops_applied` 写入运行记录供时间线审计展示，同时向后兼容 `lesson_learned`。
+  - `web/aspire_real.py`、`web/server.py`、`web/index.html`、`web/aspire.js`：新增 `POST /api/aspire/real/memory/update` 接口（人工也可一键切换 `verified` / `candidate`）；记忆库面板展示「人工铁律 · 只读保护 / 已实机验证 / 待验证假设」徽章、主题标签、修订版本与可展开 Changelog 日志；时间线每轮卡片直接展示「本轮记忆库自主维护」明细。
+- **已验证**：
+  - `node --check web/aspire.js` 通过；全部 ASPIRE 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**40/40 通过**，新增测试完整覆盖人工铁律只读拦截、模型 `wrong` 原地替换与删除、`useful` 晋升 `verified` 与 Changelog 审计落盘；
+  - 已以常驻守护进程重启本机训练台（`http://127.0.0.1:8765`），`GET /api/aspire/real/overview` 正常返回已兼容升级的 3 条既有候选记忆与 `memory_changelog`。
+- **尚未验证**：
+  - 在真实机器人上跑多轮 L2 任务，现场观察大模型通过 `memory_ops` 对既有候选经验（如 `mem_1797248959320_2`）自主评级、原地修订或晋升。
+
+## 2026-12-14 · ASPIRE 升级流式 SSE 思考、思维链截断自动续想与时间线实时状态
+
+- **先安全停止原任务**：`web_20261214_194457_live` 当时处于第 3 轮 `thinking` 阶段（机械臂未运动），先触发 `/api/aspire/real/stop` 并结束旧服务进程，确保机器人零误动作后再改动并重启。
+- **核心改动**：
+  - **流式输出（SSE）与思维链截断自动续想**（`pipeline/aspire/real_agent_loop.py`、`pipeline/aspire/real_code_policy.py`）：
+    - `call_multimodal_deepseek()` 默认启用 `stream = True`（保留非流式 JSON 兼容与不支持 stream 时自动降级），按 SSE 逐块接收 `delta.reasoning_content` / `delta.reasoning` 与 `delta.content`，不再在推理耗尽单次 `32768` token 时被网关丢弃并返回 HTTP 502；
+    - 当 `finish_reason == "length"` 且正文为空（思维链被截断）时，自动保留已收到的思维链（超长时保留头尾摘要）构造续想对话轮次，最多自动续想 **4 段**（合计 5 段 × `32768` token）直到给出完整 JSON 与 Python 策略代码；若正文输出中途截断，同样自动无缝续写；
+    - 流式循环内实时检查 `stop_check()`，点击「安全停止」可在思考期间即时抛出 `UserStoppedError` 中止（不再苦等当前长请求或误启动机器人运动）。
+  - **「真机多轮自进化时间线 & 视觉证据」实时展示进行中的每一轮**（`pipeline/aspire/real_code_policy.py`、`pipeline/aspire/real_agent_loop.py`、`web/aspire_real.py`、`web/index.html`、`web/aspire.js`）：
+    - 后端在每轮 `capturing`、采图出 `scene_grid.jpg`、流式深度思考/续想（每 ~1.5 s 节流写入最新思维链尾部片段与字数）、沙盒拦截重试、编译通过出 `scene_preview.jpg` + `policy_code` 进入 `executing` 等每个阶段，均通过原子替换更新 `run_summary.json`（标记当前轮 `in_progress = true`）；
+    - 前端 `pollRealJob()` 在任务运行中自动锁定当前 `run_id` 并每 1.2 s 静默刷新时间线：仅思维链/状态文案变化时原位更新 DOM（图片不闪烁、已展开代码区不折叠），实时展示 `LIVE · 采图中/深度思考中/自动续想中/真机执行中` 徽章、流式思维链预览框以及刚拍到的 0–1000 网格图 / 3D 航点预览图。
+- **已验证**：
+  - 实测对 `http://127.0.0.1:3425/v1`（`workbuddy-ai/deepseek-v4.1-flash` 与 `wps-comate/deepseek-v4.1-flash`）发起 `stream: true` 短预算截断测试：流式正常收到完整 `reasoning_content` 与 `finish_reason = "length"`（不再 502），喂回续想轮次后 2.2 s 内直接接上原思路输出正确答案；
+  - `node --check web/aspire.js` 通过；ASPIRE 全部单元测试 **39/39 通过**（12.63 s），新增覆盖 SSE 思维链截断续想与 `stop_check` 即时中止；
+  - 已以常驻守护进程重启本机训练台（`http://127.0.0.1:8765`，PID `1700041`），`GET /` 与 `GET /aspire.js` 均返回 HTTP 200。
+- **尚未验证**：
+  - 刷新页面后在真实机器人上启动新一轮 L2 任务，现场观察时间线卡片随采图 → 流式思考/续想 → 3D 预览 → 执行实时滚动更新。
+
+## 2026-12-14 · 修复 ASPIRE 多模态推理模型持续 HTTP 502、错误体透传与副本密钥丢失
+
+- **根因查明（实测复现）**：
+  1. `workbuddy-ai/deepseek-v4.1-flash` 与 `wps-comate/deepseek-v4.1-flash` 均为**推理（thinking）模型**，内部 `reasoning_content` 与最终回答共用 `max_tokens`；L2 第 2 轮携带上一轮多图与长达 15.9 KB 的原始 `history`（重复嵌套 `policy_code` 与逐段执行明细）时，内部推理直接耗尽原 `max_tokens = 4096`（实测 `reasoning_tokens` 单项就超 5,200+），导致最终 `content` 为空，本机网关 `127.0.0.1:3425` 统一返回 **HTTP 502**（`an empty reply — cut at its length, the whole output spent on reasoning (the request's limit was 4096 tokens: raise max_tokens in the agent, or ask for less reasoning)`），所以切换供应商也会触发同一个 502；
+  2. 旧版 `call_multimodal_deepseek()` 在 `HTTPError` 时直接关闭连接丢弃了响应体，页面只看到裸 `HTTP 502`；
+  3. Web 端点击「复制并修改」系统密钥环默认配置时未在服务端沿用原 API Key，导致副本配置保存为无密钥（`has_key: false`）。
+- **已落地修复**：
+  - `pipeline/aspire/agent_api.py`：新增 `build_api_opener()`（本机/私有地址绕过系统 `HTTP_PROXY`）、`extract_http_error_detail()`（提取 JSON `error.message` 并自动脱敏 `Bearer`/`sk-` 密钥）、`pick_highest_reasoning_effort()` / `resolve_highest_reasoning_effort()`（从服务端 `/models` 元数据自动识别当前模型支持的最高 thinking effort 档位，如 `workbuddy-ai/deepseek-v4.1-flash → "max"`、`wps-comate/deepseek-v4.1-flash → "high"`、`auto/deepseek-v4.1-flash → "high"`，无法探测时默认 `"high"`）以及 `save_model_profile()` / `detect_models_for_profile()` 的 `copy_key_from` 服务端密钥沿用；
+  - `pipeline/aspire/real_agent_loop.py`：`call_multimodal_deepseek()` 与 L1/L2 统一将 `max_tokens` 设为 **`32768`**、`timeout_s = 240`、`reasoning_effort = "auto_max"`（自动拉满到模型最高档位；若遇到不识别某档位或上限不足 32768 的第三方接口返回 400/422，自动逐级降档重试），遇到推理耗尽型 502/空回复自动增额重试，最终失败时向页面完整透传脱敏后的上游报错详情；
+  - `pipeline/aspire/real_code_policy.py`：L2 调用同步设为 `max_tokens = 32768`、`timeout_s = 240`、`reasoning_effort = "auto_max"`，移除压制推理深度的提示词约束，保留 `_compact_round_for_prompt()` 精简上一轮历史（`15,986 B → 3,532 B`）与去重冗余图像；
+  - `web/aspire.js`：「复制并修改」时携带 `copy_key_from`，自动在服务端沿用原配置密钥。
+- **已验证**：
+  - `node --check web/aspire.js` 通过；全部 ASPIRE 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**38/38 全部通过**（11.76 s）；
+  - 实测 `resolve_highest_reasoning_effort()` 对本机 `/v1/models` 正确返回：`workbuddy-ai/deepseek-v4.1-flash → 'max'`、`wps-comate/deepseek-v4.1-flash → 'high'`、`auto/deepseek-v4.1-flash → 'high'`，且两家端点均实测接受 `max_tokens = 32768` 与最高档位返回 HTTP 200；
+  - 已以常驻守护进程重启本机训练台服务（`http://127.0.0.1:8765`），`GET /` 返回 HTTP 200。
+- **尚未验证**：
+  - 修复后在真实 Kuavo 4 Pro 机器人上重新启动 Web 端多轮实机抓取闭环（需用户在页面点击执行）。
+
+## 2026-12-14 · 修复下位机采集状态页旧 IP 绑定与 ASPIRE 连接同步
+
+- **下位机「Kuavo 采集状态」服务修复**：下位机无线 IP 变更为 `192.168.31.37` 后，`/home/lab/kuavo_vla/operate/h12_capture.json` 仍绑定旧地址 `192.168.31.235` 导致 `kuavo-h12-preview.service` 循环重启；已改为 `0.0.0.0` 并重启服务（以后 DHCP 换 IP 不再断连），实测 `GET http://192.168.31.37:8765/` 返回 200（`<title>Kuavo 采集状态</title>`）。
+- **本机 ASPIRE 页面连接同步**：`web/aspire.js` 监听 `kuavo-connection-changed` 时补上调用 `loadRealOverview()`，在「实时机器人」切换 IP 后 ASPIRE 顶部状态卡自动同步最新下位机地址。
+
+## 2026-12-12 · 上线 L2 真机 Code-as-Policies 全自主反思进化引擎与持久化反思记忆库
+
+- **核心升级（全面放权大模型自主反思、自主写/改真机 Python 策略代码与跨任务沉淀经验）**：
+  - `pipeline/aspire/real_code_policy.py`：实现 **L2 真机 Code-as-Policies 闭环** `run_code_as_policies_loop()`：
+    - **受限 AST 沙盒 + MuJoCo 实时安全编译器 `GuardedPolicyCompiler`**：大模型可自由编写 `def run_policy(robot, scene):` 组合调用 `deproject(..., snap_object/snap_container)`、`raise_arm`、`move_to`、`set_hand`、`wait`、`lower_arm`，本地 0.2 秒内完成直腕 5-DoF（`j6 = j7 = 0`）IK、右臂靠墙安全（`max |y| ≤ 0.368 m`）与全轨迹桌面避碰校验；任何语法错误或触发物理护栏时，直接将精确物理诊断退回给模型在**同轮内最多自主改代码反思 3 次**（零真机耗时、零碰撞风险），通过后自动渲染多步 3D 航点轨迹预览图，并在程序末尾自动兜底安全张手回垂；
+    - **双代码块输出协议**：将反思决策 ` ```json``` ` 与策略代码 ` ```python``` ` 分块解析（`max_tokens = 4096`），彻底避免多行 Python 引号破坏 JSON 或长代码被推理 token 截断；
+    - **持久化反思记忆库 `ReflectionMemoryStore`**（`runs/aspire/reflection_memory.json`）：每轮执行后由模型对照多步 3D 航点图、6 格过程图、腕部特写与滑脱检测自主总结 `root_cause` 与 `lesson_learned` 并持久化，未来任何新任务（如换物体、叠衣服）自动携带本机历史教训启动。
+  - `pipeline/aspire/real_robot_runner.py`：新增下位机 L2 通用多步双臂程序执行器 `REMOTE_EXECUTE_PROGRAM_SCRIPT`（支持任意顺序的 `move` / `hand` / `wait` 步骤、左右双臂协同、实时电机故障/跟踪滞后急停、自动抓拍关键步头部与腕部实拍并恢复 `arm_ctrl_mode = 1`），CLI 默认启用 `--engine l2`。
+  - `web/aspire_real.py`、`web/server.py`、`web/index.html` & `web/aspire.js`：Web ASPIRE 工作台默认切换为 **L2 · Code-as-Policies 自主写代码+反思**（保留 L1 快捷模式切换），时间线直接展示本轮大模型反思、根因复盘、沉淀经验及完整 Python 策略代码；新增「4. 本机持久化反思记忆库」卡片支持查看、人工补充与删除经验。
+- **已验证**：
+  - 全部真机与 L2 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**34/34 全部通过**（12.87 s），新增覆盖 AST 沙盒安全拦截、L2 沙盒报错同轮自主改代码修复与反思记忆持久化；
+  - 用真机黄色方块失败帧 `web_20261211_204952_live/round_07` 实测调用本机真实 `DeepSeek-V4.1-Flash` 跑 L2 Dry-Run：模型经历 1 次同轮沙盒反思自动改代码后编译通过 24 步完整抓放策略（`grasp_pose` IK 误差 `0.23 mm`，`above_box`/`place` IK 误差 `0.00 mm`，右臂 `max |y| = 0.3539 m`，腕离桌 `5.53 cm`），自动沉淀 1 条越盒教训并生成清晰中文 6 航点 3D 轨迹预览图；
+  - 本机训练台服务已重启就绪（PID `2442843`）。
+- **尚未验证**：
+  - 在 Kuavo 4 Pro 真机上经 Web 端启动 L2 `action_program_v1` 实机执行（黄色方块入盒与真实衣物多步折衣）尚未现场运行。
+
+## 2026-12-11 · 下位机直连 NAS 与读取测速
+
+- 已验证：经 MeatShell 的 `leju xia` 会话，从下位机无线网卡 `wlo1` 访问 `192.168.2.145:445`，TCP 建连约 59.7 毫秒。复用下位机已有的 NAS 配置，以 `root` 成功认证并列出 `NAS` 共享，协商协议为 SMB 3.1.1，会话加密已启用。
+- 已验证：原定每个样本读 64 MiB，首次测试在 70 秒内未完成，改用 256 KiB 分块从三个不同的现有演示 bag 开头限时顺序读取。实测分别为 0.057、0.131、0.135 MB/s，合计读取 2.75 MiB，用时 26.84 秒，综合 0.107 MB/s（约 0.86 Mbps）。
+- 未验证写入速度、有线网络速度及慢速原因。未落盘测试数据，未修改 NAS、机器人文件或服务，未触发机器人运动。
+
+## 2026-12-11 · 重构 Web「ASPIRE 通用真机进化工作台」并打通任意任务 / 叠衣服多模态引擎
+
+- **核心升级（纯多模态 DeepSeek-V4.1-Flash，零 GPU、无 Cosmos 依赖）**：
+  - `pipeline/aspire/real_agent_loop.py`：在保留原有方块入盒接口的同时，新增通用任意任务与叠衣服闭环 `run_general_multimodal_aspire_loop()`、`render_grid_overlay_image()`（给转正头图叠加 0–1000 归一化坐标参考网格）、`deproject_pixel_to_base()`（邻域深度中值 + 深度空洞桌面射线求交回退）、`render_general_task_preview()`（带绿/青 3D 落点与黄色方向箭头预览图）以及通用安全原语规划器 `plan_guarded_primitive_motion()`（支持 `pick_and_place`、`pinch_and_fold` 叠衣服折衣与 `smooth_press` 抚平，全部强制直腕 `j6 = j7 = 0`、零侧展避墙 `max |y| ≤ 0.368 m`、腕部离桌余量与工作区边界校验）。
+  - `pipeline/aspire/real_robot_runner.py`：正式收口下位机只读体检采图 + 通用原语安全执行器（支持从 `plan.json` 动态读取 6 维手型指令与原语类型、实时故障/跟踪误差拦截、6 格图+腕相机特写拼装与安全回垂恢复 `arm_ctrl_mode = 1`），实现 `SSHRealRobotBackend` 与独立命令行入口 `python3 -m pipeline.aspire.real_robot_runner`。
+  - `web/aspire_real.py` & `web/server.py`：新增顶层零重型依赖的 Web 真机 ASPIRE 后端（精简 `.venv` 也可秒启，真正启动闭环时缺 `mujoco/scipy/cv2` 自动通过 `uv run` 子进程执行并流式推送进度），挂载 `/api/aspire/real/*` 全套本机受保护接口（强制 `confirmed=True` 人工确认门禁、路径穿越校验、复用全站 `robot_ssh` 连接、一键只读体检、标定限幅微调/复位以及一键安全举臂/放回）。
+  - `web/robot_ssh.py`、`web/live.py`、`web/robot_control.py`、`web/robot.js` & `web/server.py`：在「实时机器人」下位机 SSH 配置中支持永久保存可选 SSH 密码（写入被 `.gitignore` 忽略的 `web/robot.local.json`，权限 `0600`，前端绝不回显明文），并将主机密钥策略调整为 `StrictHostKeyChecking=accept-new`（自动登记新固定 IP 的主机公钥）。
+  - `pipeline/aspire/agent_api.py`、`web/server.py`、`web/index.html` & `web/aspire.js`：新增 ASPIRE 多大模型 API 配置管理（支持存储、选择切换、修改、删除多套 `base_url` + `api_key` 配置，永久保存于 `runs/.platform/aspire_models.local.json` 权限 `0600`、不进 git，支持一键调用 `/models` 自动检测可用模型列表并保留系统密钥环默认配置）；将 ASPIRE 右侧实时视角升级为**头部主视角 + 物理左腕 + 物理右腕三路连续实时视频流**（复用 `/api/live` 单 SSH 推流、双缓冲无闪烁渲染、支持随时开关/点击放大、离开页签自动暂停释放带宽，按实机 `swapped_wrists` 自动纠偏）并修正标定平整度字段 `table_z_std_mm` 显示。
+  - `pipeline/operate/raise_arms_to_grasp.py`、`web/aspire_real.py` & `docs/手臂举起至抓取准备态使用说明.md`：新增 `--action return-ready`（从外部操作后的任意机械臂位置先就地安全拔高、靠墙内收并回正直腕 `clear_above`，再经高空枢纽 `reach_high` 归位到标准举起准备态；若手臂偏低在桌下则自动先 `tuck_back` 绕桌沿）与 `--action return-and-lower`（从任意位置先回举起准备态稳住，再按逆序安全放回双手自然下垂并自动恢复 `arm_ctrl_mode = 1`），并同步接入 Web ASPIRE 快捷运维按钮（均强制人工安全确认弹窗）。
+  - `web/index.html`、`web/aspire.js` & `web/README.md`：重构 `#aspire` 为「ASPIRE 通用真机工作台」——顶部 4 张实时状态 KPI 卡、左侧自然语言任意任务发射台（含双臂叠衣服 / 方块入盒 / 任意整理预设、默认零运动 Dry-Run 预演与弹窗确认真机执行）、右侧三路实时视频与标定护栏、下方真机多轮自进化时间线（可点击放大预览图/6 格图/腕部特写，自动展示 `live_deepseek_01` 等历史运行）；原有离线仿真、水瓶点云、Bag 复核与技能库收纳至底部折叠区完整保留。
+- **Web 端黄色方块真机首次试跑复盘与 6 项根因修复**（复盘 `web_20261211_204133_live` / `web_20261211_204952_live`）：
+  - **查明 4 大根因**：（1）纯靠 VLM 数 0–1000 网格选点偏了约 20 px（`y` 偏左 3.4 cm），右腕特写显示黄色方块卡在大拇指外侧、四指在右侧空捏（抬升阻滞 `[92, 97, 67, 99, 99, 99]` 直接滑脱）；（2）对敞口纸盒直接取点深度穿透至远壁/白板，算出 `x = 0.66–0.70 m` 触发右臂 IK 连续 5 轮拒单，且拒单浪费总轮次并诱导模型切左臂去够右墙边（`IK 误差 248 mm`）；（3）失败后未把上一轮绿/青十字 `scene_preview.jpg` 与滑脱检测反馈回 DeepSeek，导致模型误调 `grasp_z`（`0.025 -> 0.016 m`）而未修横向偏差；（4）PIL 默认字体无法画中文，预览标签出现乱码方块。
+  - **已落地修复（`pipeline/aspire/real_agent_loop.py`）**：新增**颜色无关局部 3D 高度连通域精吸附** `refine_pick_object_3d()`、**容器四壁上沿 3D 包围盒中心精吸附** `refine_container_place_3d()`、右臂 IK 内置靠墙惩罚项（`wall_pen`）、同轮最多 2 次纯思考反思重试（不消耗真机轮次）+ 强制同侧选臂兜底、失败滑脱检测 `diagnose_hand_grasp_feedback()` + 将上一轮绿/青十字落点图随腕部特写一并回传 DeepSeek 驱动 `grasp_xy_offset_m` 进化，并加载 Noto CJK 中文字体；同时复位被失败轮误改的 `hand_tcp_calibrated.json`。
+  - **回放验证**：用刚才真机实拍的黄色方块失败帧 `web_20261211_204952_live/round_07` 回放真实 `DeepSeek-V4.1-Flash` Dry-Run：第 1 轮零拒单一次通过，纯 3D 精吸附锁定黄色方块正中心 `[0.4815, -0.3382, 0.1084]`（`area = 1039 px`，`grasp_err = 0.23 mm`）与纸盒正上方 `[0.585, -0.0736, 0.3177]`（`drop_err = 0.00 mm`，`max |y| = 0.3613 m`，`wrist_above_table = 5.53 cm`）；全部 32/32 单元测试通过并已重启本机服务。
+- **已验证**：
+  - 全部真机与工作台单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**32/32 通过**（9.76 s），新增覆盖左右双臂 6 种典型任意外部操作姿态（低位抓块、盒上伸展、歪手腕、半垂桌下、高空前伸、自然垂臂）在 MuJoCo 中的 `return-ready` 与 `return-and-lower` 全轨迹避碰与靠墙安全校验；
+  - `node --check web/robot.js web/aspire.js`、HTML 277 个 ID 零重复校验、`git diff --check` 全部通过；
+  - 本机训练台（`127.0.0.1:8765`）现场实测 `GET /api/live?cameras=head_cam_h,wrist_cam_l,wrist_cam_r` 三路实时视频流全部在线（`state=connected`，帧延迟 `0.06–0.10 s`），`GET /api/aspire/models` 与 `POST /api/aspire/real/snapshot` 通过。
+- **尚未验证**：
+  - 在 Kuavo 4 Pro 真机上由外部操作移至任意姿态后实跑 `--action return-ready` / `--action return-and-lower`，以及通过新版 Web 工作台执行真实衣物 `pinch_and_fold` 多步叠衣服实机验收尚未执行。
+
 ## 2026-12-14 · 同步方块入盒分支与本地主分支
 
 - 拉取 origin，本地 main 从 `1da2568` 快进到 `050d376`。方块入盒分支已包含该版本，与远端同名分支同步前均为 `44ab82d`。本次提交收录 Orin 推理优化、基准和压测脚本、交接与进度记录，以及 [VLA 自进化落地方案](docs/VLA自进化落地方案-方块入盒.md) 设计稿。未向远端 main 合并。

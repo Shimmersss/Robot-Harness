@@ -15,6 +15,7 @@ runs/
 
 # 本地工具和系统文件
 .claude/
+.codex-attachments/
 .DS_Store
 __pycache__/
 *.pyc

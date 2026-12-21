@@ -1,0 +1,614 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>夸父机器人学干活 · 项目全景图（截至 2026-12-10）</title>
+<style>
+:root{
+  --ok:#15803d; --ok-bg:#dcfce7;
+  --wip:#b45309; --wip-bg:#fef3c7;
+  --todo:#64748b; --todo-bg:#f1f5f9;
+  --bad:#b91c1c; --bad-bg:#fee2e2;
+  --hum:#6d28d9; --hum-bg:#ede9fe;
+  --ink:#0f172a; --muted:#475569; --line:#e2e8f0; --bg:#f8fafc; --card:#fff;
+  --a:#2563eb; --b:#db2777;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);
+  font-family:"PingFang SC","Noto Sans CJK SC","Noto Sans SC","Microsoft YaHei",system-ui,sans-serif;
+  font-size:15px;line-height:1.6}
+.wrap{max-width:1360px;margin:0 auto;padding:28px 24px 80px}
+h1{font-size:34px;margin:0 0 6px;letter-spacing:.5px}
+h2{font-size:24px;margin:56px 0 6px;padding-top:8px;border-top:3px solid var(--ink);display:flex;gap:10px;align-items:baseline}
+h2 .no{background:var(--ink);color:#fff;border-radius:8px;padding:0 10px;font-size:18px}
+h3{font-size:18px;margin:22px 0 8px}
+.sub{color:var(--muted);margin:0 0 14px}
+.lead{font-size:17px}
+nav.toc{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0 4px}
+nav.toc a{background:#fff;border:1px solid var(--line);border-radius:999px;padding:3px 12px;color:var(--ink);text-decoration:none;font-size:14px}
+nav.toc a:hover{border-color:var(--ink)}
+.legend{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0;padding:12px 14px;background:#fff;border:1px solid var(--line);border-radius:12px}
+.pill{display:inline-flex;align-items:center;gap:4px;border-radius:999px;padding:1px 10px;font-size:13px;font-weight:600;white-space:nowrap}
+.s-ok{background:var(--ok-bg);color:var(--ok)}
+.s-wip{background:var(--wip-bg);color:var(--wip)}
+.s-todo{background:var(--todo-bg);color:var(--todo)}
+.s-bad{background:var(--bad-bg);color:var(--bad)}
+.s-hum{background:var(--hum-bg);color:var(--hum)}
+.grid{display:grid;gap:14px}
+.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.g4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.g5{grid-template-columns:repeat(5,minmax(0,1fr))}
+@media (max-width:1100px){.g4,.g5{grid-template-columns:repeat(2,minmax(0,1fr))}.g3{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:700px){.g2,.g3,.g4,.g5{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;position:relative}
+.card h4{margin:0 0 6px;font-size:16px;display:flex;justify-content:space-between;gap:8px;align-items:flex-start}
+.card p{margin:4px 0}
+.card ul{margin:6px 0 0;padding-left:18px}
+.card li{margin:2px 0}
+.card.ok{border-left:6px solid var(--ok)}
+.card.wip{border-left:6px solid var(--wip)}
+.card.todo{border-left:6px solid #cbd5e1}
+.card.bad{border-left:6px solid var(--bad)}
+.card.here{outline:3px dashed var(--bad);outline-offset:3px}
+.here-tag{position:absolute;top:-14px;right:12px;background:var(--bad);color:#fff;font-size:12px;font-weight:700;padding:2px 8px;border-radius:6px}
+.step-no{display:inline-block;min-width:26px;height:26px;border-radius:50%;background:var(--ink);color:#fff;text-align:center;font-size:13px;line-height:26px;margin-right:6px;font-weight:700}
+.plain{color:var(--muted);font-size:14px}
+.ev{font-size:13px;color:var(--muted);border-top:1px dashed var(--line);margin-top:8px;padding-top:6px}
+.big3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:18px 0}
+@media (max-width:900px){.big3{grid-template-columns:1fr}}
+.big{border-radius:14px;padding:18px;color:#fff}
+.big .t{font-size:14px;opacity:.9}
+.big .v{font-size:28px;font-weight:800;margin:4px 0}
+.big.ok{background:linear-gradient(135deg,#15803d,#22c55e)}
+.big.wip{background:linear-gradient(135deg,#b45309,#f59e0b)}
+.big.todo{background:linear-gradient(135deg,#475569,#94a3b8)}
+/* 关卡赛道 */
+.track{display:flex;align-items:stretch;gap:0;margin:10px 0 4px;overflow-x:auto;padding:22px 4px 6px}
+.lv{flex:1 1 0;min-width:150px;background:#fff;border:2px solid var(--line);border-radius:12px;padding:10px 12px;position:relative}
+.lv .n{font-size:12px;color:var(--muted);font-weight:700}
+.lv .h{font-weight:800;font-size:15px;margin:2px 0 4px}
+.lv .d{font-size:13px;color:var(--muted)}
+.lv.ok{border-color:var(--ok);background:#f0fdf4}
+.lv.wip{border-color:var(--wip);background:#fffbeb}
+.lv.todo{border-style:dashed}
+.lv.pin::before{content:"📍 现在在这里";position:absolute;top:-22px;left:8px;font-size:12px;font-weight:800;color:var(--bad);white-space:nowrap}
+.arrow{flex:0 0 26px;display:flex;align-items:center;justify-content:center;color:#94a3b8;font-size:22px;font-weight:800}
+.route-a{border-left:8px solid var(--a)}
+.route-b{border-left:8px solid var(--b)}
+.tag-a{background:#dbeafe;color:var(--a)}
+.tag-b{background:#fce7f3;color:var(--b)}
+.box{background:#fff;border:1px solid var(--line);border-radius:14px;padding:16px 18px;margin:12px 0}
+.analogy{background:#fffbeb;border:1px solid #fde68a;border-radius:12px;padding:12px 14px;margin:10px 0}
+.analogy b{color:#92400e}
+table{border-collapse:collapse;width:100%;background:#fff;border-radius:12px;overflow:hidden;border:1px solid var(--line)}
+th,td{border-bottom:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top;font-size:14px}
+th{background:#f1f5f9;font-weight:700}
+tr:last-child td{border-bottom:none}
+.bar{height:22px;background:#e2e8f0;border-radius:6px;overflow:hidden;position:relative;margin:4px 0}
+.bar>span{display:block;height:100%}
+.bar>em{position:absolute;left:8px;top:0;font-style:normal;font-size:12px;line-height:22px;font-weight:700;color:#0f172a}
+/* 时间线 */
+.tl{position:relative;margin:10px 0 0 6px;padding-left:28px;border-left:4px solid #cbd5e1}
+.tl .it{position:relative;margin:0 0 14px}
+.tl .it::before{content:"";position:absolute;left:-38px;top:6px;width:16px;height:16px;border-radius:50%;background:#fff;border:4px solid var(--ink)}
+.tl .dt{font-weight:800;font-size:15px}
+.tl .it ul{margin:4px 0 0;padding-left:18px}
+.k{display:inline-block;font-size:11px;font-weight:700;border-radius:5px;padding:0 6px;margin-right:4px;vertical-align:1px}
+.k-c{background:#e0f2fe;color:#0369a1}   /* 采集 */
+.k-t{background:#fef9c3;color:#854d0e}   /* 训练 */
+.k-s{background:#fce7f3;color:#be185d}   /* ASPIRE */
+.k-p{background:#ede9fe;color:#6d28d9}   /* 平台 */
+.k-x{background:#fee2e2;color:#b91c1c}   /* 安全/故障 */
+.k-d{background:#dcfce7;color:#166534}   /* 数据 */
+/* 安全洋葱 */
+.onion{display:flex;flex-direction:column;gap:8px}
+.ring{border-radius:12px;padding:10px 14px;border:2px solid}
+.svgbox{background:#fff;border:1px solid var(--line);border-radius:14px;padding:10px;overflow-x:auto}
+svg text{font-family:"PingFang SC","Noto Sans CJK SC","Noto Sans SC","Microsoft YaHei",sans-serif}
+.cols3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+@media (max-width:1000px){.cols3{grid-template-columns:1fr}}
+.col{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px}
+.col>h3{margin-top:0}
+.todo-item{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:10px 0;background:#fcfcfd}
+.todo-item .ti{font-weight:800}
+.todo-item .why{font-size:13px;color:var(--muted)}
+.prio{font-size:11px;font-weight:800;border-radius:5px;padding:0 6px;margin-left:6px}
+.p1{background:#fee2e2;color:#b91c1c}.p2{background:#fef3c7;color:#92400e}.p3{background:#e2e8f0;color:#334155}
+.order{counter-reset:o;list-style:none;padding:0;margin:0}
+.order li{counter-increment:o;position:relative;padding:10px 12px 10px 52px;margin:8px 0;background:#fff;border:1px solid var(--line);border-radius:12px}
+.order li::before{content:counter(o);position:absolute;left:12px;top:10px;width:28px;height:28px;border-radius:50%;background:var(--ink);color:#fff;text-align:center;line-height:28px;font-weight:800}
+dl.gl{display:grid;grid-template-columns:220px 1fr;gap:0;background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden;margin:0}
+dl.gl dt,dl.gl dd{margin:0;padding:8px 12px;border-bottom:1px solid var(--line)}
+dl.gl dt{font-weight:800;background:#f8fafc}
+@media (max-width:700px){dl.gl{grid-template-columns:1fr}}
+.foot{margin-top:50px;color:var(--muted);font-size:13px;border-top:1px solid var(--line);padding-top:12px}
+code{background:#f1f5f9;border-radius:4px;padding:0 4px;font-size:13px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<h1>🤖 夸父机器人学干活 · 项目全景图</h1>
+<p class="sub">截至 2026-12-10（分支 <code>feat/aspire-dual-arm-box-sim2real-20261209</code>，最新提交 <code>421b877</code>）。所有结论来自仓库里的 <code>WORKLOG.md</code>、<code>docs/计划书.md</code> 和各模块文档，没写过的就当没做。</p>
+
+<nav class="toc">
+  <a href="#s0">0 一句话看懂</a><a href="#s1">1 关卡地图</a><a href="#s2">2 机器和设备</a>
+  <a href="#s3">3 路线 A：看录像学</a><a href="#s4">4 路线 B：AI 写程序</a><a href="#s5">5 怎么录一条示范</a>
+  <a href="#s6">6 数据家底</a><a href="#s7">7 计划书 10 个任务</a><a href="#s8">8 时间线</a>
+  <a href="#s9">9 安全防护</a><a href="#s10">10 已知的坑</a><a href="#s11">11 接下来做什么</a><a href="#s12">12 名词小词典</a>
+</nav>
+
+<div class="legend">
+  <b>颜色怎么看：</b>
+  <span class="pill s-ok">✅ 做完了，而且实际跑过、验证过</span>
+  <span class="pill s-wip">🟡 做了一部分 / 只在电脑里验证过 / 没跑完</span>
+  <span class="pill s-todo">⬜ 还没开始</span>
+  <span class="pill s-bad">❗ 卡住了或有问题</span>
+  <span class="pill s-hum">🙋 必须有人站在机器人旁边当场同意才能做</span>
+</div>
+
+<!-- ============ 0 ============ -->
+<h2 id="s0"><span class="no">0</span>一句话看懂这个项目</h2>
+<p class="lead">我们想教一台<b>人形机器人（乐聚 Kuavo 4 Pro，名字叫“夸父”）</b>自己动手干活。现在练的是<b>“把橙色泡棉方块放进纸盒”</b>（最早练的是抓水瓶），最终目标是<b>叠衣服</b>。</p>
+
+<div class="grid g2">
+  <div class="card route-a">
+    <h4><span>🅰 路线 A：“看录像学”（模仿学习）</span><span class="pill tag-a">主线</span></h4>
+    <p>人戴 VR 眼镜远程操纵机器人，把动作做很多遍 → 全部录下来 → 让 AI 模型（SmolVLA、GR00T）看录像学 → 让机器人自己做。</p>
+    <div class="analogy"><b>打个比方：</b>像教小孩系鞋带——你握着他的手做 50 遍，他看多了就会了。</div>
+  </div>
+  <div class="card route-b">
+    <h4><span>🅱 路线 B：“让 AI 写程序”（ASPIRE）</span><span class="pill tag-b">近两周的重点</span></h4>
+    <p>不靠大量录像，让大语言模型直接写机器人控制代码 → 先在电脑里的“虚拟机器人”上反复试、错了就改 → 改好了再搬到真机器人上。</p>
+    <div class="analogy"><b>打个比方：</b>像让一个程序员在模拟器里写自动驾驶程序，撞了就看录像改代码，模拟器里开稳了才上真车。</div>
+  </div>
+</div>
+
+<div class="big3">
+  <div class="big ok"><div class="t">遥控机器人 + 录像这套系统</div><div class="v">✅ 能用了</div><div>Quest 头显遥控、H12 遥控器不带电脑采集、自动传网盘、网页回放，都实测过</div></div>
+  <div class="big wip"><div class="t">让 AI 学会（训练 / 仿真）</div><div class="v">🟡 只在电脑里成功</div><div>路线 A 只跑过 200 步小测试；路线 B 在仿真里 20 次成功 19 次</div></div>
+  <div class="big todo"><div class="t">真机器人自己动手完成任务</div><div class="v">⬜ 一次都还没有</div><div>目前所有“机器人自己动”的都只是彩排（规划好动作，但一条指令都不发）</div></div>
+</div>
+
+<!-- ============ 1 ============ -->
+<h2 id="s1"><span class="no">1</span>关卡地图：两条路各走到哪了</h2>
+<p class="sub">像打游戏一样，一关一关过。📍 标的是现在卡在哪一关。</p>
+
+<h3><span class="pill tag-a">路线 A</span> 看录像学</h3>
+<div class="track">
+  <div class="lv ok"><div class="n">第 1 关</div><div class="h">✅ 能遥控、能录像</div><div class="d">Quest/H12 遥控、三路画面、录像检查都通了</div></div>
+  <div class="arrow">→</div>
+  <div class="lv wip pin"><div class="n">第 2 关</div><div class="h">🟡 攒够好录像</div><div class="d">方块入盒：右手可用 6 条，计划要 36 条；左手另有 9 条</div></div>
+  <div class="arrow">→</div>
+  <div class="lv todo"><div class="n">第 3 关</div><div class="h">⬜ 模型学会</div><div class="d">正式训练 + 用没见过的录像考试（开环评测）</div></div>
+  <div class="arrow">→</div>
+  <div class="lv todo"><div class="n">第 4 关</div><div class="h">⬜ 让模型说话</div><div class="d">推理服务：机器人发画面，模型回动作</div></div>
+  <div class="arrow">→</div>
+  <div class="lv todo"><div class="n">第 5 关 🙋</div><div class="h">⬜ 真机自己做</div><div class="d">吊架保护下每个模型试 10 次，算成功率</div></div>
+  <div class="arrow">→</div>
+  <div class="lv todo"><div class="n">终点</div><div class="h">⬜ 叠衣服</div><div class="d">只用 GR00T，要采几个小时的示范</div></div>
+</div>
+
+<h3><span class="pill tag-b">路线 B</span> 让 AI 写程序（ASPIRE）</h3>
+<div class="track">
+  <div class="lv ok"><div class="n">第 1 关</div><div class="h">✅ 搭虚拟世界</div><div class="d">MuJoCo 里放好机器人、桌子、纸盒、方块</div></div>
+  <div class="arrow">→</div>
+  <div class="lv ok"><div class="n">第 2 关</div><div class="h">✅ 仿真里做成</div><div class="d">AI 写的程序：难场景 6/6，随机 20 次成功 19 次</div></div>
+  <div class="arrow">→</div>
+  <div class="lv ok"><div class="n">第 3 关</div><div class="h">✅ 认得真东西</div><div class="d">真实照片里找方块和盒子：19/19 找对</div></div>
+  <div class="arrow">→</div>
+  <div class="lv ok"><div class="n">第 4 关</div><div class="h">✅ 真机彩排</div><div class="d">在真实画面上规划动作，但不发：19/19，发送 0 条</div></div>
+  <div class="arrow">→</div>
+  <div class="lv todo pin"><div class="n">第 5 关 🙋</div><div class="h">⬜ 校准手和眼</div><div class="d">手指 0–100 对应弯多少度；相机看到的位置准不准</div></div>
+  <div class="arrow">→</div>
+  <div class="lv todo"><div class="n">第 6 关 🙋</div><div class="h">⬜ 吊着慢慢动</div><div class="d">挂吊架、低速、急停在手，先空跑再实抓</div></div>
+  <div class="arrow">→</div>
+  <div class="lv todo"><div class="n">终点 🙋</div><div class="h">⬜ 真实成功率</div><div class="d">真机方块入盒做成几次</div></div>
+</div>
+
+<!-- ============ 2 ============ -->
+<h2 id="s2"><span class="no">2</span>都有哪些机器和设备，谁跟谁说话</h2>
+<p class="sub">箭头表示“数据从哪流到哪”。一共 1 个人、1 台机器人（肚子里 2 台电脑）、这台电脑、2 台显卡服务器、1 个网盘、1 个大语言模型。</p>
+<div class="svgbox">
+<svg viewBox="0 0 1240 600" width="100%" style="min-width:980px" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#334155"/></marker>
+  </defs>
+  <!-- 操作员框 -->
+  <rect x="20" y="20" width="240" height="560" rx="16" fill="#eff6ff" stroke="#93c5fd" stroke-dasharray="6 4" stroke-width="2"/>
+  <text x="140" y="50" text-anchor="middle" font-size="18" font-weight="800" fill="#1e3a8a">👤 操作员（人）</text>
+  <rect x="35" y="70" width="210" height="200" rx="12" fill="#fff" stroke="#2563eb" stroke-width="2"/>
+  <text x="140" y="98" text-anchor="middle" font-size="16" font-weight="800">🥽 Quest 3 头显</text>
+  <text x="48" y="126" font-size="13" fill="#334155"><tspan x="48">· 看机器人“眼睛”看到的画面</tspan><tspan x="48" dy="22">· 手柄/裸手 → 手臂跟着动</tspan><tspan x="48" dy="22">· 扳机按多深，手指合多紧</tspan><tspan x="48" dy="22">· 手指碰到东西，手柄会震</tspan><tspan x="48" dy="22">· X+A 接管双臂</tspan><tspan x="48" dy="22">· 用 USB 线连到机器人</tspan></text>
+  <rect x="35" y="300" width="210" height="265" rx="12" fill="#fff" stroke="#2563eb" stroke-width="2"/>
+  <text x="140" y="328" text-anchor="middle" font-size="16" font-weight="800">🎮 H12 遥控器（原厂）</text>
+  <text x="48" y="356" font-size="13" fill="#334155"><tspan x="48">· 原厂按键：让机器人站起来</tspan><tspan x="48" dy="22">· 我们加的按键：</tspan><tspan x="60" dy="20">进 VR / 开录 / 保存 / 退出</tspan><tspan x="48" dy="22">· 单独长按 D = 全机急刹</tspan><tspan x="48" dy="22">· 手机浏览器看三路画面</tspan><tspan x="48" dy="22">· 一键把录像传到网盘</tspan><tspan x="48" dy="22">· 有提示音</tspan><tspan x="48" dy="22" font-weight="700" fill="#15803d">→ 采集时不用带电脑</tspan></text>
+
+  <!-- 机器人框 -->
+  <rect x="320" y="20" width="400" height="560" rx="16" fill="#f8fafc" stroke="#0f172a" stroke-width="2.5"/>
+  <text x="520" y="50" text-anchor="middle" font-size="18" font-weight="800">🤖 Kuavo 4 Pro 机器人</text>
+  <rect x="345" y="70" width="350" height="130" rx="12" fill="#fff" stroke="#0f172a" stroke-width="2"/>
+  <text x="520" y="96" text-anchor="middle" font-size="16" font-weight="800">🧠 下位机 NUC（肚子里的主电脑）</text>
+  <text x="358" y="122" font-size="13" fill="#334155"><tspan x="358">· 原厂运动控制器：管站立、走路、手臂</tspan><tspan x="358" dy="21">· 我们的录像脚本：把一切录成 rosbag</tspan><tspan x="358" dy="21">· 我们的服务：H12 采集/预览、VR 推流、震动</tspan><tspan x="358" dy="21" fill="#b91c1c">· 原厂代码有本地改动，绝不能 git pull</tspan></text>
+
+  <rect x="345" y="250" width="165" height="90" rx="12" fill="#fff" stroke="#0f172a" stroke-width="2"/>
+  <text x="427" y="276" text-anchor="middle" font-size="15" font-weight="800">👁 上位机 Orin</text>
+  <text x="358" y="300" font-size="13" fill="#334155"><tspan x="358">· 跑相机驱动</tspan><tspan x="358" dy="20">· 以后向模型要动作</tspan></text>
+
+  <rect x="345" y="400" width="165" height="160" rx="12" fill="#fff" stroke="#0f172a" stroke-width="2"/>
+  <text x="427" y="426" text-anchor="middle" font-size="15" font-weight="800">📷 三个相机</text>
+  <text x="356" y="452" font-size="13" fill="#334155"><tspan x="356">· 头部 Orbbec</tspan><tspan x="356" dy="20">（装倒了 180°）</tspan><tspan x="356" dy="20">· 左手腕 RealSense</tspan><tspan x="356" dy="20">· 右手腕 RealSense</tspan><tspan x="356" dy="20">· 每秒 15 张</tspan><tspan x="356" dy="20" fill="#b91c1c">· 左右腕话题接反了</tspan></text>
+
+  <rect x="530" y="400" width="165" height="160" rx="12" fill="#fff" stroke="#0f172a" stroke-width="2"/>
+  <text x="612" y="426" text-anchor="middle" font-size="15" font-weight="800">🦾 身体</text>
+  <text x="541" y="452" font-size="13" fill="#334155"><tspan x="541">· 28 个关节：</tspan><tspan x="541" dy="20">  腿 12、手臂 14、头 2</tspan><tspan x="541" dy="20">· 两只强脑灵巧手</tspan><tspan x="541" dy="20">  每只 6 个电机</tspan><tspan x="541" dy="20" fill="#b91c1c">· 左右手通道也接反了</tspan></text>
+
+  <!-- 右侧 -->
+  <rect x="800" y="30" width="370" height="130" rx="12" fill="#fff" stroke="#7c3aed" stroke-width="2.5"/>
+  <text x="985" y="56" text-anchor="middle" font-size="16" font-weight="800">💻 训练台网页（就在这台电脑上）</text>
+  <text x="813" y="82" font-size="13" fill="#334155"><tspan x="813">· 看机器人实时状态、3D 模型、三路相机</tspan><tspan x="813" dy="21">· 回放录像、标成功 / 失败、导出训练数据</tspan><tspan x="813" dy="21">· 一键把数据传训练机、发起训练、看 loss</tspan><tspan x="813" dy="21">· ASPIRE 仿真、AI 改代码、进化搜索</tspan></text>
+
+  <rect x="800" y="220" width="175" height="130" rx="12" fill="#fff" stroke="#b45309" stroke-width="2"/>
+  <text x="887" y="246" text-anchor="middle" font-size="15" font-weight="800">🏭 训练机 RTX 4090</text>
+  <text x="811" y="272" font-size="13" fill="#334155"><tspan x="811">· 24 GB 显存</tspan><tspan x="811" dy="20">· 很多人一起用</tspan><tspan x="811" dy="20">· 训练 SmolVLA/GR00T</tspan><tspan x="811" dy="20" fill="#b91c1c">· 用显卡前必须先问</tspan></text>
+
+  <rect x="995" y="220" width="175" height="130" rx="12" fill="#fff" stroke="#b45309" stroke-width="2"/>
+  <text x="1082" y="246" text-anchor="middle" font-size="15" font-weight="800">🏭 5090-2 服务器</text>
+  <text x="1006" y="272" font-size="13" fill="#334155"><tspan x="1006">· 跑 Cosmos-Reason2</tspan><tspan x="1006" dy="20">· 看图找东西：</tspan><tspan x="1006" dy="20">  “方块在哪？盒子在哪？”</tspan><tspan x="1006" dy="20">· 也是共用的</tspan></text>
+
+  <rect x="800" y="410" width="175" height="150" rx="12" fill="#fff" stroke="#0369a1" stroke-width="2"/>
+  <text x="887" y="436" text-anchor="middle" font-size="15" font-weight="800">🗄 NAS 网盘</text>
+  <text x="811" y="462" font-size="13" fill="#334155"><tspan x="811">· 所有录像原件</tspan><tspan x="811" dy="20">· 清洗后的片段</tspan><tspan x="811" dy="20">· 上传后逐个核对指纹</tspan><tspan x="811" dy="20">  （SHA-256）</tspan><tspan x="811" dy="20">· 训练台从这里取</tspan></text>
+
+  <rect x="995" y="410" width="175" height="150" rx="12" fill="#fff" stroke="#db2777" stroke-width="2"/>
+  <text x="1082" y="436" text-anchor="middle" font-size="15" font-weight="800">💬 大语言模型</text>
+  <text x="1006" y="462" font-size="13" fill="#334155"><tspan x="1006">· DeepSeek V4.1 Flash</tspan><tspan x="1006" dy="20">· 给 ASPIRE 写控制代码</tspan><tspan x="1006" dy="20">· 看失败证据再改代码</tspan></text>
+
+  <!-- 连线 -->
+  <line x1="245" y1="120" x2="343" y2="105" stroke="#334155" stroke-width="2" marker-end="url(#ah)"/>
+  <text x="266" y="104" font-size="12" fill="#1e3a8a" font-weight="700">手的动作 →</text>
+  <line x1="343" y1="150" x2="247" y2="175" stroke="#334155" stroke-width="2" marker-end="url(#ah)"/>
+  <text x="266" y="192" font-size="12" fill="#1e3a8a" font-weight="700"><tspan x="266">← 画面</tspan><tspan x="266" dy="15">+ 震动</tspan></text>
+
+  <line x1="245" y1="400" x2="343" y2="190" stroke="#334155" stroke-width="2" marker-end="url(#ah)"/>
+  <text x="268" y="292" font-size="12" fill="#1e3a8a" font-weight="700"><tspan x="268">遥控</tspan><tspan x="268" dy="15">信号</tspan></text>
+
+  <line x1="427" y1="398" x2="427" y2="343" stroke="#334155" stroke-width="2" marker-end="url(#ah)"/>
+  <text x="433" y="375" font-size="12" fill="#334155">画面</text>
+  <line x1="427" y1="248" x2="427" y2="203" stroke="#334155" stroke-width="2" marker-end="url(#ah)"/>
+  <text x="433" y="230" font-size="12" fill="#334155">画面（ROS 网络）</text>
+
+  <line x1="590" y1="202" x2="590" y2="397" stroke="#334155" stroke-width="2" marker-end="url(#ah)"/>
+  <text x="530" y="300" font-size="12" fill="#334155" font-weight="700"><tspan x="532">运动</tspan><tspan x="532" dy="15">指令</tspan></text>
+  <line x1="660" y1="398" x2="660" y2="203" stroke="#334155" stroke-width="2" marker-end="url(#ah)"/>
+  <text x="666" y="300" font-size="12" fill="#334155" font-weight="700"><tspan x="666">关节</tspan><tspan x="666" dy="15">读数</tspan></text>
+
+  <line x1="798" y1="95" x2="698" y2="110" stroke="#7c3aed" stroke-width="2.5" marker-start="url(#ah)" marker-end="url(#ah)"/>
+  <text x="728" y="58" font-size="11" fill="#6d28d9" font-weight="700"><tspan x="728">SSH：</tspan><tspan x="728" dy="14">看状态</tspan><tspan x="728" dy="14">下载录像</tspan></text>
+
+  <line x1="698" y1="180" x2="798" y2="460" stroke="#0369a1" stroke-width="2" marker-end="url(#ah)"/>
+  <text x="742" y="352" font-size="12" fill="#0369a1" font-weight="700"><tspan x="748">传录像</tspan><tspan x="748" dy="15">到网盘</tspan></text>
+
+  <line x1="887" y1="162" x2="887" y2="218" stroke="#b45309" stroke-width="2" marker-end="url(#ah)"/>
+  <text x="893" y="196" font-size="12" fill="#b45309" font-weight="700">传数据、开训练</text>
+  <line x1="1082" y1="162" x2="1082" y2="218" stroke="#b45309" stroke-width="2" marker-start="url(#ah)" marker-end="url(#ah)"/>
+  <text x="1088" y="196" font-size="12" fill="#b45309" font-weight="700">问：东西在哪</text>
+
+  <path d="M1172,110 L1205,110 L1205,485 L1172,485" fill="none" stroke="#db2777" stroke-width="2" marker-start="url(#ah)" marker-end="url(#ah)"/>
+  <text x="1214" y="300" font-size="12" fill="#be185d" font-weight="700" writing-mode="tb">让 AI 写代码</text>
+</svg>
+</div>
+
+<!-- ============ 3 ============ -->
+<h2 id="s3"><span class="no">3</span>路线 A：“看录像学”的完整流水线</h2>
+<p class="sub">从左到右、从上到下按顺序走，一共 12 步。每张卡片：上面是这一步干什么，下面是证据（做过的实测）。</p>
+<div class="grid g4">
+  <div class="card ok"><h4><span><span class="step-no">1</span>开机站立</span><span class="pill s-hum">🙋</span></h4>
+    <p class="plain">按原厂流程让机器人站起来。机器人挂在吊架上，旁边有人拿急停。</p>
+    <div class="ev">✅ 11-28 第一次在人工关卡下站稳。<br>早期 11-10、11-11 碰到过 CAN 通信超时、EtherCAT 程序崩溃、两套控制器抢着启动。</div></div>
+  <div class="card ok"><h4><span><span class="step-no">2</span>人遥控示范</span><span class="pill s-hum">🙋</span></h4>
+    <p class="plain">人戴 Quest 3，用手柄或裸手操纵双臂和手指，眼前看到机器人的三路画面。</p>
+    <div class="ev">✅ USB 直连、三路画面、扳机控制手指松紧、裸手 OK 手势、断线锁臂都实测过。<br>🟡 新画面布局（上大下二）已装到机器人，还没在头显里实际看过；手柄震动也还没在头显里验收。</div></div>
+  <div class="card ok"><h4><span><span class="step-no">3</span>录像（rosbag）</span></h4>
+    <p class="plain">一次把 3 路相机、28 个关节、手指、操纵指令、电机报错全录进一个文件。H12 遥控器上按键就能开录、保存。</p>
+    <div class="ev">✅ 11-30 一段 104.7 秒带动作的录像全部检查通过（三路相机都约 15 张/秒）。录制中途直接退出 VR 也能自动保存。</div></div>
+  <div class="card ok"><h4><span><span class="step-no">4</span>传到网盘</span></h4>
+    <p class="plain">录像原件上传 NAS，逐个文件算“指纹”核对，保证没传坏。同名文件绝不覆盖。</p>
+    <div class="ev">✅ 12-07 的 5 个原包（3.25 GB）和 19 段清洗片段都已上传并核对一致。</div></div>
+
+  <div class="card ok"><h4><span><span class="step-no">5</span>质检清洗</span></h4>
+    <p class="plain">把一长段录像里的“复位、发呆、失败、断帧”切掉，只留干净的一次完整动作。</p>
+    <div class="ev">✅ 12-07：5 个原包共 988 秒，33 次抓握里 19 次成功 → 切出 19 段。</div></div>
+  <div class="card ok"><h4><span><span class="step-no">6</span>人工复核</span></h4>
+    <p class="plain">在训练台网页里一条条看回放，按 1 标成功、按 2 标失败。</p>
+    <div class="ev">✅ 19 段里 17 段成功；B5（抬太低把盒子撞歪）和 C1（放太靠后，方块掉到盒外）失败。</div></div>
+  <div class="card wip"><h4><span><span class="step-no">7</span>导出训练格式</span></h4>
+    <p class="plain">把录像转成 AI 能读的格式：LeRobot v3 给 SmolVLA 用，GR00T v2.1 给 GR00T 用。顺便把头部画面转正、左右接反的改过来。</p>
+    <div class="ev">✅ LeRobot v3：左手 9 条 2,665 帧；右手 6 条 1,792 帧（B4、C6 因断帧被拒）。<br>⬜ 方块入盒这批还没导出 GR00T 格式。</div></div>
+  <div class="card wip"><h4><span><span class="step-no">8</span>同步到训练机</span></h4>
+    <p class="plain">网页上点一下，把数据集打包传到训练机，每个文件核对指纹。</p>
+    <div class="ev">✅ 流程 11-16 用水瓶数据实测成功。<br>⬜ 方块入盒数据还没传过去。</div></div>
+
+  <div class="card wip here"><span class="here-tag">👉 现在卡在这</span><h4><span><span class="step-no">9</span>训练</span></h4>
+    <p class="plain">在共用显卡上训练模型。用之前先看显卡有没有人用，并问同意。</p>
+    <div class="ev">✅ SmolVLA：11-16 用 1 条水瓶录像跑了 200 步，36 秒，loss 降到 0.277（只证明“接得通”，不代表学会）。<br>❗ GR00T：11-12 显存不够，第 2 步就爆了，从没跑完。<br>⬜ 方块入盒数据还一次没训。12-05 显卡被别人占了 16 GB，没训成。</div></div>
+  <div class="card wip"><h4><span><span class="step-no">10</span>离线考试（开环评测）</span></h4>
+    <p class="plain">拿模型没见过的录像，让它预测动作，跟人做的比，画曲线看像不像。</p>
+    <div class="ev">🟡 只有一个简易检查：首、中、尾 3 帧算误差（还是训练用过的帧）。<br>⬜ 开环评测图、实验跟踪曲线（TensorBoard/SwanLab）都还没做。</div></div>
+  <div class="card todo"><h4><span><span class="step-no">11</span>推理服务</span></h4>
+    <p class="plain">在训练机上开一个“问答窗口”：机器人发来画面和状态，模型回 16 步动作。要和原来 GR00T 部署脚本说同一种“话”。</p>
+    <div class="ev">⬜ 计划书任务 6，没开始。</div></div>
+  <div class="card todo"><h4><span><span class="step-no">12</span>上真机试</span><span class="pill s-hum">🙋</span></h4>
+    <p class="plain">挂吊架、急停在手、先降速（每秒 5 次动作），每个模型试 10 次，记成功率，每次都录像。</p>
+    <div class="ev">⬜ 计划书任务 10，没开始。</div></div>
+</div>
+
+<!-- ============ 4 ============ -->
+<h2 id="s4"><span class="no">4</span>路线 B：ASPIRE “让 AI 写程序”的流水线</h2>
+<p class="sub">ASPIRE 是 NVIDIA 公开的框架。核心循环：AI 写代码 → 在仿真里跑 → 看哪里失败 → 改代码 → 再跑 → 最后在“没练过的场景”考试。</p>
+
+<div class="grid g4">
+  <div class="card ok"><h4><span><span class="step-no">1</span>看真实录像找规律</span></h4>
+    <p class="plain">回放真实 bag，算出人在抓、抬、放的时候手在哪，失败的为什么失败。</p>
+    <div class="ev">✅ 19 段方块入盒逐段分析：B5 抬手只到 0.35 米把盒子撞了；C1 松手点偏后 → 掉盒外。这两种失败被做进仿真的“考题”。</div></div>
+  <div class="card ok"><h4><span><span class="step-no">2</span>搭虚拟世界</span></h4>
+    <p class="plain">在 MuJoCo 物理仿真里放：固定站着的 Kuavo、双臂、双灵巧手、桌子、会被撞倒的纸盒、方块。</p>
+    <div class="ev">✅ 11-20 单臂抓瓶 → 12-03 叠小方块 → 12-09 双臂方块入盒。</div></div>
+  <div class="card ok"><h4><span><span class="step-no">3</span>AI 写控制程序</span></h4>
+    <p class="plain">只给 AI 几个“工具”：看头部相机找东西、把手移到某处、开手、合手、回原位。<b>不让它偷看仿真里的标准答案。</b></p>
+    <div class="ev">✅ 用 DeepSeek V4.1 Flash。12-10 新增：可以单独控制每根手指（6 维），还有“捏取”“展平”两个预设手势（只在仿真里验证）。</div></div>
+  <div class="card ok"><h4><span><span class="step-no">4</span>试错 + 进化</span></h4>
+    <p class="plain">一次生成多个版本，挑得分高的继续改，一代一代变强。</p>
+    <div class="ev">✅ 第 1 代：开发场景从 0/4 → 4/4。<br>✅ 第 3 代：6 个难场景 6/6，20 个随机场景 19/20（左 9/10，右 10/10），盒子最大倾斜 0.03°。AI 自己想出“抓完再看一眼，滑了就换个角度重抓”。</div></div>
+
+  <div class="card ok"><h4><span><span class="step-no">5</span>认得真实世界</span></h4>
+    <p class="plain">仿真里的“眼睛”是作弊的，真实世界要靠视觉模型 Cosmos-Reason2-2B 在照片里找方块和盒子。</p>
+    <div class="ev">✅ 19 张真实头部画面（有红椅子、机械手挡着），方块和盒子都 19/19 找对，选左手还是右手也 19/19 对。<br>🟡 它自己“判断是否成功”的问答漏判了 2 次（17/19），所以成功与否要靠几何测量。</div></div>
+  <div class="card ok"><h4><span><span class="step-no">6</span>真机彩排（Dry-Run）</span></h4>
+    <p class="plain">把仿真里练好的程序原封不动接到真机接口上，用真实画面跑一遍：会找东西、会算动作，但<b>一条指令都不发出去</b>。</p>
+    <div class="ev">✅ 19/19 程序跑通、19/19 选对手，每段规划 92–158 个小步，19/19 被“只读锁”拦下，实际发送 0 条。</div></div>
+  <div class="card wip"><h4><span><span class="step-no">7</span>手眼标定</span><span class="pill s-hum">🙋</span></h4>
+    <p class="plain">相机说“方块在这”，换算到机器人身体坐标准不准？</p>
+    <div class="ev">✅ 11-20 用 ChArUco 标定板：静止时两种算法差 2.22 毫米（中位数）。<br>⬜ 转头时稳不稳、和真实位置的绝对误差，都没测。</div></div>
+  <div class="card todo"><h4><span><span class="step-no">8</span>手指标定</span><span class="pill s-hum">🙋</span></h4>
+    <p class="plain">真手指令是 0–100，仿真手是 10 个关节角，中间的换算现在是估的。</p>
+    <div class="ev">⬜ 要在真机上一根一根手指小幅度动，量实际弯了多少。代码里明确标着“未在硬件上标定”。</div></div>
+
+  <div class="card todo"><h4><span><span class="step-no">9</span>真机实时只读接入</span><span class="pill s-hum">🙋</span></h4>
+    <p class="plain">接上机器人实时的 ROS 数据，还是只看不动。</p>
+    <div class="ev">⬜ 代码写好了（默认只读），机器人当时关机，没接过。</div></div>
+  <div class="card todo"><h4><span><span class="step-no">10</span>吊架下低速空跑</span><span class="pill s-hum">🙋</span></h4>
+    <p class="plain">桌上不放东西，让手臂按程序慢慢走一遍，看方向对不对。</p>
+    <div class="ev">⬜ 没开始。</div></div>
+  <div class="card todo"><h4><span><span class="step-no">11</span>真机实抓</span><span class="pill s-hum">🙋</span></h4>
+    <p class="plain">真放方块和盒子，看能不能放进去，记成功率。</p>
+    <div class="ev">⬜ 没开始。</div></div>
+  <div class="card bad"><h4><span>旁支：Isaac Sim 更逼真的仿真</span></h4>
+    <p class="plain">在训练机上用 NVIDIA Isaac Sim 回放抓瓶。</p>
+    <div class="ev">❗ 11-23：能跑、能录视频，但瓶子没被抬起来（离桌 0 厘米，目标 7 厘米），食指和小指几乎没弯。之后没再继续。</div></div>
+</div>
+
+<!-- ============ 5 ============ -->
+<h2 id="s5"><span class="no">5</span>现场怎么录一条示范（不带电脑的版本）</h2>
+<p class="sub">这是 11-30 实测走通的流程。H12 遥控器上有两个拨杆 E、F，拨到不同位置再按 B 或 D，就是不同功能。</p>
+<div class="grid g5">
+  <div class="card ok"><h4><span>① 站起来</span><span class="pill s-hum">🙋</span></h4><p>按原厂流程：上电 → 屈腿准备 → 确认安全 → 站立。</p><p class="plain">原厂流程，不是我们的按键。</p></div>
+  <div class="card ok"><h4><span>② 进 VR</span></h4><p>拨杆 <b>E中 F左</b>，按 <b>B</b>。</p><p class="plain">Quest 里出现三路画面。按 X+A 接管双臂。</p></div>
+  <div class="card ok"><h4><span>③ 开始录</span></h4><p>拨杆 <b>E左 F中</b>，按 <b>B</b>。</p><p class="plain">机身响两声高音。然后做动作。</p></div>
+  <div class="card ok"><h4><span>④ 保存</span></h4><p>拨杆 <b>E左 F中</b>，按 <b>D</b>。</p><p class="plain">录像自动检查。</p></div>
+  <div class="card ok"><h4><span>⑤ 退出 VR</span></h4><p>拨杆 <b>E中 F左</b>，按 <b>D</b>。</p><p class="plain">先锁住双臂再退出；录制中直接退也会自动保存。</p></div>
+</div>
+<div class="grid g3" style="margin-top:14px">
+  <div class="card bad"><h4><span>🛑 紧急情况</span></h4><p><b>单独长按 D 超过 1.05 秒</b> → 全机急刹：锁住双臂、中断手臂动作、腿回站立零速。再长按 D 解除（解除后手臂还是锁着，要重新 X+A）。只在站立状态、拨杆在 E中F左 或 E左F中 时有效。</p><p class="plain">原厂 C+D 停控照样有效。最后一道是实体急停按钮。</p></div>
+  <div class="card ok"><h4><span>🔌 断线了会怎样</span></h4><p>Quest 拔线、H12 关机 → 双臂立刻原地锁住，不乱动；重连后<b>不会</b>自己恢复跟随，要人重新接管。</p><p class="plain">11-30 吊架下实测通过。</p></div>
+  <div class="card ok"><h4><span>📱 手机上看</span></h4><p>手机浏览器打开机器人的预览页：三路画面、录像列表、勾选上传网盘、傻瓜式录制教程。</p><p class="plain">实测预览不拖慢运动控制（开/关预览控制频率都约 450–460 次/秒）。</p></div>
+</div>
+<div class="analogy"><b>开录前必做：</b>先录一条“标记样本”——只动右手开合一次、右臂抬一下，看看画面和数据里是不是真的右边在动。因为这台机器人的左右接线是反的（见第 10 节）。</div>
+
+<!-- ============ 6 ============ -->
+<h2 id="s6"><span class="no">6</span>数据家底：手里有多少能用的录像</h2>
+<table>
+  <tr><th style="width:14%">批次</th><th style="width:20%">做了什么任务</th><th style="width:18%">原始录像</th><th style="width:24%">清洗后能用的</th><th>状态</th></tr>
+  <tr><td>11-11 / 11-12</td><td>抓水瓶（试录）</td><td>3 段，约 40 秒一段</td><td>0 条确认抓成功。其中 1 段被用来做 SmolVLA 200 步测试</td><td><span class="pill s-todo">11-12 两段已从本机移走（12-05）</span> 11-11 那段录到一半电机报错急停</td></tr>
+  <tr><td>12-02 / 12-04</td><td>抓方块、叠小方块、球放进盒</td><td>7 个原包，共 428 秒</td><td>13 段 → 导入 12 段 → 5 个数据集共 1,129 帧；接近过程修订版 5 条 1,193 帧</td><td><span class="pill s-wip">样本太少</span> 抓方块只有 5 条，任务混杂</td></tr>
+  <tr><td><b>12-07</b></td><td><b>把泡棉方块放进盒子</b>（当前主任务）</td><td>5 个原包，共 988 秒；33 次抓握 19 次成功</td><td>19 段 → 17 成功 → <b>左手 9 条 2,665 帧、右手 6 条 1,792 帧</b></td><td><span class="pill s-ok">LeRobot ✅</span> <span class="pill s-todo">GR00T ⬜</span> <span class="pill s-todo">训练 ⬜</span></td></tr>
+</table>
+
+<div class="box">
+  <b>离目标还差多少？</b>（采集方案：右手 30 条训练 + 6 条考试 = 36 条）
+  <div class="bar"><span style="width:16.7%;background:#f59e0b"></span><em>右手可用 6 / 36 条（17%）</em></div>
+  <div class="bar"><span style="width:100%;background:#93c5fd"></span><em>左手可用 9 条（计划外的数据，同一句任务描述，左右混用要小心）</em></div>
+  <p class="plain">计划书原先的目标是“30–50 条成功示范”。现在每只手都还不够。</p>
+</div>
+
+<div class="grid g4">
+  <div class="card"><h4>每一帧里有什么</h4><ul><li>3 张图：头部、左腕、右腕</li><li>26 个数字的“状态”：左臂 7 + 左手 6 + 右臂 7 + 右手 6</li><li>26 个数字的“动作”：顺序同上</li><li>一句英文任务描述</li></ul></div>
+  <div class="card"><h4>单位约定</h4><ul><li>每秒 15 帧，按头部相机时间对齐</li><li>手臂：弧度</li><li>手指：0（张开）到 1（握紧）</li><li>模型一次预测未来 16 步</li></ul></div>
+  <div class="card"><h4>任务描述必须一字不差</h4><p><code>put the foam block in the box</code></p><p class="plain">训练时写什么，用的时候就得传什么，差一个字母都不行。</p></div>
+  <div class="card"><h4>三层存放</h4><ul><li><b>原始层</b>：rosbag 录像原件（NAS）</li><li><b>标准层</b>：LeRobot v3（SmolVLA 直接读）</li><li><b>导出层</b>：GR00T v2.1 副本</li></ul></div>
+</div>
+
+<!-- ============ 7 ============ -->
+<h2 id="s7"><span class="no">7</span>计划书上的 10 个任务，各做到哪</h2>
+<div class="grid g5">
+  <div class="card ok"><h4><span>任务 1 录制脚本</span><span class="pill s-ok">✅</span></h4><p class="plain">录像 + 检查脚本，含电机报错话题。手指读数范围、遥操时有没有指令都确认了。</p></div>
+  <div class="card ok"><h4><span>任务 2 转换脚本</span><span class="pill s-ok">✅</span></h4><p class="plain">LeRobot v3 / GR00T v2.1 都能导出，检查脚本通过，lerobot 可视化回放过。删演示、拆训练集的 <code>lerobot-edit-dataset</code> 没见到试用记录。</p></div>
+  <div class="card wip"><h4><span>任务 3 GR00T 配置</span><span class="pill s-wip">🟡</span></h4><p class="plain"><code>leju_config.py</code> 写好并接进训练台，但 GR00T 训练从没跑完。</p></div>
+  <div class="card wip"><h4><span>任务 4 训练机环境</span><span class="pill s-wip">🟡</span></h4><p class="plain">SmolVLA 能用（复用已有环境）；GR00T 环境有，但 24 GB 显存不够。原计划的 5090 换成了 4090。</p></div>
+  <div class="card wip"><h4><span>任务 5 小数据跑通训练</span><span class="pill s-wip">🟡</span></h4><p class="plain">SmolVLA ✅；GR00T ❗ 显存不足；实验跟踪、开环评测图 ⬜。</p></div>
+  <div class="card todo"><h4><span>任务 6 推理服务</span><span class="pill s-todo">⬜</span></h4><p class="plain">SmolVLA 的“问答窗口”，不需要机器人就能做。</p></div>
+  <div class="card ok"><h4><span>任务 7 训练平台</span><span class="pill s-ok">✅大部分</span></h4><p class="plain">概览、实时、录制回放、数据集、导出、训练、任务、ASPIRE 八个页面。缺：多次训练曲线对比、评测页、真机成功率。</p></div>
+  <div class="card wip"><h4><span>任务 8 采集数据 🙋</span><span class="pill s-wip">🟡</span></h4><p class="plain">任务从“抓水瓶”换成了“方块入盒”。目标 30+ 条，现在每只手都不到 10 条。</p></div>
+  <div class="card todo"><h4><span>任务 9 正式训练</span><span class="pill s-todo">⬜</span></h4><p class="plain">留一成数据考试，两个模型排队训，挑最好的检查点。</p></div>
+  <div class="card todo"><h4><span>任务 10 上真机 🙋</span><span class="pill s-todo">⬜</span></h4><p class="plain">每个模型 10 次，算成功率。</p></div>
+</div>
+<p class="plain">计划书之外额外做了的：H12 不带电脑采集、Quest USB 三路画面和手柄震动、NAS 自动上传、长按 D 急刹、ASPIRE 整条路线（计划书里原本写在“之后的阶段”）。</p>
+
+<!-- ============ 8 ============ -->
+<h2 id="s8"><span class="no">8</span>时间线：一个月里都干了啥</h2>
+<p class="sub">
+  <span class="k k-c">采集</span>遥控与录像
+  <span class="k k-d">数据</span>清洗导出
+  <span class="k k-t">训练</span>模型训练
+  <span class="k k-s">ASPIRE</span>AI 写程序
+  <span class="k k-p">平台</span>训练台网页
+  <span class="k k-x">安全/故障</span>
+</p>
+<div class="tl">
+  <div class="it"><div class="dt">11-09 ～ 11-10 · 打地基</div><ul>
+    <li><span class="k k-p">平台</span>整理乐聚官方手册、写方案和计划书、建仓库</li>
+    <li><span class="k k-c">采集</span>只读检查上下位机；第一次启动运动控制器（停在准备姿态，没站）</li>
+    <li><span class="k k-x">故障</span>RuiWo 电机 CAN 超时、两套控制器同时启动抢节点、机身持续鸣响</li></ul></div>
+  <div class="it"><div class="dt">11-11 ～ 11-12 · 第一次录到示范</div><ul>
+    <li><span class="k k-x">故障</span>EtherCAT 程序崩溃；Quest 第一次试录到 17 秒电机报错急停</li>
+    <li><span class="k k-c">采集</span>两段抓水瓶试录通过检查（但没确认抓起来）；一键控制台脚本</li>
+    <li><span class="k k-p">平台</span>训练台能导入、回放、导出 LeRobot v3 / GR00T v2.1</li>
+    <li><span class="k k-t">训练</span>GR00T 在 4090 上短训，显存不足 ❗</li></ul></div>
+  <div class="it"><div class="dt">11-13 ～ 11-16 · 训练台成型，SmolVLA 跑通</div><ul>
+    <li><span class="k k-p">平台</span>3D 机器人模型、实时页、一键启动 / 关闭；训练台连通训练机（同步数据、远端训练、9 步流程进度）</li>
+    <li><span class="k k-s">ASPIRE</span>接入 NVIDIA ASPIRE：回放真实录像、Kuavo 仿真观测、AI 改代码与进化搜索</li>
+    <li><span class="k k-t">训练</span>✅ SmolVLA 200 步短训，loss 降到 0.277</li></ul></div>
+  <div class="it"><div class="dt">11-18 ～ 11-21 · Quest 好用了，ASPIRE 第一次抓瓶</div><ul>
+    <li><span class="k k-c">采集</span>Quest USB 直连三路画面、扳机比例抓取、裸手 OK 恢复、B 长按切换头部跟随、X+A 接管</li>
+    <li><span class="k k-s">ASPIRE</span>✅ MuJoCo 单臂抓瓶 5/5；真机头部深度相机和标定板复核（静止 2.22 毫米一致）</li>
+    <li><span class="k k-c">采集</span>制定“H12 不带电脑采集”迁移计划</li></ul></div>
+  <div class="it"><div class="dt">11-23 · Isaac Sim 试水</div><ul>
+    <li><span class="k k-s">ASPIRE</span>Isaac Sim 回放抓瓶：能跑能录像，但瓶子没抬起来 ❗</li></ul></div>
+  <div class="it"><div class="dt">11-28 ～ 11-30 · 不带电脑也能采集</div><ul>
+    <li><span class="k k-c">采集</span>H12 采集和预览服务装到机器人；人工关卡下第一次站立 ✅</li>
+    <li><span class="k k-c">采集</span>✅ H12 四步采集闭环；104.7 秒带动作录像全检查通过</li>
+    <li><span class="k k-x">安全</span>✅ 拔 Quest 线、关 H12 → 双臂锁住；新增长按 D 全机急刹</li></ul></div>
+  <div class="it"><div class="dt">12-02 ～ 12-03 · 修问题，发现“左右接反”</div><ul>
+    <li><span class="k k-c">采集</span>三路画面统一正立；网页勾选上传 NAS；灵巧手碰到东西 Quest 手柄震动</li>
+    <li><span class="k k-x">安全</span>全链路代码审查发现 9 个问题，修了 6 个（按要求跳过 3 个）</li>
+    <li><span class="k k-d">数据</span>发现腕相机和手指通道都左右接反，全链路加上“映射标记”纠正</li>
+    <li><span class="k k-s">ASPIRE</span>✅ 仿真叠小方块 AI 闭环 5/5；真机安全执行桥（默认只读）</li></ul></div>
+  <div class="it"><div class="dt">12-05 ～ 12-06 · 第一批正式清洗</div><ul>
+    <li><span class="k k-d">数据</span>NAS 7 个原包 → 13 段 → 5 个数据集；补回“手伸过去”的接近过程</li>
+    <li><span class="k k-t">训练</span>显卡被别人占了 16 GB，没训成</li></ul></div>
+  <div class="it"><div class="dt">12-07 · 方块入盒采集日</div><ul>
+    <li><span class="k k-c">采集</span>写采集方案，录 5 个原包；Quest 画面改成“上主视角、下双手腕”；有线直连改固定地址</li>
+    <li><span class="k k-d">数据</span>19 段清洗片段 → 人工复核 17 成功 → 导出左手 9 条、右手 6 条</li></ul></div>
+  <div class="it"><div class="dt">12-09 ～ 12-10 · ASPIRE 冲刺（当前分支）</div><ul>
+    <li><span class="k k-s">ASPIRE</span>✅ 双臂方块入盒仿真；3 代进化，随机 20 次成功 19 次</li>
+    <li><span class="k k-s">ASPIRE</span>✅ Cosmos 真实画面找物 19/19；真机彩排 19/19，零指令发出</li>
+    <li><span class="k k-s">ASPIRE</span>✅ 每根手指单独控制（仿真）</li>
+    <li><span class="k k-c">采集</span>新画面布局装上机器人，手机预览实测正常</li></ul></div>
+</div>
+
+<!-- ============ 9 ============ -->
+<h2 id="s9"><span class="no">9</span>安全防护：一层套一层</h2>
+<p class="sub">从外到内。越往下越靠近“机器人真动起来”。任何一层拦住了，机器人就不动。</p>
+<div class="onion">
+  <div class="ring" style="border-color:#6d28d9;background:#f5f3ff"><b>第 1 层 · 规矩：</b>不经人当场同意，不让机器人动（“人工关卡”）。只看数据随便看。密码不进代码、不进 git。训练机只在自己目录写，用显卡前先问。</div>
+  <div class="ring" style="border-color:#0f172a;background:#f8fafc;margin:0 18px"><b>第 2 层 · 实体：</b>机器人挂在吊架上；人手里拿实体急停按钮。</div>
+  <div class="ring" style="border-color:#b91c1c;background:#fef2f2;margin:0 36px"><b>第 3 层 · 遥控器：</b>H12 长按 D 全机急刹（锁臂 + 中断手臂动作 + 腿回站立零速）；原厂 C+D 停控。</div>
+  <div class="ring" style="border-color:#b45309;background:#fffbeb;margin:0 54px"><b>第 4 层 · 断线保护：</b>Quest 或 H12 掉线 → 双臂原地锁住；重连不自动跟随（11-30 实测 ✅）。</div>
+  <div class="ring" style="border-color:#db2777;background:#fdf2f8;margin:0 72px"><b>第 5 层 · ASPIRE 执行桥：</b>默认“只读锁”，所有动作在发出前就被拦下；数据过期、急停、电机报错立即停；关节限位；每步最多转 0.05 弧度（约 3°）。</div>
+  <div class="ring" style="border-color:#15803d;background:#f0fdf4;margin:0 90px"><b>第 6 层 · 上真机时：</b>先降速（每秒 5 次动作），先看方向对不对再恢复；出异常就按急停或发 <code>/groot/estop</code>。</div>
+</div>
+
+<!-- ============ 10 ============ -->
+<h2 id="s10"><span class="no">10</span>已知的坑（踩过的和可能会踩的）</h2>
+<div class="grid g3">
+  <div class="card bad"><h4>🔀 左右接反了</h4><p>左腕相机话题其实是物理右手的，手指通道也左右反；头部相机装倒了 180°。</p><p class="plain">软件里用 <code>swapped_wrists</code>、<code>swapped_hands</code> 改过来了，原始录像不动。但为什么接反（硬件原因）还没查。</p></div>
+  <div class="card bad"><h4>🖥 显卡总被占</h4><p>4090 只有 24 GB，常被别人占掉 16 GB。GR00T 显存不够，从没训完。</p><p class="plain">可选：等空闲、用 8 位优化器、换 5090-2。</p></div>
+  <div class="card bad"><h4>📉 数据太少</h4><p>右手可用 6 条，目标 36 条。只用 1 条录像训的 SmolVLA 不能说明任何效果。</p></div>
+  <div class="card wip"><h4>📷 相机偶尔断帧</h4><p>超过 0.2 秒没画面的片段会被导出拒收（B4、C6 就是这样丢的）。</p><p class="plain">规定：抓、合手、松手附近断帧就重录。</p></div>
+  <div class="card wip"><h4>🦾 手臂防碰撞可能不完整</h4><p>启动控制器时报过几个手臂零件的碰撞模型解析失败。遥操和上模型时注意两只手互撞。</p></div>
+  <div class="card wip"><h4>📶 上位机无线很卡</h4><p>延迟 7 到 440 毫秒都有。推理请求尽量走网线。</p></div>
+  <div class="card wip"><h4>🔒 推理协议用 pickle</h4><p>不安全，只能在可信的内网里用。</p></div>
+  <div class="card wip"><h4>⚠️ 原厂代码不能碰</h4><p>下位机 <code>~/kuavo-ros-opensource/</code> 有没提交的本地改动，执行 git pull / checkout 会把它冲掉。</p></div>
+  <div class="card wip"><h4>💻 文档按 Mac 写的</h4><p>启动脚本是 <code>.command</code>、网卡名写的 <code>en0</code>；这台是 Linux（网卡叫 <code>eno1</code>）。照文档操作前先对一下。</p></div>
+  <div class="card wip"><h4>📝 文档有点过时</h4><p>计划书和 README 的“当前状态”还停在 11-16（写的还是抓水瓶），最新进展只在 WORKLOG 里。</p></div>
+  <div class="card wip"><h4>🧪 仿真和现实有差距</h4><p>仿真里机器人底座固定、桌高固定、相机完美；Isaac Sim 里瓶子就没抬起来。仿真 19/20 不等于真机能成。</p></div>
+  <div class="card wip"><h4>🔤 任务描述左右手混用</h4><p>左手、右手的录像用的是同一句英文，模型可能分不清该用哪只手。</p></div>
+</div>
+
+<!-- ============ 11 ============ -->
+<h2 id="s11"><span class="no">11</span>接下来做什么</h2>
+<p class="sub">分成三堆：不用碰机器人马上能做的、必须有人在机器人旁边做的、远期目标。<span class="prio p1">先做</span><span class="prio p2">其次</span><span class="prio p3">以后</span></p>
+<div class="cols3">
+  <div class="col">
+    <h3>💻 现在就能做（不用机器人）</h3>
+    <div class="todo-item"><div class="ti">用方块入盒数据训练 SmolVLA <span class="prio p1">先做</span></div><div class="why">先问显卡能不能用。把右手（或左手）数据留 1 条做考试，其余训练；训完画开环评测图。这是路线 A 第一次用“像样的数据”训练。</div></div>
+    <div class="todo-item"><div class="ti">导出 GR00T 格式并解决显存 <span class="prio p1">先做</span></div><div class="why">方块入盒数据导出 v2.1；试 8 位优化器、小批量，或换到 5090-2。目标：GR00T 第一次跑完短训。</div></div>
+    <div class="todo-item"><div class="ti">写 SmolVLA 推理服务（任务 6）<span class="prio p2">其次</span></div><div class="why">在训练机上开“问答窗口”，和已有 GR00T 部署脚本说同一种话。用已有客户端测，返回 4 组动作形状对就算过。</div></div>
+    <div class="todo-item"><div class="ti">接上实验跟踪 <span class="prio p2">其次</span></div><div class="why">TensorBoard 或 SwanLab（自己部署，不传外网），两个模型的 loss 曲线放一起比。</div></div>
+    <div class="todo-item"><div class="ti">更新计划书和 README 的现状 <span class="prio p3">以后</span></div><div class="why">把“抓水瓶”改成“方块入盒”，补上 H12、ASPIRE 的进展。</div></div>
+    <div class="todo-item"><div class="ti">ASPIRE：更难的仿真考题 <span class="prio p3">以后</span></div><div class="why">补浅俯角抓握滑脱等失败场景；试 6 维逐指原语的捏取策略。</div></div>
+  </div>
+  <div class="col">
+    <h3>🙋 需要人在机器人旁边</h3>
+    <div class="todo-item"><div class="ti">补采方块入盒示范 <span class="prio p1">先做</span></div><div class="why">按《方块入盒采集方案》：先录标记样本核对左右 → 右手 5 个摆位各 6 条 + 2 个考试摆位各 3 条。注意复位的手别进画面。</div></div>
+    <div class="todo-item"><div class="ti">强脑手单指标定 <span class="prio p1">先做</span></div><div class="why">每根手指小幅度动，量 0–100 指令对应实际弯多少度、开口多少毫米。路线 B 上真机前必须做。</div></div>
+    <div class="todo-item"><div class="ti">头部相机手眼标定复测 <span class="prio p1">先做</span></div><div class="why">在已知位置放标记物，量相机算出的位置和真实位置差多少；转头时也要测。</div></div>
+    <div class="todo-item"><div class="ti">Quest 头显里验收 <span class="prio p2">其次</span></div><div class="why">新画面布局、手柄震动、左右路由都只在机器人端测过，戴上头显实际看一遍。</div></div>
+    <div class="todo-item"><div class="ti">查左右接反的根因 <span class="prio p2">其次</span></div><div class="why">是线接错了还是驱动配置？查清楚后决定改硬件还是一直用软件纠正。</div></div>
+    <div class="todo-item"><div class="ti">ASPIRE 真机：只读 → 空跑 → 实抓 <span class="prio p2">其次</span></div><div class="why">先接实时数据只看；再吊架下低速空跑看方向；最后真放方块。每一步都等现场同意。</div></div>
+    <div class="todo-item"><div class="ti">模型上真机（任务 10）<span class="prio p3">以后</span></div><div class="why">离线考试通过后再上。降速到每秒 5 次动作，每个模型 10 次，每次录像、记一行结果。</div></div>
+  </div>
+  <div class="col">
+    <h3>🔭 远期</h3>
+    <div class="todo-item"><div class="ti">叠衣服 <span class="prio p3">以后</span></div><div class="why">最终目标。只用 GR00T，固定一件 T 恤和摆放方式，采几个小时示范；可用 NVIDIA Flora 给长录像切段配说明（仅限非商业研究）。</div></div>
+    <div class="todo-item"><div class="ti">换 GR00T 2 <span class="prio p3">以后</span></div><div class="why">预计 2026 年 12 月开放权重，现有数据和流水线可直接复用。</div></div>
+    <div class="todo-item"><div class="ti">GR00T 解冻 VLM 顶层 <span class="prio p3">以后</span></div><div class="why">只训动作头效果不够时再试，显存会更紧。</div></div>
+    <div class="todo-item"><div class="ti">两条路线合体 <span class="prio p3">以后</span></div><div class="why">ASPIRE 仿真成功的轨迹可以导出成 GR00T 训练数据（脚手架已写好），和真实录像一起训。用户此前决定先专注纯 ASPIRE。</div></div>
+    <div class="todo-item"><div class="ti">平台补页面 <span class="prio p3">以后</span></div><div class="why">采集、质检（开源打分 + 人工复核）、管理页面；训练曲线对比、评测页、真机成功率。</div></div>
+  </div>
+</div>
+
+<h3>建议的先后顺序</h3>
+<ol class="order">
+  <li><b>不用机器人的先做：</b>方块入盒数据训 SmolVLA + 解决 GR00T 显存 + 写推理服务。这样下次去现场时，手里已经有模型可以试。</li>
+  <li><b>约一次现场窗口 🙋：</b>同一次把三件事做了——补采右手示范到 36 条、强脑手单指标定、手眼标定复测；顺带在头显里验收新画面和震动。</li>
+  <li><b>正式训练 + 离线考试：</b>用补齐的数据训两个模型，留出的录像上画预测曲线 vs 真实曲线，挑最好的检查点。</li>
+  <li><b>上真机（两条路都走）🙋：</b>吊架、急停、降速。路线 B 先只读 → 空跑 → 实抓；路线 A 每个模型试 10 次。</li>
+  <li><b>拿到第一个真实成功率</b>，记进 WORKLOG。这是整个项目第一次证明“机器人自己会干活”。</li>
+  <li><b>然后再谈叠衣服。</b></li>
+</ol>
+
+<!-- ============ 12 ============ -->
+<h2 id="s12"><span class="no">12</span>名词小词典</h2>
+<dl class="gl">
+  <dt>Kuavo 4 Pro / 夸父</dt><dd>乐聚公司的人形机器人，型号代码 45（文档里叫 v45）。</dd>
+  <dt>下位机 / 上位机</dt><dd>机器人身体里的两台电脑。下位机（Intel NUC）管运动和录像，上位机（Jetson Orin）管相机。</dd>
+  <dt>ROS / 话题</dt><dd>机器人里各程序互相传消息的系统。“话题”就像广播频道，比如 <code>/sensors_data_raw</code> 频道一直在播关节读数。</dd>
+  <dt>rosbag / bag</dt><dd>把多个话题同时录下来的录像文件，包括画面、关节、指令。</dd>
+  <dt>遥操</dt><dd>人远程操纵机器人做动作。这里用 Quest 3 头显 + 手柄（或裸手）。</dd>
+  <dt>Quest 3</dt><dd>Meta 的 VR 头显。戴上能看到机器人眼睛看到的画面，手的动作会传给机器人。</dd>
+  <dt>H12</dt><dd>机器人原厂的遥控器。我们在它上面加了“进 VR、开录、保存、退出、急刹”的按键组合。</dd>
+  <dt>强脑灵巧手</dt><dd>机器人的手，每只 6 个电机：拇指、拇指侧摆、食指、中指、无名指、小指。指令 0–100。</dd>
+  <dt>人工关卡 🙋</dt><dd>会让机器人动起来的步骤，必须有人站在旁边、当场确认安全后才能做。</dd>
+  <dt>NAS</dt><dd>局域网里的网盘，存录像原件。</dd>
+  <dt>SHA-256 / 指纹</dt><dd>文件的“身份证号”。上传后两边算一下，号一样就说明一个字节都没坏。</dd>
+  <dt>清洗</dt><dd>把录像里没用的部分（复位、发呆、失败）切掉，只留干净的一次完整动作。</dd>
+  <dt>LeRobot v3 / GR00T v2.1</dt><dd>两种训练数据格式。前者给 SmolVLA，后者给 GR00T。</dd>
+  <dt>VLA 模型</dt><dd>“看图 + 听指令 → 出动作”的 AI 模型（Vision-Language-Action）。</dd>
+  <dt>SmolVLA</dt><dd>一个小号 VLA 模型，训练快、省显存。</dd>
+  <dt>GR00T N1.7</dt><dd>NVIDIA 的人形机器人 VLA 模型，更大更强，也更吃显存。机器人上原本就有它的部署脚本。</dd>
+  <dt>loss</dt><dd>模型“答错的程度”。越小说明它越能模仿训练数据（但不等于真会做）。</dd>
+  <dt>检查点</dt><dd>训练过程中存下来的模型存档。</dd>
+  <dt>开环评测</dt><dd>离线考试：给模型看录像里的一帧，让它预测动作，和人当时做的比。不用机器人。</dd>
+  <dt>留出集</dt><dd>故意不给模型训练的那部分数据，专门用来考试，看它是不是死记硬背。</dd>
+  <dt>推理服务</dt><dd>训练好的模型变成一个随时能“问答”的程序：发画面过去，它回动作。</dd>
+  <dt>ASPIRE</dt><dd>NVIDIA 公开的框架：让大语言模型写机器人控制代码，在仿真里自动试错改进。</dd>
+  <dt>MuJoCo / Isaac Sim</dt><dd>两个物理仿真软件，相当于电脑里的虚拟机器人和虚拟桌子。</dd>
+  <dt>进化搜索</dt><dd>一次生成很多版代码，挑最好的继续改，像生物进化一样一代代变强。</dd>
+  <dt>Cosmos-Reason2-2B</dt><dd>NVIDIA 的视觉语言模型，这里用来在照片里找“橙色方块”“纸盒”。</dd>
+  <dt>Dry-Run / 彩排</dt><dd>程序完整跑一遍，所有动作都算出来，但一条也不真的发给机器人。</dd>
+  <dt>手眼标定</dt><dd>搞清楚“相机看到的位置”和“机器人身体里的位置”怎么换算。</dd>
+  <dt>swapped_wrists / swapped_hands</dt><dd>软件里的“左右对调”开关，用来纠正这台机器人腕相机和手指通道接反的问题。</dd>
+  <dt>训练台</dt><dd>本项目自己写的网页工具，管录像、数据、训练、仿真。在本机 8765 端口打开。</dd>
+</dl>
+
+<div class="foot">
+  本图由编码智能体根据仓库文档整理，只读了本地文件，没有连接机器人或训练机。数字以 <code>WORKLOG.md</code> 的原始记录为准；有出入时以 WORKLOG 和实测为准。<br>
+  主要来源：<code>docs/计划书.md</code>、<code>README.md</code>、<code>pipeline/README.md</code>、<code>docs/ASPIRE落地方案.md</code>、<code>docs/方块入盒采集方案-2026-12-07.md</code>、<code>docs/H12集中联调.md</code>、<code>web/README.md</code>、<code>WORKLOG.md</code>（2026-11-09 至 2026-12-10）。
+</div>
+
+</div>
+</body>
+</html>

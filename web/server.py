@@ -23,11 +23,14 @@ from urllib.parse import parse_qs, urlparse
 
 WEB = Path(__file__).resolve().parent
 ROOT = WEB.parent
+ASPIRE_PROMPT_STORE = ROOT / "runs/aspire/system_prompts.json"
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
-from web import (aspire_preview, aspire_workspace, episodes, live, pipeline_status, replay_diagnostics,
+from web import (aspire_preview, aspire_real, aspire_workspace, episodes, live, pipeline_status, replay_diagnostics,
                  robot_control, robot_ssh, training_remote, training_view)
+from pipeline.aspire import agent_api as aspire_agent_api
+from pipeline.aspire import prompt_store as aspire_prompts
 from pipeline.convert.export_dataset import ExportError, write_grip, write_groot, write_lerobot
 from pipeline.gr00t import training as groot_training
 
@@ -561,6 +564,57 @@ class Handler(BaseHTTPRequestHandler):
                 run_id = query.get("run", [""])[0]
                 mode = query.get("mode", ["cube_loop"])[0]
                 self.send_data(aspire_workspace.cube_summary_grid(ROOT, run_id, mode=mode), "image/jpeg")
+            elif url.path == "/api/aspire/models":
+                self.send_json(aspire_agent_api.list_model_profiles())
+            elif url.path == "/api/aspire/real/overview":
+                selected, _ = live.feed.connection()
+                self.send_json(aspire_real.overview(ROOT, selected))
+            elif url.path == "/api/aspire/real/job":
+                self.send_json({"job": aspire_real.job_status()})
+            elif url.path == "/api/aspire/real/run":
+                run_id = parse_qs(url.query).get("id", [""])[0]
+                try:
+                    self.send_json(aspire_real.load_run_detail(ROOT, run_id))
+                except FileNotFoundError as exc:
+                    self.send_json({"error": str(exc)}, 404)
+            elif url.path == "/api/aspire/real/stream":
+                query = parse_qs(url.query)
+                try:
+                    self.send_json(aspire_real.read_live_stream(
+                        ROOT, query.get("id", [""])[0], query.get("round", ["0"])[0],
+                        query.get("r", ["0"])[0], query.get("c", ["0"])[0],
+                    ))
+                except FileNotFoundError as exc:
+                    self.send_json({"error": str(exc)}, 404)
+            elif url.path == "/api/aspire/prompts":
+                self.send_json(aspire_prompts.list_prompts(ASPIRE_PROMPT_STORE))
+            elif url.path == "/api/aspire/real/image":
+                query = parse_qs(url.query)
+                run_id = query.get("run", [""])[0]
+                rel = query.get("path", [""])[0]
+                try:
+                    payload, mime = aspire_real.read_run_image(ROOT, run_id, rel)
+                    self.send_data(payload, mime)
+                except FileNotFoundError as exc:
+                    self.send_json({"error": str(exc)}, 404)
+            elif url.path == "/api/aspire/real/calibration/tool":
+                self.send_json(aspire_real.calibration_tool_state(ROOT))
+            elif url.path == "/api/aspire/real/calibration/capture":
+                cid = parse_qs(url.query).get("id", [""])[0]
+                try:
+                    self.send_json(aspire_real.load_bimanual_capture(ROOT, cid))
+                except FileNotFoundError as exc:
+                    self.send_json({"error": str(exc)}, 404)
+            elif url.path == "/api/aspire/real/calibration/image":
+                query = parse_qs(url.query)
+                cid = query.get("id", [""])[0]
+                fname = query.get("file", [""])[0]
+                upright = query.get("upright", ["0"])[0] in ("1", "true", "yes")
+                try:
+                    payload, mime = aspire_real.read_calibration_image(ROOT, cid, fname, upright=upright)
+                    self.send_data(payload, mime)
+                except FileNotFoundError as exc:
+                    self.send_json({"error": str(exc)}, 404)
             elif url.path == "/assets/kuavo-s45/meshes.bin":
                 asset = WEB / "assets/kuavo-s45/meshes.bin.gz"
                 self.send_data(asset.read_bytes(), "application/octet-stream", encoding="gzip")
@@ -621,7 +675,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({**status, "revision": live.feed.connection()[1]})
             elif url.path == "/api/robot/connection":
                 selected, revision = live.feed.connection()
-                self.send_json({"selected": selected, "revision": revision, "default": robot_ssh.default_profile()})
+                self.send_json({
+                    "selected": robot_ssh.public_profile(selected),
+                    "revision": revision,
+                    "default": robot_ssh.public_profile(robot_ssh.default_profile()),
+                })
             elif url.path == "/api/robot/execution":
                 self.send_json({"job": robot_control.status()})
             elif url.path == "/api/live/image":
@@ -701,6 +759,69 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(task, 202)
             if url.path == "/api/aspire/skills":
                 return self.send_json(aspire_workspace.save_skill(ROOT, body), 201)
+            if url.path.startswith("/api/aspire/models/"):
+                try:
+                    if url.path == "/api/aspire/models/save":
+                        return self.send_json(aspire_agent_api.save_model_profile(body))
+                    if url.path == "/api/aspire/models/select":
+                        return self.send_json(aspire_agent_api.select_model_profile(body.get("id", "")))
+                    if url.path == "/api/aspire/models/delete":
+                        return self.send_json(aspire_agent_api.delete_model_profile(body.get("id", "")))
+                    if url.path == "/api/aspire/models/detect":
+                        return self.send_json(aspire_agent_api.detect_models_for_profile(body))
+                    return self.send_json({"error": "未找到"}, 404)
+                except (ValueError, RuntimeError) as exc:
+                    return self.send_json({"error": str(exc)}, 422)
+            if url.path in ("/api/aspire/prompts/save", "/api/aspire/prompts/reset"):
+                try:
+                    if url.path.endswith("/save"):
+                        return self.send_json(aspire_prompts.save_prompt(
+                            body.get("key", ""), body.get("text", ""), body.get("note", ""), ASPIRE_PROMPT_STORE,
+                        ))
+                    return self.send_json(aspire_prompts.reset_prompt(body.get("key", ""), ASPIRE_PROMPT_STORE))
+                except (ValueError, RuntimeError, OSError) as exc:
+                    return self.send_json({"error": str(exc)}, 422)
+            if url.path.startswith("/api/aspire/real/"):
+                selected, _ = live.feed.connection()
+                try:
+                    if url.path == "/api/aspire/real/snapshot":
+                        return self.send_json(aspire_real.capture_readonly_snapshot(ROOT, selected))
+                    if url.path == "/api/aspire/real/start":
+                        return self.send_json(aspire_real.start_real_loop(ROOT, selected, body), 202)
+                    if url.path == "/api/aspire/real/stop":
+                        return self.send_json(aspire_real.stop_real_loop(body))
+                    if url.path == "/api/aspire/real/guidance":
+                        return self.send_json(aspire_real.enqueue_live_guidance(body))
+                    if url.path == "/api/aspire/real/posture":
+                        return self.send_json(aspire_real.run_arm_posture(ROOT, selected, body), 202)
+                    if url.path == "/api/aspire/real/calibration":
+                        return self.send_json(aspire_real.update_hand_calibration(ROOT, body))
+                    if url.path == "/api/aspire/real/calibration/solve":
+                        return self.send_json(aspire_real.solve_calibration_candidate(ROOT, body))
+                    if url.path == "/api/aspire/real/calibration/apply":
+                        return self.send_json(aspire_real.apply_calibration_candidate(ROOT, body))
+                    if url.path == "/api/aspire/real/calibration/rollback":
+                        return self.send_json(aspire_real.rollback_camera_calibration(ROOT, body))
+                    if url.path == "/api/aspire/real/calibration/capture_live":
+                        return self.send_json(aspire_real.start_bimanual_capture_job(ROOT, selected, body), 202)
+                    if url.path == "/api/aspire/real/memory/add":
+                        return self.send_json({
+                            "memory": aspire_real.add_reflection_memory(ROOT, body),
+                            "memory_changelog": aspire_real.list_reflection_changelog(ROOT),
+                        })
+                    if url.path == "/api/aspire/real/memory/update":
+                        return self.send_json({
+                            "memory": aspire_real.update_reflection_memory(ROOT, body),
+                            "memory_changelog": aspire_real.list_reflection_changelog(ROOT),
+                        })
+                    if url.path == "/api/aspire/real/memory/delete":
+                        return self.send_json({
+                            "memory": aspire_real.delete_reflection_memory(ROOT, body.get("id", "")),
+                            "memory_changelog": aspire_real.list_reflection_changelog(ROOT),
+                        })
+                    return self.send_json({"error": "未找到"}, 404)
+                except (ValueError, RuntimeError, OSError) as exc:
+                    return self.send_json({"error": str(exc)}, 422)
             if url.path == "/api/storage":
                 return self.send_json(save_storage(body))
             if url.path.startswith("/api/training/"):
@@ -729,10 +850,11 @@ class Handler(BaseHTTPRequestHandler):
                             job = robot_control.status()
                             if job and job["state"] == "running":
                                 raise ValueError("现场操作执行中，请等待结束后再切换连接")
-                            selected = {} if body.get("default") is True else robot_ssh.profile(body)
+                            prev_selected, _ = live.feed.connection()
+                            selected = {} if body.get("default") is True else robot_ssh.profile(body, previous=prev_selected)
                             revision = live.feed.select(selected)
                             save_robot_connection(selected)
-                        return self.send_json({"selected": selected, "revision": revision})
+                        return self.send_json({"selected": robot_ssh.public_profile(selected), "revision": revision})
                     if url.path == "/api/robot/execute":
                         with ROBOT_REQUEST_LOCK:
                             selected, revision = live.feed.connection()
@@ -808,12 +930,20 @@ ROBOT_SETTINGS = WEB / "robot.local.json"
 
 
 def save_robot_connection(selected):
-    """记住网页上选择的下位机连接，重启训练台后沿用。恢复默认时删除记录。"""
-    if not selected:
+    """永久保存网页上选择的下位机连接（含可选密码，文件权限 0600，已被 .gitignore 忽略）。恢复默认时删除记录。"""
+    clean = robot_ssh.persisted_profile(selected)
+    if not clean:
         ROBOT_SETTINGS.unlink(missing_ok=True)
         return
     pending = ROBOT_SETTINGS.with_suffix(".tmp")
-    pending.write_text(json.dumps(selected, ensure_ascii=False, indent=2), encoding="utf-8")
+    fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(clean, stream, ensure_ascii=False, indent=2)
+    except BaseException:
+        pending.unlink(missing_ok=True)
+        raise
+    os.chmod(pending, 0o600)
     pending.replace(ROBOT_SETTINGS)
 
 
