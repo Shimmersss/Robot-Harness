@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Lock
 
-from pipeline.convert.bag_episode import FPS, SIGNAL_TOLERANCE_NS, InvalidBag, nearest, vector
+from pipeline.convert.bag_episode import FPS, SIGNAL_TOLERANCE_NS, InvalidBag, nearest, open_ros1, vector
 from pipeline.record.check_bag import CAMERAS, STATES
 from web import episodes
 
@@ -15,7 +15,7 @@ INDEX_LOCK = Lock()
 
 
 def analyze(path, frames, start_ns):
-    from rosbags.highlevel import AnyReader, AnyReaderError
+    from rosbags.highlevel import AnyReaderError
     from rosbags.rosbag1 import ReaderError
 
     signals = {topic: [] for topic in (*CAMERAS, STATES[0], MOTOR)}
@@ -32,7 +32,7 @@ def analyze(path, frames, start_ns):
     motor_samples = 0
     fault_start = None
     try:
-        with AnyReader([path]) as bag:
+        with open_ros1(path, (STATES[0], MOTOR)) as bag:
             selected = [connection for connection in bag.connections if connection.topic in signals]
             if selected:
                 for connection, stamp, raw in bag.messages(connections=selected):

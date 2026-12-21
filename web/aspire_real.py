@@ -26,6 +26,10 @@ import time
 from typing import Any
 
 from pipeline.aspire.agent_api import model_status
+from pipeline.aspire.camera_timing import CAMERA_TIMING_SOURCE
+from pipeline.aspire.capture_checks import SENSOR_SOURCE
+from pipeline.aspire.table_height import TABLE_HEIGHT_SOURCE
+from pipeline.aspire.grasp_feedback import diagnose_hand_grasp_feedback
 from pipeline.aspire.memory_store import ReflectionMemoryStore
 from web import robot_ssh
 
@@ -86,9 +90,9 @@ TASK_PRESETS: list[dict[str, Any]] = [
     {
         "id": "block_in_box",
         "title": "橙色泡棉方块入盒",
-        "badge": "已实机验证",
-        "summary": "直腕三指抓取桌面橙色方块投入敞口纸盒；若碰盒沿弹落自动切换手臂重试并视觉终验。",
-        "prompt": "把桌面上的橙色泡棉方块抓起并稳妥放入桌面上的敞口瓦楞纸盒中；如果投递落偏或弹落，根据最新实拍自动切换合适手臂重试，亲眼确认方块已落在盒内且桌面已空后输出 done。",
+        "badge": "分阶段复核",
+        "summary": "识别桌面橙色方块和敞口纸盒。自动采集限一次单臂抓放，需独立验证成功再入库。",
+        "prompt": "识别桌面上的橙色泡棉方块与敞口纸盒，使用同侧手臂安全抓取方块并平稳投入纸盒内；若发生弹落则根据新画面切换合适手臂重试，确认方块稳妥留在盒内后输出 done。",
         "default_arm": "auto",
         "default_max_rounds": 3,
     },
@@ -104,11 +108,11 @@ TASK_PRESETS: list[dict[str, Any]] = [
 ]
 
 # 纯只读下位机健康体检与头图抓拍脚本（含在远端直接转正 180° 避免本机依赖 PIL）
-_REMOTE_SNAPSHOT_SCRIPT = r"""
+_REMOTE_SNAPSHOT_SCRIPT = CAMERA_TIMING_SOURCE + SENSOR_SOURCE + TABLE_HEIGHT_SOURCE + r"""
 import base64, io, json, os, sys
 import numpy as np
 import rospy
-from sensor_msgs.msg import CompressedImage, Image, JointState
+from sensor_msgs.msg import CameraInfo, CompressedImage, Image, JointState
 from std_msgs.msg import Float64MultiArray
 from kuavo_msgs.msg import sensorsData
 
@@ -122,41 +126,14 @@ except Exception:
 
 rospy.init_node("aspire_web_readonly_snap", anonymous=True)
 
-def wait(topic, cls, timeout=4.0):
-    try:
-        return rospy.wait_for_message(topic, cls, timeout=timeout)
-    except Exception:
-        return None
+packets, timing = timed_snapshot(rospy, sensorsData, Float64MultiArray, JointState, CompressedImage, Image, CameraInfo)
+rgb, dep = packets.get("head"), packets.get("depth")
+# timed_snapshot 已按物理左右手映射，且只返回与头部彩色帧配对的深度。
+wrist_l, wrist_r = packets.get("left"), packets.get("right")
 
-sd = wait("/sensors_data_raw", sensorsData, 4.0)
-err = wait("/sensor_data_motor/motor_error_code", Float64MultiArray, 4.0)
-dh = wait("/dexhand/state", JointState, 4.0)
-rgb = wait("/head_camera/color/image_raw/compressed", CompressedImage, 4.0)
-dep = wait("/head_camera/depth/image_raw", Image, 4.0)
-# 实机 swapped_wrists: ROS /right_wrist_camera = 物理左腕, /left_wrist_camera = 物理右腕
-wrist_l = wait("/right_wrist_camera/color/image_raw/compressed", CompressedImage, 2.5)
-wrist_r = wait("/left_wrist_camera/color/image_raw/compressed", CompressedImage, 2.5)
-
-out = {
-    "has_sensors": sd is not None,
-    "has_error_code": err is not None,
-    "has_dexhand": dh is not None,
-    "has_rgb": rgb is not None,
-    "has_depth": dep is not None,
-    "has_wrist_left": wrist_l is not None,
-    "has_wrist_right": wrist_r is not None,
-    "motor_faults": [],
-}
-if sd is not None:
-    q = list(sd.joint_data.joint_q)
-    out["left_arm_q"] = [round(float(x), 4) for x in q[12:19]]
-    out["right_arm_q"] = [round(float(x), 4) for x in q[19:26]]
-    out["head_q"] = [round(float(x), 4) for x in q[26:28]]
-if err is not None:
-    out["motor_faults"] = [(i, int(round(float(v)))) for i, v in enumerate(err.data) if abs(float(v)) > 0.5]
-if dh is not None:
-    out["dexhand_pos"] = [round(float(x), 1) for x in dh.position[:12]]
-if rgb is not None:
+out = sensor_summary(packets, timing)
+out.update(has_wrist_left=wrist_l is not None, has_wrist_right=wrist_r is not None)
+if out["has_rgb"]:
     raw = bytes(rgb.data)
     out["rgb_b64"] = base64.b64encode(raw).decode("ascii")
     try:
@@ -167,57 +144,29 @@ if rgb is not None:
         out["upright_b64"] = base64.b64encode(buf.getvalue()).decode("ascii")
     except Exception:
         out["upright_b64"] = out["rgb_b64"]
-if dep is not None and cal_cfg.get("camera_to_base") is not None:
+out["live_table_z"] = {"live_measured": False, "reason": "no_rgbd_pair"}
+if out["has_rgb"] and out["has_depth"]:
+    from types import SimpleNamespace
     try:
-        arr_m = np.frombuffer(dep.data, dtype=np.uint16).reshape(int(dep.height), int(dep.width)).astype(np.float64) / 1000.0
-        d_scale = float(cal_cfg.get("depth_scale", 1.0))
-        cal_z = float(cal_cfg.get("table_z_base_m", 0.0884))
-        fx = float(cal_cfg["fx"])
-        fy = float(cal_cfg["fy"])
-        cx = float(cal_cfg["cx"])
-        cy = float(cal_cfg["cy"])
-        t_c2b = np.asarray(cal_cfg["camera_to_base"], dtype=np.float64)
-        ys, xs = np.mgrid[0:arr_m.shape[0], 0:arr_m.shape[1]]
-        d = arr_m * d_scale
-        valid = (d > 0.30) & (d < 1.60)
-        if np.any(valid):
-            pts_c = np.stack([(xs[valid] - cx) * d[valid] / fx, (ys[valid] - cy) * d[valid] / fy, d[valid]], axis=-1)
-            pts_b = pts_c @ t_c2b[:3, :3].T + t_c2b[:3, 3]
-            z_lo, z_hi = max(-0.05, cal_z - 0.085), min(0.45, cal_z + 0.085)
-            roi = (
-                (pts_b[:, 0] > 0.35)
-                & (pts_b[:, 0] < 0.72)
-                & (np.abs(pts_b[:, 1]) < 0.44)
-                & (pts_b[:, 2] >= z_lo)
-                & (pts_b[:, 2] <= z_hi)
-            )
-            zs = pts_b[roi, 2]
-            if zs.size >= 800:
-                bins = np.arange(z_lo, z_hi + 0.002, 0.002)
-                hist, edges = np.histogram(zs, bins=bins)
-                if hist.size > 0:
-                    peak_idx = int(np.argmax(hist))
-                    peak_z = 0.5 * float(edges[peak_idx] + edges[peak_idx + 1])
-                    inliers = zs[np.abs(zs - peak_z) <= 0.012]
-                    if inliers.size >= 800:
-                        live_z = float(np.median(inliers))
-                        std_m = float(np.std(inliers))
-                        if std_m <= 0.015:
-                            out["live_table_z"] = {
-                                "live_measured": True,
-                                "table_z_m": round(live_z, 5),
-                                "calibrated_table_z_m": round(cal_z, 5),
-                                "delta_mm": round((live_z - cal_z) * 1000.0, 2),
-                                "std_mm": round(std_m * 1000.0, 2),
-                                "inliers": int(inliers.size),
-                            }
-    except Exception:
-        pass
+        arr_m = np.frombuffer(dep.data, dtype="<u2").reshape(dep.height, dep.width).astype(np.float64) / 1000
+        intr = SimpleNamespace(**{k: float(cal_cfg[k]) for k in ("fx", "fy", "cx", "cy")})
+        intr.width = int(cal_cfg.get("width", dep.width))
+        intr.height = int(cal_cfg.get("height", dep.height))
+        info = packets.get("depth_info")
+        depth_info = None if info is None else dict(
+            K=list(info.K), D=list(info.D), width=int(info.width), height=int(info.height),
+            model=info.distortion_model,
+        )
+        _, out["live_table_z"] = estimate_live_table_z(
+            arr_m, intr=intr, t_c2b=cal_cfg["camera_to_base"], depth_scale=float(cal_cfg.get("depth_scale", 1.0)),
+            calibrated_table_z_m=float(cal_cfg["table_z_base_m"]), depth_info=depth_info,
+        )
+    except (TypeError, ValueError, KeyError, OverflowError):
+        out["live_table_z"] = {"live_measured": False, "reason": "invalid_calibration"}
 if wrist_l is not None:
     out["wrist_left_b64"] = base64.b64encode(bytes(wrist_l.data)).decode("ascii")
 if wrist_r is not None:
     out["wrist_right_b64"] = base64.b64encode(bytes(wrist_r.data)).decode("ascii")
-out["ok"] = all([out["has_sensors"], out["has_error_code"], out["has_rgb"], out["has_depth"]])
 print("__ASPIRE_SNAP__" + json.dumps(out, ensure_ascii=False), flush=True)
 sys.stderr.flush()
 try:
@@ -376,9 +325,11 @@ def load_run_detail(root: Path, run_id: str) -> dict[str, Any]:
                     }.get(stale_stage, stale_stage)
                     e["error"] = (
                         f"该轮在「{stage_cn}」阶段因本机工作台服务重启或进程中断未能回传结果"
-                        "（若机器人当时正在运动，下位机脚本通常会自行走完并回垂；请先点击「只读体检」确认当前状态）。"
+                        "。请现场核对机器人状态和控制模式，勿假定已回垂。"
                     )
             ex = e.get("execution") or {}
+            if ex.get("hand_events") and not (e.get("grasp_feedback_diagnosis") or {}).get("attempts"):
+                e["grasp_feedback_diagnosis"] = diagnose_hand_grasp_feedback(ex)
             for img_key, path_key in (
                 ("summary_grid_image", "summary_grid_path"),
                 ("wrist_grasp_image", "wrist_grasp_path"),
@@ -391,6 +342,15 @@ def load_run_detail(root: Path, run_id: str) -> dict[str, Any]:
                         p = (root / p).resolve()
                     if p.is_file() and run_dir in p.parents:
                         e[img_key] = str(p.relative_to(run_dir))
+            e["phase_images"] = []
+            for item in ex.get("phase_images", []):
+                pair = {k: item.get(k) for k in ("arm", "attempt", "phase", "step")}
+                for view in ("head", "wrist"):
+                    path = Path(item.get(view+"_path") or "")
+                    path = (root / path).resolve()
+                    if path.is_file() and run_dir in path.parents:
+                        pair[view] = str(path.relative_to(run_dir))
+                e["phase_images"].append(pair)
             rounds.append(e)
         effective_status = raw_status
         if (raw_status == "running" or has_stale_in_progress) and not is_live_job:
@@ -401,6 +361,7 @@ def load_run_detail(root: Path, run_id: str) -> dict[str, Any]:
             "task_prompt": summary.get("task_prompt") or "桌面抓取与放盒",
             "status": effective_status,
             "dry_run": bool(summary.get("dry_run", False)),
+            "collect_foam": bool(summary.get("collect_foam", False)),
             "rounds_executed": len(rounds),
             "rounds": rounds,
             "calibration": calibration_summary(root),
@@ -556,6 +517,7 @@ def overview(root: Path, selected_robot: dict[str, Any] | None) -> dict[str, Any
         if snap_meta:
             snap = snap_meta
     return {
+        "capabilities": {"foam_collection": True},
         "model": model_status(),
         "robot": {
             "configured": profile is not None,
@@ -605,7 +567,8 @@ def capture_readonly_snapshot(root: Path, selected_robot: dict[str, Any] | None)
     data = json.loads(proc.stdout[idx + len(marker) :].strip())
 
     live_tbl = data.get("live_table_z")
-    if isinstance(live_tbl, dict) and live_tbl.get("live_measured") and live_tbl.get("table_z_m") is not None:
+    if (data.get("has_rgb") and data.get("has_depth") and isinstance(live_tbl, dict)
+            and live_tbl.get("live_measured") and live_tbl.get("table_z_m") is not None):
         live_payload = {
             "table_z_base_m": round(float(live_tbl["table_z_m"]), 5),
             "calibrated_table_z_m": round(float(live_tbl.get("calibrated_table_z_m", live_tbl["table_z_m"])), 5),
@@ -641,6 +604,8 @@ def capture_readonly_snapshot(root: Path, selected_robot: dict[str, Any] | None)
         "captured_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "stamp": stamp,
         "ok": bool(data.get("ok")),
+        "sensor_errors": data.get("sensor_errors", []),
+        "table_observation": live_tbl,
         "motor_faults": data.get("motor_faults", []),
         "left_arm_q": data.get("left_arm_q"),
         "right_arm_q": data.get("right_arm_q"),
@@ -649,6 +614,7 @@ def capture_readonly_snapshot(root: Path, selected_robot: dict[str, Any] | None)
         "has_sensors": bool(data.get("has_sensors")),
         "has_rgb": bool(data.get("has_rgb")),
         "has_depth": bool(data.get("has_depth")),
+        "camera_timing": data.get("camera_timing"),
         "has_wrist_left": has_wl,
         "has_wrist_right": has_wr,
         "image_url": f"/api/aspire/real/image?run=_latest_snapshot&path=head_rgb_upright.jpg&t={stamp}" if has_img else None,
@@ -753,7 +719,7 @@ def start_real_loop(root: Path, selected_robot: dict[str, Any] | None, body: dic
             round=0,
             max_rounds=1 if dry_run else max_rounds,
             stage="starting",
-            message="正在启动多模态 DeepSeek-V4.1-Flash 真机 ASPIRE 闭环…",
+            message="正在启动真机 ASPIRE 闭环…",
             events=[{"time": datetime.now().strftime("%H:%M:%S"), "stage": "starting", "message": f"创建运行 {run_id}"}],
             error="",
             stop_requested=False,
@@ -855,6 +821,8 @@ def start_real_loop(root: Path, selected_robot: dict[str, Any] | None, body: dic
                     "--with",
                     "secretstorage",
                     "python3",
+                ]
+                cmd += [
                     "-m",
                     "pipeline.aspire.real_robot_runner",
                     "--ssh-args-json",

@@ -58,6 +58,11 @@
   const snapWristRight = $("aspire-snap-wrist-right");
   const snapBadge = $("aspire-snap-badge");
   const snapTelemetry = $("aspire-snap-telemetry");
+  // 实时预览会刷新 snapBadge 和 snapTelemetry。静态体检的时序证据单独保留。
+  const snapTiming = document.createElement("div");
+  snapTiming.id = "aspire-snap-timing";
+  snapTiming.hidden = true;
+  snapTelemetry.after(snapTiming);
   const calGrid = $("aspire-cal-grid");
   const calForm = $("aspire-cal-form");
   const calReset = $("aspire-cal-reset");
@@ -430,7 +435,68 @@
     }
   }
 
+  function arrivalStreams(timing) {
+    const selected = timing?.partial || timing;
+    return selected?.proxy_streams ?? Object.keys(selected?.streams || {})
+      .filter(key => selected.streams[key]?.source === "time_of_arrival");
+  }
+
+  function renderSnapshotTiming(snap) {
+    const timing = snap?.camera_timing;
+    snapTiming.hidden = !timing;
+    snapTiming.replaceChildren();
+    if (!timing) return;
+    const ms = n => Number.isFinite(n) ? `${n.toFixed(1)} ms` : "未知";
+    const badge = document.createElement("span");
+    badge.className = "aspire-badge";
+    const selected = timing.partial || timing;
+    const proxies = arrivalStreams(timing);
+    const names = {head: "头部彩色", depth: "头部深度", left: "物理左腕", right: "物理右腕"};
+    badge.dataset.tone = timing.ok && !proxies.length ? "ok" : "warn";
+    badge.textContent = !timing.ok ? "体检帧未同步" : proxies.length ? "体检帧按到达时间配对" : "体检帧已同步";
+    snapTiming.append(badge, " " + snap.captured_at);
+
+    const notes = [];
+    if (proxies.length) notes.push("仅预览/采集，动作复核仍需原始时间正常");
+    const clock = selected.clock || timing.clock;
+    if (clock?.source === "xmlrpc_date" && Number.isFinite(clock.offset_s) && Number.isFinite(clock.uncertainty_s)) {
+      const offset = (clock.offset_s * 1000).toFixed(1);
+      notes.push(`上位机钟差 ${clock.offset_s >= 0 ? "+" : ""}${offset} ± ${ms(clock.uncertainty_s * 1000)}，已换算`);
+    } else if (clock?.source === "raw") {
+      notes.push("未独立测得主机钟差，使用原时间");
+    }
+    if (Number.isFinite(selected.skew_ms)) {
+      notes.push((timing.partial ? "已配对部分时差 " : "帧间时差 ") + ms(selected.skew_ms));
+    }
+    if (Number.isFinite(timing.joint_offset_ms)) {
+      notes.push("关节相对头图 " + ms(timing.joint_offset_ms));
+    } else if (snap.has_rgb && !snap.has_sensors) {
+      notes.push("本次没有与头图配对的关节反馈");
+    }
+    if (!timing.ok && timing.reason) {
+      notes.push(timing.reason.replace(/\b(head|depth|left|right)\b/g, key => names[key]));
+    }
+    if (!snap.has_rgb || !snap.has_depth) notes.push("本次未更新桌高");
+    for (const [key, name] of Object.entries(names)) {
+      const stream = selected.streams?.[key] || timing.streams?.[key];
+      if (proxies.includes(key)) {
+        notes.push(`${name}原帧龄 ${ms(stream?.raw_age_ms)}，按驱动到达时间计算为 ${ms(stream?.age_ms)}`);
+      } else if (stream?.reason && Number.isFinite(stream.raw_age_ms)) {
+        notes.push(`${name}原帧龄 ${ms(stream.raw_age_ms)}`);
+      }
+      if (!timing.ok && stream?.reason && !timing.reason?.includes(stream.reason)) {
+        notes.push(`${name} ${stream.reason}`);
+      }
+    }
+    if (notes.length) {
+      const detail = document.createElement("p");
+      detail.textContent = notes.join(" · ");
+      snapTiming.append(detail);
+    }
+  }
+
   function renderSnapshot(snap) {
+    renderSnapshotTiming(snap);
     if (!snap) {
       snapBadge.textContent = "未采集";
       snapBadge.dataset.tone = "";
@@ -459,9 +525,7 @@
       }
     }
 
-    if (snap.image_url) {
-      fillCamBox(snapFrame, snap.image_url, "头部主视角", "无头部画面", "最新头部转正主视角");
-    }
+    fillCamBox(snapFrame, snap.image_url, "头部主视角", "无头部画面", "最新头部转正主视角");
     if (snapWristLeft) {
       fillCamBox(snapWristLeft, snap.wrist_left_url, "物理左腕", "未收到左腕画面", "最新物理左腕相机实拍");
     }
@@ -598,6 +662,7 @@
     if (st === "done_verified_by_model" || st === "done") return ["模型视觉终验 DONE", "ok"];
     if (st === "dry_run_completed") return ["Dry-Run 预演完成", "ok"];
     if (st === "stopped_by_user") return ["用户安全中止", "warn"];
+    if (st === "plan_rejected") return ["轨迹未通过检查", "bad"];
     if (st === "calibration_rejected") return ["重标定未过验收门禁（已保留旧外参）", "bad"];
     if (st === "head_pose_drift_blocked") return ["头部偏转拦截运动", "bad"];
     if (st === "interrupted") return ["服务重启 / 异常中断", "bad"];
@@ -839,7 +904,13 @@
         if (ps.drop_err_mm != null) metrics.push(`落点 IK 误差: ${ps.drop_err_mm} mm`);
         if (ps.wrist_above_table_m != null) metrics.push(`腕离桌余量: ${(ps.wrist_above_table_m * 100).toFixed(1)} cm`);
         if (ps.max_abs_y_m != null) metrics.push(`最大侧展 |y|: ${ps.max_abs_y_m} m`);
-        if (r.grasp_feedback_diagnosis?.grasp_status) metrics.push(`抓取检测: ${r.grasp_feedback_diagnosis.grasp_status}`);
+        const label = a => `${a.arm === "left" ? "左手" : a.arm === "right" ? "右手" : "未知臂"} 第${a.attempt}次`;
+        const attempts = r.grasp_feedback_diagnosis?.attempts || [];
+        for (const a of attempts) {
+          const msg = {SLIPPED_OR_EMPTY:"疑似空抓", HOLDING_OBJECT:"有阻滞，需结合视觉", UNKNOWN:"反馈不足"};
+          metrics.push(`${label(a)} · ${msg[a.grasp_status] || a.grasp_status}`);
+        }
+        if (!attempts.length && r.grasp_feedback_diagnosis?.grasp_status) metrics.push(`抓取检测: ${r.grasp_feedback_diagnosis.grasp_status}`);
         if (r.applied_calibration_patch) metrics.push("已本轮生效标定微调");
         if (r.new_camera_calibration) {
           metrics.push(`已自动重标定外参 (scale=${Number(r.new_camera_calibration.depth_scale || 1).toFixed(4)})`);
@@ -1038,9 +1109,15 @@
         renderCalibration(snap.calibration);
         renderCalibrationKpi(snap.calibration);
       }
-      realStatus.textContent = snap.ok && !(snap.motor_faults || []).length
-        ? "只读体检通过（0 故障），已刷新最新头部实拍。"
-        : "只读体检完成，请注意右侧状态告警。";
+      if (!snap.ok || (snap.motor_faults || []).length) {
+        realStatus.textContent = "只读体检完成，请注意右侧状态告警。";
+      } else if (snap.camera_timing?.ok === false) {
+        realStatus.textContent = "头部彩深已配对，双腕未全部同步。请查看右侧体检时序。";
+      } else if (arrivalStreams(snap.camera_timing).length) {
+        realStatus.textContent = "腕图使用到达时间。仅预览/采集，动作复核仍需原始时间正常。";
+      } else {
+        realStatus.textContent = "只读体检通过（0 故障），已刷新最新头部实拍。";
+      }
     } catch (err) {
       realStatus.textContent = "只读体检失败：" + err.message;
     } finally {

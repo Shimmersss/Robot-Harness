@@ -6,14 +6,14 @@
    安全举起左臂、右臂或双臂至抓取准备态；
 2. `--action return-ready`：手臂在举起后若被其他程序/遥操带到**任意位置**，自动读取当前真实关节角，
    智能规划「就地安全拔高回正直腕 (`clear_above`) -> 高空安全枢纽 (`reach_high`) -> 抓取准备态 (`pre_grasp`)」
-   （若手臂偏低在桌下，则自动先向后深度屈肘 `tuck_back` 绕过桌沿再抬升），零扫桌、零撞墙回到举起准备态；
+   （若手臂偏低在桌下，则自动先向后深度屈肘 `tuck_back` 再抬升）。须另行复核当次净空；
 3. `--action return-and-lower`：先从**任意位置**安全回到举起准备态并短暂停稳，再从举起准备态按逆序
    （`reach_high -> lift_behind -> tuck_back -> rest`）平稳放回最开始的双手自然下垂，并自动恢复 `arm_ctrl_mode = 1`；
 4. `--action lower`：从当前抬起态或任意位置安全放回自然垂臂并自动恢复 `arm_ctrl_mode = 1`。
 
 安全红线（不可绕过）：
 1. 启动前强制检查 `/sensors_data_raw`、`/sensor_data_motor/motor_error_code`（必须 0 故障）；
-2. 全程目标态直腕 `j6 = j7 = 0`，右臂靠墙安全限幅 `|y| <= 0.365 m`；
+2. 过渡关键帧直腕，raise 同次回程末点复用实测初始臂角。脚本不能观测墙或桌面；
 3. 运动中实时监控传感器新鲜度（1.0 s）、电机故障码与关节跟踪滞后误差（> 0.38 rad 立即中止）；
 4. 回垂到位后自动调用 `/humanoid_change_arm_ctrl_mode` 恢复 `control_mode = 1`。
 """
@@ -25,7 +25,7 @@ import math
 import select
 import sys
 import time
-from typing import Sequence
+from collections.abc import Sequence
 
 RATE_HZ = 20.0
 DEFAULT_SPEED_RAD_S = 0.15
@@ -79,6 +79,16 @@ def build_raise_sequence(pose: str) -> list[str]:
 
 def build_lower_sequence() -> list[str]:
     return ["reach_high", "lift_behind", "tuck_back", "rest"]
+
+
+def raise_return_waypoints(arm: str, start: Sequence[float]) -> list[tuple[str, list[float]]]:
+    """仅用于同一次从垂臂发起的抬放，结束时回到实测起点。"""
+    if len(start) != 7 or not is_near_rest(start):
+        raise ValueError("同次抬放缺少有效的垂臂起点")
+    return [
+        (tag, list(start) if tag == "rest" else get_arm_pose(arm, tag))
+        for tag in build_lower_sequence()
+    ]
 
 
 def max_abs_diff(a: Sequence[float], b: Sequence[float]) -> float:
@@ -347,33 +357,47 @@ def run_ros_flow(args: argparse.Namespace) -> int:
             self.q_14: list[float] | None = None
             self.sensor_ts: float = 0.0
             self.motor_errors: list[float] | None = None
+            self.error_ts = 0.0
+            self.failure = None
 
         def cb_sensors(self, msg: sensorsData) -> None:
             q = list(msg.joint_data.joint_q)
-            if len(q) >= 26:
-                self.q_14 = [float(v) for v in q[12:26]]
-                self.sensor_ts = time.time()
+            if len(q) != 28 or not all(math.isfinite(v) for v in q):
+                self.failure = "28 轴传感器反馈不完整或无效"
+                return
+            self.q_14 = [float(v) for v in q[12:26]]
+            self.sensor_ts = time.monotonic()
 
         def cb_errors(self, msg: Float64MultiArray) -> None:
             self.motor_errors = [float(v) for v in msg.data]
+            self.error_ts = time.monotonic()
+            if len(self.motor_errors) != 28 or not all(math.isfinite(v) for v in self.motor_errors):
+                self.failure = "28 路电机故障码不完整或无效"
+            elif self.nonzero_faults():
+                self.failure = f"检测到电机故障码：{self.nonzero_faults()}"
 
         def nonzero_faults(self) -> list[tuple[int, int]]:
             if self.motor_errors is None:
                 return []
-            return [(i, int(round(v))) for i, v in enumerate(self.motor_errors) if abs(v) > 0.5]
+            return [(i, round(v)) for i, v in enumerate(self.motor_errors) if abs(v) > 0.5]
 
         def ensure_healthy(self) -> None:
             if rospy.is_shutdown():
                 raise RuntimeError("ROS 节点已关闭")
-            if self.q_14 is None or (time.time() - self.sensor_ts) > SENSOR_STALE_SEC:
+            if self.failure:
+                raise RuntimeError(self.failure)
+            if self.q_14 is None or (time.monotonic() - self.sensor_ts) > SENSOR_STALE_SEC:
                 raise RuntimeError("传感器 /sensors_data_raw 超时无更新，中止运动")
+            if self.motor_errors is None or time.monotonic() - self.error_ts > SENSOR_STALE_SEC:
+                raise RuntimeError("电机故障码超时无更新，中止运动")
             faults = self.nonzero_faults()
             if faults:
                 raise RuntimeError(f"检测到电机故障码：{faults}")
 
         def current_lr(self) -> tuple[list[float], list[float]]:
             assert self.q_14 is not None
-            return list(self.q_14[:7]), list(self.q_14[7:14])
+            q = self.q_14
+            return q[:7], q[7:14]
 
     def make_arm_msg(q_left_rad: Sequence[float], q_right_rad: Sequence[float]) -> JointState:
         msg = JointState()
@@ -392,16 +416,22 @@ def run_ros_flow(args: argparse.Namespace) -> int:
     mon = Monitor()
     rospy.Subscriber("/sensors_data_raw", sensorsData, mon.cb_sensors, queue_size=5)
     rospy.Subscriber("/sensor_data_motor/motor_error_code", Float64MultiArray, mon.cb_errors, queue_size=5)
-    pub_arm = rospy.Publisher("/kuavo_arm_traj", JointState, queue_size=10)
-    pub_hand = rospy.Publisher("/control_robot_hand_position", robotHandPosition, queue_size=10)
 
     t0 = time.time()
     while not rospy.is_shutdown() and (mon.q_14 is None or mon.motor_errors is None):
+        if mon.failure:
+            print("[ERROR] " + mon.failure, file=sys.stderr)
+            return 1
         if time.time() - t0 > 5.0:
             print("[ERROR] 5 秒内未收到 /sensors_data_raw 或 /sensor_data_motor/motor_error_code，请确认控制器已启动。", file=sys.stderr)
             return 1
         time.sleep(0.05)
 
+    try:
+        mon.ensure_healthy()
+    except RuntimeError as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
     faults = mon.nonzero_faults()
     q_start_l, q_start_r = mon.current_lr()
     print(f"[CHECK] 电机故障码: {faults if faults else '无（0 故障）'}")
@@ -452,17 +482,23 @@ def run_ros_flow(args: argparse.Namespace) -> int:
         print("[DRY-RUN] 只读预检通过，未切换控制模式、未下发任何运动指令。")
         return 0
 
+    pub_arm = rospy.Publisher("/kuavo_arm_traj", JointState, queue_size=10)
+    if not args.keep_hand:
+        pub_hand = rospy.Publisher("/control_robot_hand_position", robotHandPosition, queue_size=10)
+
     rospy.wait_for_service("/humanoid_change_arm_ctrl_mode", timeout=5.0)
     change_mode = rospy.ServiceProxy("/humanoid_change_arm_ctrl_mode", changeArmCtrlMode)
     rate = rospy.Rate(RATE_HZ)
 
     cur_l, cur_r = list(q_start_l), list(q_start_r)
     for _ in range(10):
+        mon.ensure_healthy()
         pub_arm.publish(make_arm_msg(cur_l, cur_r))
         if not args.keep_hand:
             pub_hand.publish(make_hand_open_msg())
         rate.sleep()
 
+    mon.ensure_healthy()
     resp = change_mode(control_mode=2)
     if not resp.result:
         print(f"[ERROR] 切换 arm_ctrl_mode=2 失败：{resp.message}", file=sys.stderr)
@@ -474,7 +510,7 @@ def run_ros_flow(args: argparse.Namespace) -> int:
         dist_l = max_abs_diff(cur_l, tgt_l) if "left" in active_arms else 0.0
         dist_r = max_abs_diff(cur_r, tgt_r) if "right" in active_arms else 0.0
         dist = max(dist_l, dist_r)
-        steps = max(1, int(math.ceil(dist / max_step_rad)))
+        steps = max(1, math.ceil(dist / max_step_rad))
         q0_l, q0_r = list(cur_l), list(cur_r)
         seg_t0 = time.time()
         max_err = 0.0
@@ -493,8 +529,7 @@ def run_ros_flow(args: argparse.Namespace) -> int:
                 err = max(err, max_abs_diff(act_l, cmd_l))
             if "right" in active_arms:
                 err = max(err, max_abs_diff(act_r, cmd_r))
-            if err > max_err:
-                max_err = err
+            max_err = max(max_err, err)
             if err > MAX_TRACK_ERR_RAD:
                 raise RuntimeError(f"段 {seg_name} 跟踪滞后超限（err={err:.3f} rad > {MAX_TRACK_ERR_RAD}），紧急中止！")
 
@@ -504,6 +539,7 @@ def run_ros_flow(args: argparse.Namespace) -> int:
             mon.ensure_healthy()
             pub_arm.publish(make_arm_msg(tgt_l, tgt_r))
             rate.sleep()
+            mon.ensure_healthy()
             act_l, act_r = mon.current_lr()
             end_err = 0.0
             if "left" in active_arms:
@@ -513,6 +549,10 @@ def run_ros_flow(args: argparse.Namespace) -> int:
             if end_err <= SETTLE_ERR_RAD:
                 break
             settle_steps += 1
+        else:
+            raise RuntimeError(
+                f"段 {seg_name} 到位超时，末端关节误差 {end_err:.3f} rad，停止后续段"
+            )
 
         cur_l, cur_r = list(tgt_l), list(tgt_r)
         print(
@@ -533,11 +573,11 @@ def run_ros_flow(args: argparse.Namespace) -> int:
             rate.sleep()
 
     def restore_mode_1() -> None:
-        try:
-            r = change_mode(control_mode=1)
-            print(f"[INFO] 已恢复 arm_ctrl_mode=1: result={r.result}", flush=True)
-        except Exception as exc:
-            print(f"[WARN] 恢复 arm_ctrl_mode=1 失败：{exc}", file=sys.stderr)
+        mon.ensure_healthy()
+        r = change_mode(control_mode=1)
+        if not r.result:
+            raise RuntimeError("控制器未确认恢复 arm_ctrl_mode=1，需现场核对")
+        print("[INFO] 已恢复 arm_ctrl_mode=1", flush=True)
 
     try:
         if args.action == "lower":
@@ -593,16 +633,23 @@ def run_ros_flow(args: argparse.Namespace) -> int:
                 print("\n[INFO] 收到 Ctrl+C，开始安全回垂...", flush=True)
 
         print("[INFO] 正在从举起准备态按逆序安全放回自然垂臂...", flush=True)
-        l_down = [(n, get_arm_pose("left", n)) for n in build_lower_sequence()] if "left" in active_arms else []
-        r_down = [(n, get_arm_pose("right", n)) for n in build_lower_sequence()] if "right" in active_arms else []
+        def descent(arm, start):
+            if arm not in active_arms:
+                return []
+            if args.action == "raise":
+                return raise_return_waypoints(arm, start)
+            return [(n, get_arm_pose(arm, n)) for n in build_lower_sequence()]
+
+        l_down = descent("left", q_start_l)
+        r_down = descent("right", q_start_r)
         execute_segments(_sync_dual_waypoints(l_down, r_down, cur_l, cur_r, active_arms))
         restore_mode_1()
         print("[DONE] 已安全放回自然垂臂并恢复 arm_ctrl_mode=1。", flush=True)
         return 0
 
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 故障时统一退出，不自动回拉或切换模式。
         print(f"[ABORT] 运动中止：{exc}", file=sys.stderr)
-        print("[WARN] 为防止盲目回拉碰桌，脚本已停止发新目标并保持现场；请先确认四周无遮挡后用 --action return-and-lower 或 H12 恢复。", file=sys.stderr)
+        print("[WARN] 已停止发送新目标，当前模式和姿态未知，请现场按原厂流程处理。", file=sys.stderr)
         return 1
 
 

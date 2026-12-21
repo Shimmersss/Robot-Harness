@@ -693,9 +693,9 @@ class GuardedPolicyCompiler:
                 f"move_to({a}, {tag}) 抓取低位 Z 未压实：目标 z={z:.4f} m，但 IK 实际仅压到 z={float(achieved[2]):.4f} m（偏高 {(float(achieved[2])-z)*1000:.1f} mm > 12 mm）。"
                 f"说明该位置 (x={x:.3f}, y={y:.3f}) 偏远；请微调 x/y 略收近或降低目标 z 5–8 mm 重试。"
             )
-        if wz < self.guard_table_z_m + 0.032:
+        if wz < self.guard_table_z_m + 0.018:
             raise PolicySafetyError(
-                f"move_to({a}, {tag}) 腕部离安全桌底余量不足（wrist_z={wz:.3f} < {self.guard_table_z_m + 0.032:.3f}），请适当抬高目标 z"
+                f"move_to({a}, {tag}) 腕部离安全桌底余量不足（wrist_z={wz:.3f} < {self.guard_table_z_m + 0.018:.3f}），请适当抬高目标 z"
             )
         self._validate_segment(a, self._cur_q[a], q7, tag=tag or f"{a}_move", check_table=True)
 

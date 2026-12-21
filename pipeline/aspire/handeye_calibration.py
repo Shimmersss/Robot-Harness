@@ -697,6 +697,65 @@ def render_calibration_comparison_grid(
     return out_path
 
 
+def calibration_stability(
+    reference: np.ndarray,
+    *,
+    leave_one_out: list[tuple[str, np.ndarray]],
+    arm_solutions: dict[str, np.ndarray],
+) -> dict[str, Any]:
+    """复用已算出的外参，比较同一组光学系三维点经不同解变换后的偏移。仅供诊断。"""
+    # 固定探针取自 2026-12-18 21:06 第一轮 plan.json。不要把它们用作当前目标或真值。
+    probes = {
+        "block_left": [0.560, 0.2275, 0.184],
+        "block_right": [0.560, -0.2275, 0.184],
+        "relay": [0.430, 0.0, 0.184],
+        "box_rim": [0.5418, -0.0695, 0.262],
+    }
+    base = np.asarray(list(probes.values()))
+    optical = (base - reference[:3, 3]) @ reference[:3, :3]
+
+    def yaw(t: np.ndarray) -> float:
+        # 与主标定记录一致，按光轴在 base_link 的水平投影定义偏航。
+        return math.degrees(math.atan2(t[1, 2], t[0, 2]))
+
+    def pose(t: np.ndarray) -> dict[str, Any]:
+        return {"yaw_deg": round(yaw(t), 3), "camera_to_base": t.round(9).tolist()}
+
+    def difference(a: np.ndarray, b: np.ndarray) -> dict[str, Any]:
+        dt = (a[:3, 3] - b[:3, 3]) * 1000.0
+        dr = a[:3, :3] @ b[:3, :3].T
+        delta = (optical @ (a[:3, :3] - b[:3, :3]).T) * 1000.0 + dt
+        return {
+            "translation_xyz_mm": dt.round(3).tolist(),
+            "translation_mm": round(float(np.linalg.norm(dt)), 3),
+            "rotation_deg": round(math.degrees(Rotation.from_matrix(dr).magnitude()), 3),
+            "yaw_delta_deg": round(math.remainder(yaw(a) - yaw(b), 360.0), 3),
+            "points": {
+                key: {"delta_xyz_mm": d.round(3).tolist(), "distance_mm": round(float(np.linalg.norm(d)), 3)}
+                for key, d in zip(probes, delta)
+            },
+        }
+
+    return {
+        "description": (
+            "固定探针来自 2026-12-18 21:06 第一轮左块顶与盒沿中心。右块关于机身中线镜像，中转假设块顶等高。"
+            "以本次全样本解将探针逆变换到光学系，比较各解对同一光学点的定位。各子解相对全样本解，"
+            "left_minus_right 为左解减右解。各解共用桌面拟合和深度比例，因此无法评估其共同偏差。"
+            "仅衡量拟合敏感性，不代表独立实测误差，不参与门限或规划。"
+        ),
+        "probes_base_m": probes,
+        "reference": pose(reference),
+        "arms": {arm: {**pose(t), **difference(t, reference)} for arm, t in arm_solutions.items()},
+        "left_minus_right": (
+            difference(arm_solutions["left"], arm_solutions["right"])
+            if "left" in arm_solutions and "right" in arm_solutions else None
+        ),
+        "leave_one_out": [
+            {"omitted_tag": tag, **pose(t), **difference(t, reference)} for tag, t in leave_one_out
+        ],
+    }
+
+
 def solve_bimanual_calibration_from_dir(
     cal_dir: Path,
     kin: KuavoKinematicsSolver,
@@ -896,6 +955,8 @@ def solve_bimanual_calibration_from_dir(
         "table_z_ref_m": round(ref_table_z, 5),
         "table_z_ref_source": ref_source,
     }
+    omitted_solutions: list[tuple[str, np.ndarray]] = []
+    arm_solutions: dict[str, np.ndarray] = {}
 
     if len(clean_kps) >= 3:
         mode = "keypoints"
@@ -971,6 +1032,7 @@ def solve_bimanual_calibration_from_dir(
                 if len(sub) >= 2:
                     vk = _solve_kp_3dof(sub)
                     tk = _make_t3(*vk)
+                    omitted_solutions.append((drop_tag, tk))
                     loo_shifts.append(float(np.linalg.norm(tk[:3, 3] - t_2d[:3, 3]) * 1000.0))
             if loo_shifts:
                 metrics["loo_med_mm"] = round(float(np.median(loo_shifts)), 1)
@@ -982,6 +1044,7 @@ def solve_bimanual_calibration_from_dir(
             if len({k["tag"] for k in l_kps}) >= 2 and len({k["tag"] for k in r_kps}) >= 2:
                 tl = _make_t3(*_solve_kp_3dof(l_kps))
                 tr = _make_t3(*_solve_kp_3dof(r_kps))
+                arm_solutions = {"left": tl, "right": tr}
                 metrics["lr_pos_diff_mm"] = round(float(np.linalg.norm(tl[:3, 3] - tr[:3, 3]) * 1000.0), 1)
     else:
         mode = "auto_silhouette"
@@ -1017,6 +1080,7 @@ def solve_bimanual_calibration_from_dir(
             for k in range(len(active_poses)):
                 sub = [p for i, p in enumerate(active_poses) if i != k]
                 tk = _make_t3(*_solve_silhouette_3dof(sub))
+                omitted_solutions.append((active_poses[k]["tag"], tk))
                 loo_shifts.append(float(np.linalg.norm(tk[:3, 3] - t_2d[:3, 3]) * 1000.0))
             metrics["loo_med_mm"] = round(float(np.median(loo_shifts)), 1)
             metrics["loo_max_mm"] = round(float(np.max(loo_shifts)), 1)
@@ -1026,6 +1090,7 @@ def solve_bimanual_calibration_from_dir(
             if len(l_poses) >= 2 and len(r_poses) >= 2:
                 tl = _make_t3(*_solve_silhouette_3dof(l_poses))
                 tr = _make_t3(*_solve_silhouette_3dof(r_poses))
+                arm_solutions = {"left": tl, "right": tr}
                 metrics["lr_pos_diff_mm"] = round(float(np.linalg.norm(tl[:3, 3] - tr[:3, 3]) * 1000.0), 1)
                 metrics["left_only_pos_m"] = [round(float(x), 4) for x in tl[:3, 3]]
                 metrics["right_only_pos_m"] = [round(float(x), 4) for x in tr[:3, 3]]
@@ -1074,6 +1139,10 @@ def solve_bimanual_calibration_from_dir(
         mode=mode,
         arm_mode=arm_mode_norm,
         metrics=metrics,
+    )
+    # 诊断附在原验收完成之后，沿用其检查项与结果。
+    quality_report["stability"] = calibration_stability(
+        t_2d, leave_one_out=omitted_solutions, arm_solutions=arm_solutions
     )
     out_cal["quality_report"] = quality_report
 

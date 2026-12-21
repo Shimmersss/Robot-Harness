@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from http.client import IncompleteRead
 import json
 from pathlib import Path
 import re
@@ -41,6 +42,8 @@ from pipeline.aspire.agent_api import (
     model_settings,
     resolve_highest_reasoning_effort,
 )
+from pipeline.aspire.grasp_feedback import diagnose_hand_grasp_feedback
+from pipeline.aspire.table_height import estimate_live_table_z
 from pipeline.aspire.live_stream import LiveStreamWriter
 from pipeline.aspire.prompt_store import resolve_system_prompt
 from pipeline.aspire.handeye_calibration import (
@@ -493,6 +496,10 @@ def _parse_json_response(content: str) -> dict[str, Any]:
     return obj
 
 
+class ModelReplyUnavailable(RuntimeError):
+    """接口未返回可用正文，允许与有明确结论、用户停止及格式错误区分。"""
+
+
 class UserStoppedError(RuntimeError):
     """用户在模型流式思考或规划重试期间主动点击安全停止时抛出。"""
 
@@ -552,6 +559,7 @@ def _read_chat_completion_response(
     resp: Any,
     *,
     stream: bool,
+    require_complete: bool = False,
     on_progress: Callable[[dict[str, Any]], None] | None = None,
     stop_check: Callable[[], bool] | None = None,
 ) -> tuple[str, str, str]:
@@ -582,6 +590,7 @@ def _read_chat_completion_response(
     sent = {"r": 0, "c": 0}
     non_sse_lines: list[str] = []
     saw_sse = False
+    saw_done = False
 
     def _reasoning_tail(limit: int = 1200) -> str:
         out: list[str] = []
@@ -620,14 +629,19 @@ def _read_chat_completion_response(
         saw_sse = True
         data_str = line[5:].strip()
         if data_str == "[DONE]":
+            saw_done = True
             break
+        if not data_str:
+            continue
         try:
             chunk = json.loads(data_str)
         except ValueError:
+            if require_complete:
+                raise ModelReplyUnavailable("终验流中有损坏的数据片段，未获得完整判定") from None
             continue
         if isinstance(chunk, dict) and isinstance(chunk.get("error"), dict):
             err_msg = str(chunk["error"].get("message") or chunk["error"])
-            raise RuntimeError(f"多模态模型流式返回错误：{err_msg[:280]}")
+            raise ModelReplyUnavailable(f"多模态模型流式返回错误：{err_msg[:280]}")
         choices = chunk.get("choices") or []
         if not choices:
             continue
@@ -658,6 +672,9 @@ def _read_chat_completion_response(
             str(choice.get("finish_reason") or ""),
         )
 
+    # JSON 恰好闭合时仍可能有后续内容。保留兼容只提供一种结束信号的服务。
+    if require_complete and saw_sse and not (saw_done or finish):
+        raise ModelReplyUnavailable("终验流意外中断，未收到结束标志")
     if on_progress and (sent["r"] < len(r_parts) or sent["c"] < len(c_parts)):
         _emit_progress()
     return "".join(c_parts), "".join(r_parts), finish
@@ -672,6 +689,7 @@ def call_multimodal_deepseek(
     system_prompt: str = REAL_MULTIMODAL_SYSTEM_PROMPT,
     max_tokens: int = 32768,
     raw_text: bool = False,
+    judgment_only: bool = False,
     reasoning_effort: str | None = "profile",
     stream: bool = True,
     max_continuations: int = 4,
@@ -707,6 +725,7 @@ def call_multimodal_deepseek(
         cur_reasoning_effort = str(eff_req).strip().lower()
     cur_stream = bool(stream)
     max_segs = max(1, int(max_continuations) + 1)
+    output_goal = "唯一验收 JSON 对象，不要附加动作或代码" if judgment_only else "JSON 与代码"
 
     total_reasoning: list[str] = []
     stitched_content: list[str] = []
@@ -788,6 +807,7 @@ def call_multimodal_deepseek(
                 content, reasoning, finish_reason = _read_chat_completion_response(
                     resp,
                     stream=cur_stream,
+                    require_complete=judgment_only,
                     on_progress=_seg_progress if on_progress else None,
                     stop_check=stop_check,
                 )
@@ -833,7 +853,7 @@ def call_multimodal_deepseek(
             ):
                 transient_retries += 1
                 cur_max_tokens = min(65536, max(cur_max_tokens * 2, 32768))
-                messages.append({"role": "user", "content": "请务必在输出额度内完成推理并给出最终要求的 JSON 与代码。"})
+                messages.append({"role": "user", "content": f"请务必在输出额度内完成推理并给出最终要求的 {output_goal}。"})
                 continue
 
             # 偶发网关 429/502/503/504 短暂退避重试
@@ -841,7 +861,13 @@ def call_multimodal_deepseek(
                 transient_retries += 1
                 time.sleep(1.5 * transient_retries)
                 continue
-            raise RuntimeError(last_http_err) from None
+            raise ModelReplyUnavailable(last_http_err) from None
+        except IncompleteRead:
+            if stop_check and stop_check():
+                raise UserStoppedError("已取消模型请求。") from None
+            if judgment_only:
+                raise ModelReplyUnavailable("终验连接在数据传完前中断，保留原始录制") from None
+            raise
         except (URLError, OSError, ValueError) as exc:
             watch_done.set()
             if stop_check and stop_check():
@@ -850,7 +876,7 @@ def call_multimodal_deepseek(
                 transient_retries += 1
                 time.sleep(1.5)
                 continue
-            raise RuntimeError(f"多模态模型 API 连接失败或超时：{exc}") from None
+            raise ModelReplyUnavailable(f"多模态模型 API 连接失败或超时：{exc}") from None
         except Exception:
             watch_done.set()
             if stop_check and stop_check():
@@ -866,6 +892,8 @@ def call_multimodal_deepseek(
 
         # 情况 1：思维链太长被截断（正文为空），带着已流式收到的完整思维链继续想！
         full_content = "".join(stitched_content)
+        if judgment_only and finish_reason not in ("", "length", "stop"):
+            raise RuntimeError("终验模型提前结束输出，需人工复核")
         if not full_content.strip():
             if seg_idx + 1 < max_segs:
                 seg_idx += 1
@@ -885,16 +913,18 @@ def call_multimodal_deepseek(
                     messages.append(
                         {
                             "role": "user",
-                            "content": "你的思维链刚才因达到单次输出长度上限被截断了。请紧接上面的思考结论继续往下想（不要从头重复已经推过的内容），完成思考后直接输出最终要求的 JSON 与代码。",
+                            "content": f"你的思维链刚才因达到单次输出长度上限被截断了。请紧接上面的思考结论继续往下想（不要从头重复已经推过的内容），完成思考后直接输出最终要求的 {output_goal}。",
                         }
                     )
                 else:
-                    messages.append({"role": "user", "content": "刚才未收到有效正文输出，请继续完成思考并输出最终要求的 JSON 与代码。"})
+                    messages.append({"role": "user", "content": f"刚才未收到有效正文输出，请继续完成思考并输出最终要求的 {output_goal}。"})
                 continue
-            raise RuntimeError(f"多模态模型连续 {max_segs} 段思考后仍未输出正文（已累计思考 {sum(len(x) for x in total_reasoning)} 字）")
+            raise ModelReplyUnavailable(f"多模态模型连续 {max_segs} 段思考后仍未输出正文（已累计思考 {sum(len(x) for x in total_reasoning)} 字）")
 
         # 情况 2：正文输出一半被 finish_reason == "length" 截断，紧接着续写剩余正文！
-        if finish_reason == "length" and seg_idx + 1 < max_segs:
+        # 已有正文被截断后，下一段可能只含推理。空段不能把先前的截断变成成功。
+        needs_more = finish_reason == "length" or (judgment_only and not content.strip())
+        if needs_more and seg_idx + 1 < max_segs:
             seg_idx += 1
             if on_progress:
                 on_progress(
@@ -906,6 +936,12 @@ def call_multimodal_deepseek(
                         "total_content_chars": len(full_content),
                     }
                 )
+            if judgment_only and not content.strip():
+                # 之前已经给出了截断位置，避免在上下文中反复复制同一段 JSON。
+                if reasoning:
+                    messages.append({"role": "assistant", "content": f"<thinking>\n{_trim_reasoning_for_continuation(reasoning)}\n</thinking>"})
+                messages.append({"role": "user", "content": "还未收到有效的续文。请从上次验收 JSON 的断点继续，只输出剩余部分。"})
+                continue
             messages.append({"role": "assistant", "content": full_content[-16000:]})
             messages.append(
                 {
@@ -916,6 +952,8 @@ def call_multimodal_deepseek(
             continue
 
         # 情况 3：完整收到正文！
+        if judgment_only and needs_more:
+            raise ModelReplyUnavailable("终验模型没有完整结束输出，保留原始录制")
         if raw_text:
             return full_content
         try:
@@ -1093,7 +1131,7 @@ GENERAL_TASK_PRESETS: dict[str, dict[str, Any]] = {
         "id": "block_in_box",
         "title": "橙色泡棉方块入盒（已实机验证）",
         "summary": "定位桌面橙色泡棉方块与敞口纸盒，同侧选臂直腕抓取并稳妥投入盒内，视觉终验。",
-        "prompt": "把桌面上的橙色泡棉方块抓起并稳妥放入桌面上的敞口瓦楞纸盒中；如果投递落偏或弹落，根据最新实拍自动切换合适手臂重试，亲眼确认方块已落在盒内且桌面已空后输出 done。",
+        "prompt": "识别桌面上的橙色泡棉方块与敞口纸盒，使用同侧手臂安全抓取方块并平稳投入纸盒内；若发生弹落则根据新画面切换合适手臂重试，确认方块稳妥留在盒内后输出 done。",
         "default_arm": "auto",
         "default_max_rounds": 3,
     },
@@ -1181,79 +1219,6 @@ def _load_ui_font(size: int = 14) -> ImageFont.FreeTypeFont | ImageFont.ImageFon
     return ImageFont.load_default()
 
 
-def estimate_live_table_z(
-    depth_m: np.ndarray,
-    *,
-    intr: Any,
-    t_c2b: np.ndarray,
-    depth_scale: float,
-    calibrated_table_z_m: float,
-    max_abs_delta_m: float = 0.035,
-) -> tuple[float, dict[str, Any]]:
-    """从当帧头部深度图实时估计桌面在 base_link 下的真实高度（2 mm 直方图众数峰值抗箱体/地面干扰，带漂移上限门禁）。"""
-    cal_z = float(calibrated_table_z_m)
-    h_img, w_img = depth_m.shape
-    ys, xs = np.mgrid[0:h_img, 0:w_img]
-    d = depth_m.astype(np.float64) * float(depth_scale)
-    valid = (d > 0.30) & (d < 1.60)
-    if not np.any(valid):
-        return cal_z, {"live_measured": False, "table_z_m": round(cal_z, 5), "calibrated_table_z_m": round(cal_z, 5), "reason": "no_valid_depth"}
-
-    pts_c = np.stack([(xs[valid] - intr.cx) * d[valid] / intr.fx, (ys[valid] - intr.cy) * d[valid] / intr.fy, d[valid]], axis=-1)
-    pts_b = pts_c @ t_c2b[:3, :3].T + t_c2b[:3, 3]
-    # 搜索窗口始终跟随标定值对称展开（移除旧的 0.22 m 写死上限，避免标定偏高时搜索区间变空）
-    z_lo, z_hi = max(-0.05, cal_z - 0.085), min(0.45, cal_z + 0.085)
-    roi = (
-        (pts_b[:, 0] > 0.35)
-        & (pts_b[:, 0] < 0.72)
-        & (np.abs(pts_b[:, 1]) < 0.44)
-        & (pts_b[:, 2] >= z_lo)
-        & (pts_b[:, 2] <= z_hi)
-    )
-    zs = pts_b[roi, 2]
-    if zs.size < 800:
-        return cal_z, {"live_measured": False, "table_z_m": round(cal_z, 5), "calibrated_table_z_m": round(cal_z, 5), "reason": f"too_few_pts({zs.size})"}
-
-    bins = np.arange(z_lo, z_hi + 0.002, 0.002)
-    hist, edges = np.histogram(zs, bins=bins)
-    if hist.size == 0:
-        return cal_z, {"live_measured": False, "table_z_m": round(cal_z, 5), "calibrated_table_z_m": round(cal_z, 5), "reason": "empty_hist"}
-    peak_idx = int(np.argmax(hist))
-    peak_z = 0.5 * float(edges[peak_idx] + edges[peak_idx + 1])
-    inliers = zs[np.abs(zs - peak_z) <= 0.012]
-    if inliers.size < 800:
-        return cal_z, {"live_measured": False, "table_z_m": round(cal_z, 5), "calibrated_table_z_m": round(cal_z, 5), "reason": f"weak_peak({inliers.size})"}
-
-    live_z = float(np.median(inliers))
-    std_m = float(np.std(inliers))
-    if std_m > 0.015:
-        return cal_z, {"live_measured": False, "table_z_m": round(cal_z, 5), "calibrated_table_z_m": round(cal_z, 5), "reason": f"high_std({std_m*1000:.1f}mm)"}
-
-    delta_m = live_z - cal_z
-    delta_mm = round(delta_m * 1000.0, 1)
-    if not (0.02 <= live_z <= 0.25) or abs(delta_m) > float(max_abs_delta_m):
-        return cal_z, {
-            "live_measured": False,
-            "drift_rejected": True,
-            "table_z_m": round(cal_z, 5),
-            "measured_table_z_m": round(live_z, 5),
-            "calibrated_table_z_m": round(cal_z, 5),
-            "delta_mm": delta_mm,
-            "inliers": int(inliers.size),
-            "std_mm": round(std_m * 1000.0, 2),
-            "reason": f"drift_exceeds_limit({delta_mm:+.1f}mm, measured={live_z:.4f}m)",
-        }
-
-    return live_z, {
-        "live_measured": True,
-        "table_z_m": round(live_z, 5),
-        "calibrated_table_z_m": round(cal_z, 5),
-        "delta_mm": delta_mm,
-        "inliers": int(inliers.size),
-        "std_mm": round(std_m * 1000.0, 2),
-    }
-
-
 def check_head_pose_drift(
     telemetry: dict[str, Any] | None,
     cam_meta: dict[str, Any] | None,
@@ -1300,13 +1265,6 @@ def check_head_pose_drift(
         "calibrated_head_rad": [round(cal[0], 5), round(cal[1], 5)],
         "message": msg,
     }
-
-
-def _is_hand_flexion_closing(cmd: Any, threshold: float = 60.0) -> bool:
-    """判断 6 维强脑手指令是否处于真实弯曲闭合（排除 index=1 拇指对掌 CMC 通道，防止 [0,100,0,0,0,0] 被误判为闭合）。"""
-    if not isinstance(cmd, (list, tuple)) or len(cmd) < 6:
-        return False
-    return max(float(cmd[0]), float(cmd[2]), float(cmd[3]), float(cmd[4]), float(cmd[5])) >= float(threshold)
 
 
 def refine_pick_object_3d(
@@ -1425,42 +1383,6 @@ def refine_container_place_3d(
         rim_z,
         {"refined": True, "rim_pts": int(pr.shape[0]), "rim_z_m": round(rim_z, 4)},
     )
-
-
-def diagnose_hand_grasp_feedback(exec_res: dict[str, Any]) -> dict[str, Any]:
-    """根据 /dexhand/state 在闭合抓取与抬升时的阻滞值判断是否空捏或滑脱（兼容 L1 与 L2 多步程序）。"""
-    events = exec_res.get("hand_events") or []
-    at_grasp = next((e.get("fb") for e in events if e.get("at") == "grasp" and isinstance(e.get("fb"), list)), None)
-    at_lift = next((e.get("fb") for e in events if e.get("at") == "lift_post_grasp" and isinstance(e.get("fb"), list)), None)
-    if at_grasp is None:
-        # L2 模式：找最近一次真实弯曲闭合手指令（排除第 2 维拇指对掌 CMC 通道）及其后的第一个抬升/移动反馈
-        for idx, ev in enumerate(events):
-            cmd = ev.get("cmd")
-            fb = ev.get("fb")
-            if _is_hand_flexion_closing(cmd, 60.0) and isinstance(fb, list):
-                at_grasp = fb
-                at_lift = None
-                if idx + 1 < len(events) and isinstance(events[idx + 1].get("fb"), list):
-                    nxt_cmd = events[idx + 1].get("cmd")
-                    if not isinstance(nxt_cmd, list) or _is_hand_flexion_closing(nxt_cmd, 60.0):
-                        at_lift = events[idx + 1]["fb"]
-    if not at_grasp or len(at_grasp) < 6:
-        return {"grasp_status": "UNKNOWN", "detail": "本轮无闭合抓取动作或缺少手指阻滞反馈"}
-    lift_fb = at_lift if (at_lift and len(at_lift) >= 6) else at_grasp
-    fingers_closed_hard = sum(1 for v in lift_fb[2:6] if float(v) >= 94.0)
-    if fingers_closed_hard >= 3:
-        return {
-            "grasp_status": "SLIPPED_OR_EMPTY",
-            "at_grasp_fb": at_grasp,
-            "at_lift_fb": lift_fb,
-            "detail": f"闭合/抬升时手指阻滞 {lift_fb} 显示多数手指合死(>=94)，极大概率抓偏空捏或抬升滑脱！请务必对照上一轮轨迹预览图与腕部特写修正抓取位置或策略！",
-        }
-    return {
-        "grasp_status": "HOLDING_OBJECT",
-        "at_grasp_fb": at_grasp,
-        "at_lift_fb": lift_fb,
-        "detail": f"闭合/抬升时手指存在有效阻滞 {lift_fb}，疑似已夹持物体，请结合最新头部图确认是否成功完成任务。",
-    }
 
 
 def render_grid_overlay_image(raw_rgb_path: Path, out_path: Path) -> Path:

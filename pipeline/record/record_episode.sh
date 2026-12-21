@@ -38,6 +38,9 @@ exec "${runner[@]}" rosbag record "${duration[@]}" -O "$output" \
     /head_camera/color/image_raw/compressed \
     /left_wrist_camera/color/image_raw/compressed \
     /right_wrist_camera/color/image_raw/compressed \
+    /head_camera/color/metadata \
+    /left_wrist_camera/color/metadata \
+    /right_wrist_camera/color/metadata \
     /sensors_data_raw \
     /dexhand/state \
     /kuavo_arm_traj \

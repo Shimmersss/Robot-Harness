@@ -621,7 +621,7 @@ try:
             report["hand_events"].append({"at": tag, "arm": a, "cmd": list(cur_h[a]), "fb": phys_hand_fb(a)})
             if st.get("snap_camera") or is_closing:
                 push_head_snap(tag, a, is_grasp_close=is_closing)
-                if is_closing and wrist_jpg(a):
+                if is_closing and wrist_jpg(a) and not grasp_wrist_locked:
                     snaps["at_grasp_wrist"] = base64.b64encode(wrist_jpg(a)).decode("ascii")
                     snaps["at_grasp_wrist_tag"] = f"{a}:{tag}"
                     grasp_wrist_locked = True
@@ -688,6 +688,7 @@ HAND_OPEN = [0, 0, 0, 0, 0, 0]
 class CalMonitor:
     def __init__(self):
         self.q_14 = None
+        self.tau_14 = None
         self.head_2 = [0.0, 0.0]
         self.ts = 0.0
         self.errors = None
@@ -700,6 +701,9 @@ class CalMonitor:
         q = list(msg.joint_data.joint_q)
         if len(q) >= 26:
             self.q_14 = [float(v) for v in q[12:26]]
+            tau = list(msg.joint_data.joint_torque)
+            if len(tau) >= 26:
+                self.tau_14 = [float(v) for v in tau[12:26]]
             if len(q) >= 28:
                 self.head_2 = [float(v) for v in q[26:28]]
             self.ts = time.time()
@@ -800,9 +804,13 @@ resp = change_mode(control_mode=2)
 if not resp.result:
     raise RuntimeError(f"切换 arm_ctrl_mode=2 失败：{resp.message}")
 
+current_seg = {"arm": "", "tag": ""}
+
 def run_arm_seq(arm, keyframes):
     for idx in range(1, len(keyframes)):
         tag, q_raw = keyframes[idx]
+        current_seg["arm"] = arm
+        current_seg["tag"] = tag
         tgt = list(q_start[arm]) if tag == "rest" else list(q_raw)
         q0 = list(cur_q[arm])
         dist = max_diff(q0, tgt)
@@ -816,11 +824,20 @@ def run_arm_seq(arm, keyframes):
             pub_arm.publish(make_arm_msg(cur_q["left"], cur_q["right"]))
             rate.sleep()
             act = mon.q_14[:7] if arm == "left" else mon.q_14[7:14]
-            e = max_diff(act, cur_q[arm])
+            diffs = [abs(float(x) - float(y)) for x, y in zip(act, cur_q[arm])]
+            e = max(diffs)
             if e > max_e:
                 max_e = e
             if e > MAX_TRACK_ERR:
-                raise RuntimeError(f"标定段 {arm}:{tag} 跟踪滞后超限 ({e:.3f} > {MAX_TRACK_ERR})")
+                wj = diffs.index(e)
+                tau_str = ""
+                if mon.tau_14 is not None:
+                    tau_arm = mon.tau_14[:7] if arm == "left" else mon.tau_14[7:14]
+                    tau_str = f", tau={tau_arm[wj]:+.2f} Nm"
+                raise RuntimeError(
+                    f"标定段 {arm}:{tag} 关节 j{wj + 1} 跟踪滞后超限 "
+                    f"(act={act[wj]:.3f}, cmd={cur_q[arm][wj]:.3f}, err={e:.3f} > {MAX_TRACK_ERR}{tau_str})"
+                )
         cur_q[arm] = list(tgt)
         end_e = 0.0
         for _ in range(SETTLE_STEPS):
@@ -861,6 +878,35 @@ try:
     report["ok"] = len(report["captures"]) >= 6
 except Exception as exc:
     report["error"] = str(exc)
+    # 安全保护：异常时立即以当前实际关节角覆盖指令瞬时卸力；
+    # 若在首个后收段 tuck_back 尚未越桌时中断，则平滑退回起点并恢复 arm_ctrl_mode=1。
+    try:
+        if mon.q_14 is not None and not rospy.is_shutdown():
+            q_hold_l = list(mon.q_14[:7])
+            q_hold_r = list(mon.q_14[7:14])
+            for _ in range(10):
+                pub_arm.publish(make_arm_msg(q_hold_l, q_hold_r))
+                rate.sleep()
+            if current_seg.get("tag") == "tuck_back":
+                q_ret_l = list(q_start["left"])
+                q_ret_r = list(q_start["right"])
+                unwind_steps = 75
+                for s in range(1, unwind_steps + 1):
+                    w = 0.5 * (1.0 - math.cos(math.pi * float(s) / float(unwind_steps)))
+                    ul = [x0 + w * (x1 - x0) for x0, x1 in zip(q_hold_l, q_ret_l)]
+                    ur = [x0 + w * (x1 - x0) for x0, x1 in zip(q_hold_r, q_ret_r)]
+                    pub_arm.publish(make_arm_msg(ul, ur))
+                    rate.sleep()
+                for _ in range(10):
+                    pub_arm.publish(make_arm_msg(q_ret_l, q_ret_r))
+                    rate.sleep()
+                r_back = change_mode(control_mode=1)
+                report["arm_ctrl_mode_restored"] = bool(r_back.result)
+                report["error"] = f"{exc}（已自动卸力平滑退回自然垂臂）"
+            else:
+                report["error"] = f"{exc}（已自动锁当前实际角度卸力）"
+    except Exception:
+        pass
 
 print("__ASPIRE_JSON__" + json.dumps(report, ensure_ascii=False), flush=True)
 sys.stderr.flush()

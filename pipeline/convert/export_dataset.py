@@ -124,6 +124,9 @@ def read_episode_camera_provenance(db):
         "hand_profile": h_profile,
         "hand_mapping": hand_mapping,
     }
+    if isinstance(info.get("camera_timing"), dict):
+        # 这是原包及导入配对的统计，不能冒充裁去首尾、重采样后的逐帧指标。
+        out["bag_camera_timing"] = info["camera_timing"]
     if info.get("bag_sha256"):
         out["bag_sha256"] = info["bag_sha256"]
     return out
