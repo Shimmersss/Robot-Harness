@@ -1,5 +1,21 @@
 # WORKLOG
 
+## 2026-12-21 · 17:12 本机 TITAN X 部署 SAM2.1-base-plus + 移植 3D Mesh ICP 感知与修复 top_z 日志歧义
+
+- **本机 GPU 环境与 SAM2.1 部署**：
+  - 新建独立环境 `.venv-sam2`（已加入 `.gitignore`），安装兼容 NVIDIA TITAN X（Pascal `sm_61`）的 `torch==2.5.1+cu124` + `transformers==4.57.6`，在 [sam_perception_service.py](pipeline/aspire/sam_perception_service.py) 中按显卡计算能力自动选最优精度（`sm_61` 自动用全速 FP32，Volta/Turing 用 FP16，Ampere+ 用 BF16），默认地址切为本机 `http://127.0.0.1:9102`，默认模型为 `facebook/sam2.1-hiera-base-plus`；
+  - 已在本机 TITAN X 启动后台常驻服务 `http://127.0.0.1:9102`（`/healthz` 返回 `ok: true, vram_mb: 354.2`，整卡仍空闲 `9.47 GB` 显存，系统可用内存 `3.5 GiB`）。
+- **移植 3D Mesh ICP 与 L2/Web 接入（零多余门限）**：
+  - 从 `feat/aspire-mesh-sam-5090-2` 干净移植 [mesh_objects.py](pipeline/aspire/mesh_objects.py) 与 [sam_perception_service.py](pipeline/aspire/sam_perception_service.py)，并在 [real_code_policy.py](pipeline/aspire/real_code_policy.py) 新增 `robot.locate_mesh(mesh_id, u_1000, v_1000)` 与 `robot.segment_3d(u_1000, v_1000)` API；
+  - 同时修复刚才 `web_20261221_164305_live` 暴露的大模型误读 `top_z` 问题：`snap_object` 日志改写为同时明确标注 `top_z_base`、`高于桌面 table_z +Δz` 与 `bottom_z_base`，并在 L2 系统提示词中明确说明画面中大纸箱顶面本身即为 `scene["table_z"]`；
+  - 在 [web/aspire_real.py](web/aspire_real.py) 与 [web/server.py](web/server.py) 接入 Mesh 上传/删除与 SAM2 配置/测活接口，已重启本地 8765 工作台加载新后端。
+- **真机实图实测与单测验证**：
+  - 用今日 `web_20261221_164305_live/round_01/head_rgb.jpg` + `head_depth.npy`（左侧橙色泡棉方块）端到端实测本机 `sam2.1-hiera-base-plus` + `foam_cube_55mm` Mesh ICP：
+    - SAM2 掩码置信度 **`0.9465`**，面积 **`1405 px`**，热推理耗时 **`220.9 ms`**；
+    - 3D Mesh ICP 配准 **`fit_rmse = 3.42 mm`**、**`inlier_ratio = 1.0`（400/400 点贴合）**，输出抓取中心 **`[0.5268, 0.2346, 0.1567]`**（`table_z + 22 mm`）及精确偏航 **`yaw = 172.2°`**；
+  - `pytest pipeline/aspire/test_real_agent_loop.py web/test_aspire_snapshot.py web/test_preview_ui.py` 共 **`48 passed in 13.44s`**；
+  - **未验证项**：尚未基于新接入的本机 SAM2 + Mesh ICP 与修复后的 `top_z` 日志重新上真机跑完一轮左手抓取接力。
+
 ## 2026-12-21 · 16:30 合并 Codex 前端重构（`feat/workbench-ui-review-20261219`）并重启工作台
 
 - 将独立前端分支 `feat/workbench-ui-review-20261219`（`b126867`，20 个纯 `web/` 文件：重构训练台导航、SVG 图标、`workbench.css` / `data-panel.css` / `live-panel.css` / `task-panel.css`、静态快照时序与桌高来源区分展示、采集复核队列）干净合并进当前主分支 `feat/aspire-l2-cal-stream-20261218`；代码文件零冲突，完全不引入旧的 `foam_collection` 或多余运动门限（界面已自动按 `capabilities.foam_collection` 降级隐藏）。

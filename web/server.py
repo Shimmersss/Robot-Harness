@@ -744,7 +744,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"error": "只接受 JSON 请求"}, 415)
         try:
             length = int(self.headers.get("Content-Length") or 0)
-            if not 0 <= length <= 64 * 1024:
+            max_json = 20 * 1024 * 1024 if url.path == "/api/aspire/real/meshes/upload" else 64 * 1024
+            if not 0 <= length <= max_json:
                 return self.send_json({"error": "JSON 请求体过大或长度无效"}, 413)
             body = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(body, dict):
@@ -823,6 +824,14 @@ class Handler(BaseHTTPRequestHandler):
                             "memory": aspire_real.delete_reflection_memory(ROOT, body.get("id", "")),
                             "memory_changelog": aspire_real.list_reflection_changelog(ROOT),
                         })
+                    if url.path == "/api/aspire/real/meshes/upload":
+                        return self.send_json(aspire_real.upload_mesh_asset(ROOT, body), 201)
+                    if url.path == "/api/aspire/real/meshes/delete":
+                        return self.send_json(aspire_real.delete_mesh_asset(ROOT, body.get("id", "")))
+                    if url.path == "/api/aspire/real/sam/config":
+                        return self.send_json(aspire_real.save_sam_settings(body))
+                    if url.path == "/api/aspire/real/sam/test":
+                        return self.send_json(aspire_real.test_sam_settings(body))
                     return self.send_json({"error": "未找到"}, 404)
                 except (ValueError, RuntimeError, OSError) as exc:
                     return self.send_json({"error": str(exc)}, 422)

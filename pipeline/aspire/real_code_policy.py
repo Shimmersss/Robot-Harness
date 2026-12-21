@@ -51,6 +51,12 @@ from pipeline.aspire.memory_store import (
     MAX_MEMORY_ITEMS,
     ReflectionMemoryStore,
 )
+from pipeline.aspire.mesh_objects import (
+    DEFAULT_MESH_STORE_DIR,
+    MeshAssetStore,
+    locate_mesh_in_rgbd,
+    segment_3d_with_sam,
+)
 from pipeline.aspire.real_agent_loop import (
     RealRobotBackend,
     UserStoppedError,
@@ -128,28 +134,34 @@ CODE_AS_POLICIES_SYSTEM_PROMPT = """你是 Kuavo 4 Pro 真机人形机器人的 
 你可以自由编写 `def run_policy(robot, scene):`（禁止 import/文件/系统调用，可直接使用 `math`、`np`、`robot`、`scene`）：
 
 `scene` 字典包含：
-- `scene["table_z"]`：**当帧头部深度图实时测得的真实桌面高度**（米，随机器人站姿自动校准；`scene["table_z_meta"]` 给出相对旧标定的漂移毫米数）
+- `scene["table_z"]`：**当帧头部深度图实时测得的真实工作台面绝对高度**（米，`base_link` 坐标系；**注意：画面中那只印着 Dobot 字样的大纸箱顶面本身就是 `table_z`，直接放在这个台面上的物体底面就是 `table_z`，切勿再额外叠加一层箱高！**`scene["table_z_meta"]` 给出相对标定的漂移毫米数）
 - `scene["grasp_z_above_table_m"]`、`scene["surface_ray_offset_m"]`：当前已生效（含本轮 `calibration_patch` 修订后）的标准抓取离桌高度与视线面心补偿（米）
+- `scene["meshes"]`：本机已导入的物体 3D Mesh 资产列表（含 `id`、`name`、`size_xyz_m`、`grasp_local_xyz`；若目标在列表中强烈建议优先调用 `robot.locate_mesh`）
 - `scene["optional_box_xy"]`、`scene["optional_box_rim_z"]`：可选的纸盒参考（若场景无纸盒勿强用）
 - `scene["arm_preference"]`：用户手臂偏好（`"auto"` / `"left"` / `"right"`）
 
 `robot` 提供的带物理安全护栏的真机控制 API：
-1. `xyz = robot.deproject(u_1000, v_1000, z_above_table_m=None, snap_object=False, snap_container=False)`
+1. **`xyz = robot.locate_mesh(mesh_id, u_1000, v_1000, box_1000=None)`（已知 3D Mesh 刚体物体首选！）**
+   - 自动调用本机 SAM2（`sam2.1-hiera-base-plus`）切出像素级物体掩码（若 SAM 离线自动回退局部深度掩码），把掩码深度反投影到 3D 点云，再用 `mesh_id` 对应的 3D Mesh 可见表面做桌面 SE(2) ICP 精配准，彻底消除单视角视线偏置与相邻物体黏连！
+   - 直接返回精确抓取点 `[x, y, z]`（单位米），并把详细位姿写入 `robot.last_mesh_pose`（含 `center_xyz`、`yaw_deg`、`fit_rmse_mm`、`used_sam`）。
+2. **`xyz = robot.segment_3d(u_1000, v_1000, box_1000=None, z_above_table_m=0.020)`（无 Mesh 物体/衣物等任意目标推荐！）**
+   - 调用本机 SAM2 分割目标像素掩码并返回干净 3D 抓取中心 `[x, y, z]`（SAM 离线时自动回退 `deproject(..., snap_object=True)`）。
+3. `xyz = robot.deproject(u_1000, v_1000, z_above_table_m=None, snap_object=False, snap_container=False)`
    - 把头图 `[u_1000, v_1000]` 反投影为 `base_link` 3D `[x, y, z]`（单位米）；省略 `z_above_table_m` 时自动采用当前手部标定 `grasp_z_above_table_m`（含本轮 `calibration_patch` 即刻修订值）。
    - **强烈建议**：抓刚性/泡棉立体物体时传 `snap_object=True`（颜色无关 3D 高度连通域精吸附，自动把粗像素点校准到物体几何正中心！）；
    - **强烈建议**：投向敞口纸盒/容器时传 `snap_container=True`（自动按容器四壁上沿取 3D 中心，绝不会穿透盒口读到后壁！同时自动把容器上沿高度写进 `robot.last_container_rim_z`，直接用 `rim_z = robot.last_container_rim_z or (table_z + 0.14)` 读取，不要用 `getattr`）。
    - 若上一轮实拍发现仍存在微小偏差，你可以直接在返回的三维坐标上加减微调，例如：`pick[0] += 0.015; pick[1] -= 0.010`！
-2. `robot.raise_arm(arm)`：`arm` 为 `"left"` 或 `"right"`，执行零侧展纯前后安全举臂（`move_to` 也会自动调用）。
-3. `robot.move_to(arm, xyz, tag="", speed_rad_s=0.16, snap_camera=False)`：
+4. `robot.raise_arm(arm)`：`arm` 为 `"left"` 或 `"right"`，执行零侧展纯前后安全举臂（`move_to` 也会自动调用）。
+5. `robot.move_to(arm, xyz, tag="", speed_rad_s=0.16, snap_camera=False)`：
    - 移动指定手臂的三指对捏中心到 `xyz = [x, y, z]`（自动走直腕 `j6=j7=0` 掌心朝下 IK 与防撞护栏）。
    - 关键位置（如抓取前、抓取瞬间、抬升后、松手后）可设 `snap_camera=True` 采集头部与腕部实拍用于下一轮自检！
    - 可达工作区参考：右臂 `x∈[0.34, 0.59], y∈[-0.36, 0.02]`；左臂 `x∈[0.34, 0.59], y∈[-0.02, 0.36]`。右侧靠墙，目标在右侧（`y < -0.05`）务必用 `"right"`，在左侧（`y > 0.05`）务必用 `"left"`！
-4. `robot.set_hand(arm, fingers_6, duration_s=0.8, tag="", snap_camera=False)`：
+6. `robot.set_hand(arm, fingers_6, duration_s=0.8, tag="", snap_camera=False)`：
    - 6 维强脑手逐指控制 `[拇指弯曲, 拇指对掌CMC, 食指, 中指, 无名指, 小指]`，范围 `0..100`（0=全张，100=全闭）。
    - **本机真机铁律**：下降到物体上方和下探过程中**必须保持全张 `[0,0,0,0,0,0]`**；手臂停稳后再分两步先对掌 `[0,100,0,0,0,0]`（0.5 s）→ 闭合捏紧（刚性/泡棉块用 `[100,100,100,100,100,100]`，布料衣角用 `[92,100,95,95,60,60]`，抚平用 `[0,0,0,0,0,0]`）。
-5. `robot.wait(seconds)`：停顿 `0.1..3.0` 秒。
-6. `robot.lower_arm(arm)`：按安全逆序放回自然垂臂（未显式调用时系统也会自动补全安全回垂）。
-7. `robot.log(text)`：记录中文步骤说明。
+7. `robot.wait(seconds)`：停顿 `0.1..3.0` 秒。
+8. `robot.lower_arm(arm)`：按安全逆序放回自然垂臂（未显式调用时系统也会自动补全安全回垂）。
+9. `robot.log(text)`：记录中文步骤说明。
 
 反思与记忆库自修订准则（严格遵循 ASPIRE 技能演化机制）：
 - `reflection_memory` 中每条经验都带 `id`、`topic`、`status`（`verified` = 已实机验证 / `candidate` = 待验证假设）和 `readonly_for_model`（`true` 为人工铁律，不可删改）。
@@ -394,6 +406,8 @@ class GuardedPolicyCompiler:
         table_z_m: float,
         hand_cal: HandCalibrationParams,
         table_floor_z_m: float | None = None,
+        mesh_store: MeshAssetStore | None = None,
+        sam_base_url: str | None = None,
     ) -> None:
         self.kin = kin
         self.raw_rgb_path = Path(raw_rgb_path)
@@ -408,6 +422,9 @@ class GuardedPolicyCompiler:
         else:
             self.guard_table_z_m = self.table_z_m
         self.hand_cal = hand_cal
+        self.mesh_store = mesh_store or MeshAssetStore()
+        self.sam_base_url = sam_base_url
+        self.last_mesh_pose: dict[str, Any] | None = None
 
         mujoco.mj_resetData(kin.model, kin.data)
         mujoco.mj_forward(kin.model, kin.data)
@@ -550,6 +567,77 @@ class GuardedPolicyCompiler:
     def log(self, msg: str) -> None:
         self.logs.append(str(msg)[:240])
 
+    def locate_mesh(
+        self,
+        mesh_id: str,
+        u_1000: float,
+        v_1000: float,
+        box_1000: list[float] | tuple[float, float, float, float] | None = None,
+    ) -> list[float]:
+        """用本机 SAM2 分割 + 已导入 3D Mesh 桌面 ICP 配准，返回精确抓取点 [x, y, z]。"""
+        try:
+            res = locate_mesh_in_rgbd(
+                str(mesh_id),
+                self.raw_rgb_path,
+                self.depth_m,
+                u_1000=float(u_1000),
+                v_1000=float(v_1000),
+                box_1000=[float(v) for v in box_1000] if box_1000 is not None else None,
+                intr=self.intr,
+                t_c2b=self.t_c2b,
+                depth_scale=self.depth_scale,
+                table_z_m=self.table_z_m,
+                mesh_store=self.mesh_store,
+                sam_base_url=self.sam_base_url,
+            )
+        except Exception as exc:
+            raise PolicySafetyError(f"locate_mesh({mesh_id!r}) 定位失败：{exc}") from None
+        self.last_mesh_pose = res
+        src_tag = "SAM2" if res.get("used_sam") else "本地深度回退"
+        gxyz = res["grasp_xyz"]
+        self.log(
+            f"Mesh配准[{res['mesh_id']}] ({src_tag}): grasp_base={[round(float(x), 4) for x in gxyz]} "
+            f"(高于桌面 +{float(gxyz[2]) - self.table_z_m:.3f}m, table_z={self.table_z_m:.4f}m, "
+            f"yaw={res['yaw_deg']}°, rmse={res['fit_rmse_mm']}mm, inlier={res['inlier_ratio']})"
+        )
+        return [float(v) for v in gxyz]
+
+    def segment_3d(
+        self,
+        u_1000: float,
+        v_1000: float,
+        box_1000: list[float] | tuple[float, float, float, float] | None = None,
+        z_above_table_m: float = 0.020,
+    ) -> list[float]:
+        """调用本机 SAM2 分割任意目标并返回 3D 点云中心（SAM 不可用时自动回退 snap_object）。"""
+        z_abv = float(np.clip(float(z_above_table_m), 0.012, 0.45))
+        try:
+            seg = segment_3d_with_sam(
+                self.raw_rgb_path,
+                self.depth_m,
+                u_1000=float(u_1000),
+                v_1000=float(v_1000),
+                box_1000=[float(v) for v in box_1000] if box_1000 is not None else None,
+                intr=self.intr,
+                t_c2b=self.t_c2b,
+                depth_scale=self.depth_scale,
+                table_z_m=self.table_z_m,
+                sam_base_url=self.sam_base_url,
+            )
+            med = seg["cloud_median_xyz"]
+            ray_xy = np.array(med[:2], dtype=np.float64) - self.t_c2b[:2, 3]
+            rn = float(np.linalg.norm(ray_xy))
+            off_xy = (ray_xy / rn) * 0.012 if rn > 1e-6 else np.zeros(2)
+            out = [float(med[0] + off_xy[0]), float(med[1] + off_xy[1]), float(self.table_z_m + z_abv)]
+            self.log(
+                f"SAM2分割3D中心: {[round(x, 4) for x in out]} (高于桌面 +{z_abv:.3f}m, table_z={self.table_z_m:.4f}m, "
+                f"score={seg.get('sam_score')}, area={seg.get('sam_area_px')}px, {seg.get('sam_latency_ms')}ms)"
+            )
+            return out
+        except Exception as exc:
+            self.log(f"SAM2分割回退本地snap_object: {exc}")
+            return self.deproject(u_1000, v_1000, z_above_table_m=z_abv, snap_object=True)
+
     def deproject(
         self,
         u_1000: float,
@@ -576,9 +664,19 @@ class GuardedPolicyCompiler:
                 target_z_above_table_m=z_abv,
             )
             if p_ref is not None:
+                top_z = meta.get("top_z_m")
+                obj_h = meta.get("object_height_m")
+                rel_desc = ""
+                if top_z is not None and obj_h is not None:
+                    above_tbl = float(top_z) - self.table_z_m
+                    bot_z = float(top_z) - float(obj_h)
+                    rel_desc = (
+                        f", top_z_base={float(top_z):.3f}m(高于桌面table_z +{above_tbl:.3f}m), "
+                        f"bottom_z_base={bot_z:.3f}m, height={float(obj_h):.3f}m"
+                    )
                 self.log(
                     f"3D精吸附物体中心: {[round(float(x), 4) for x in p_ref]} "
-                    f"(area={meta.get('area_px')}px, top_z={meta.get('top_z_m')}m, height={meta.get('object_height_m')}m)"
+                    f"(area={meta.get('area_px')}px{rel_desc})"
                 )
                 return [float(x) for x in p_ref]
 
@@ -898,11 +996,15 @@ def run_code_as_policies_loop(
     stop_check: Callable[[], bool] | None = None,
     on_event: Callable[[dict[str, Any]], None] | None = None,
     guidance_file: Path | None = None,
+    mesh_store_dir: Path = DEFAULT_MESH_STORE_DIR,
+    sam_base_url: str | None = None,
 ) -> dict[str, Any]:
     """L2 真机 Code-as-Policies 全自主多模态反思进化闭环。"""
     run_dir.mkdir(parents=True, exist_ok=True)
     hand_cal = HandCalibrationParams.load(hand_cal_path)
     memory = ReflectionMemoryStore(memory_path)
+    mesh_store = MeshAssetStore(mesh_store_dir)
+    mesh_store.ensure_default_meshes()
     emit = on_event or (lambda _ev: None)
     history: list[dict[str, Any]] = []
     last_images: list[tuple[str, Path]] = []
@@ -1062,6 +1164,7 @@ def run_code_as_policies_loop(
             "optional_box_xy": aux_scene.box_ctr_xy,
             "optional_box_rim_z": round(aux_scene.box_rim_z_m, 5),
             "arm_preference": arm_preference,
+            "meshes": mesh_store.summary_for_prompt(),
         }
 
         prompt_payload: dict[str, Any] = {
@@ -1178,6 +1281,8 @@ def run_code_as_policies_loop(
                 table_z_m=table_z,
                 hand_cal=cand_hand_cal,
                 table_floor_z_m=table_floor_z,
+                mesh_store=mesh_store,
+                sam_base_url=sam_base_url,
             )
             try:
                 program_dict = compile_policy_code(policy_code, compiler, cand_scene_ctx)
