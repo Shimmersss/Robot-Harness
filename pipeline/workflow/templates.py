@@ -36,7 +36,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
                 "id": "cap_1",
                 "type": "capture_rgbd",
                 "title": "采集头部 RGB-D",
-                "pos": {"x": 310, "y": 210},
+                "pos": {"x": 370, "y": 210},
                 "config": {
                     "source_mode": "{{start_1.source_mode}}",
                     "replay_dir": "{{start_1.replay_dir}}",
@@ -48,14 +48,14 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
                 "id": "mem_read",
                 "type": "memory_reflect",
                 "title": "读取反思记忆",
-                "pos": {"x": 570, "y": 210},
+                "pos": {"x": 692, "y": 210},
                 "config": {"mode": "read", "limit": 12},
             },
             {
                 "id": "plan_1",
                 "type": "vlm_plan",
                 "title": "多模态规划写代码",
-                "pos": {"x": 830, "y": 210},
+                "pos": {"x": 1015, "y": 210},
                 "config": {
                     "profile_id": "",
                     "model_override": "",
@@ -72,7 +72,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
                 "id": "compile_1",
                 "type": "code_compile",
                 "title": "MuJoCo 沙盒编译",
-                "pos": {"x": 1100, "y": 210},
+                "pos": {"x": 1350, "y": 210},
                 "config": {
                     "policy_code": "{{plan_1.policy_code}}",
                     "raw_rgb": "{{cap_1.raw_rgb}}",
@@ -84,7 +84,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
                 "id": "if_compile",
                 "type": "if_else",
                 "title": "编译是否通过",
-                "pos": {"x": 1370, "y": 210},
+                "pos": {"x": 1684, "y": 210},
                 "config": {
                     "left_expr": "{{compile_1.compile_ok}}",
                     "operator": "eq",
@@ -95,14 +95,14 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
                 "id": "retry_guard",
                 "type": "loop_control",
                 "title": "编译重试上限(3次)",
-                "pos": {"x": 1100, "y": 420},
+                "pos": {"x": 1350, "y": 420},
                 "config": {"max_iterations": 3, "stop_expr": "", "stop_operator": "truthy"},
             },
             {
                 "id": "exec_1",
                 "type": "robot_execute",
                 "title": "执行真机动作",
-                "pos": {"x": 1640, "y": 140},
+                "pos": {"x": 2019, "y": 140},
                 "config": {
                     "program_path": "{{compile_1.program_path}}",
                     "dry_run": "{{sys.dry_run}}",
@@ -112,7 +112,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
                 "id": "loop_round",
                 "type": "loop_control",
                 "title": "多轮闭环控制(3轮)",
-                "pos": {"x": 1910, "y": 140},
+                "pos": {"x": 2354, "y": 140},
                 "config": {
                     "max_iterations": 3,
                     "stop_expr": "{{plan_1.action}}",
@@ -164,7 +164,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
                 "id": "cap_1",
                 "type": "capture_rgbd",
                 "title": "采集头部 RGB-D",
-                "pos": {"x": 310, "y": 200},
+                "pos": {"x": 370, "y": 200},
                 "config": {
                     "source_mode": "{{start_1.source_mode}}",
                     "replay_dir": "{{start_1.replay_dir}}",
@@ -176,7 +176,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
                 "id": "mesh_1",
                 "type": "mesh_icp",
                 "title": "3D Mesh ICP 精定位",
-                "pos": {"x": 570, "y": 200},
+                "pos": {"x": 692, "y": 200},
                 "config": {
                     "mesh_id": "foam_cube_55mm",
                     "u_1000": 374,
@@ -190,7 +190,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
                 "id": "plan_1",
                 "type": "vlm_plan",
                 "title": "生成抓取策略代码",
-                "pos": {"x": 840, "y": 200},
+                "pos": {"x": 1027, "y": 200},
                 "config": {
                     "profile_id": "",
                     "model_override": "",
@@ -207,7 +207,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
                 "id": "compile_1",
                 "type": "code_compile",
                 "title": "MuJoCo 沙盒编译",
-                "pos": {"x": 1110, "y": 200},
+                "pos": {"x": 1362, "y": 200},
                 "config": {
                     "policy_code": "{{plan_1.policy_code}}",
                     "raw_rgb": "{{cap_1.raw_rgb}}",
@@ -219,7 +219,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
                 "id": "gate_1",
                 "type": "human_gate",
                 "title": "人工确认闸门",
-                "pos": {"x": 1380, "y": 200},
+                "pos": {"x": 1697, "y": 200},
                 "config": {
                     "prompt_title": "确认 3D 落点与安全轨迹后放行真机",
                     "summary_text": "Mesh RMSE={{mesh_1.fit_rmse_mm}}mm, 抓取点={{mesh_1.grasp_xyz}}, 编译={{compile_1.compile_ok}}",
@@ -230,7 +230,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
                 "id": "exec_1",
                 "type": "robot_execute",
                 "title": "执行真机动作",
-                "pos": {"x": 1660, "y": 130},
+                "pos": {"x": 2044, "y": 130},
                 "config": {
                     "program_path": "{{compile_1.program_path}}",
                     "dry_run": "{{sys.dry_run}}",
@@ -277,7 +277,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
                 "id": "cap_1",
                 "type": "capture_rgbd",
                 "title": "采集头部 RGB-D",
-                "pos": {"x": 310, "y": 210},
+                "pos": {"x": 370, "y": 210},
                 "config": {
                     "source_mode": "{{start_1.source_mode}}",
                     "replay_dir": "{{start_1.replay_dir}}",
@@ -289,7 +289,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
                 "id": "plan_strong",
                 "type": "vlm_plan",
                 "title": "强推理模型规划(high)",
-                "pos": {"x": 580, "y": 210},
+                "pos": {"x": 705, "y": 210},
                 "config": {
                     "profile_id": "",
                     "model_override": "",
@@ -306,7 +306,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
                 "id": "compile_1",
                 "type": "code_compile",
                 "title": "MuJoCo 沙盒编译",
-                "pos": {"x": 850, "y": 210},
+                "pos": {"x": 1040, "y": 210},
                 "config": {
                     "policy_code": "{{plan_strong.policy_code}}",
                     "raw_rgb": "{{cap_1.raw_rgb}}",
@@ -318,7 +318,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
                 "id": "exec_1",
                 "type": "robot_execute",
                 "title": "执行真机动作",
-                "pos": {"x": 1120, "y": 210},
+                "pos": {"x": 1374, "y": 210},
                 "config": {
                     "program_path": "{{compile_1.program_path}}",
                     "dry_run": "{{sys.dry_run}}",
@@ -328,7 +328,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
                 "id": "judge_fast",
                 "type": "vlm_judge",
                 "title": "轻量模型视觉验收(low)",
-                "pos": {"x": 1390, "y": 210},
+                "pos": {"x": 1709, "y": 210},
                 "config": {
                     "profile_id": "",
                     "model_override": "",
@@ -342,7 +342,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
                 "id": "loop_verify",
                 "type": "loop_control",
                 "title": "未通过则继续(≤3轮)",
-                "pos": {"x": 1660, "y": 210},
+                "pos": {"x": 2044, "y": 210},
                 "config": {
                     "max_iterations": 3,
                     "stop_expr": "{{judge_fast.passed}}",
@@ -391,7 +391,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
                 "id": "cap_1",
                 "type": "capture_rgbd",
                 "title": "加载历史 RGB-D 帧",
-                "pos": {"x": 320, "y": 200},
+                "pos": {"x": 382, "y": 200},
                 "config": {
                     "source_mode": "{{start_1.source_mode}}",
                     "replay_dir": "{{start_1.replay_dir}}",
@@ -403,7 +403,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
                 "id": "sam_1",
                 "type": "sam2_segment",
                 "title": "本机 SAM2 分割 3D",
-                "pos": {"x": 590, "y": 140},
+                "pos": {"x": 717, "y": 140},
                 "config": {
                     "u_1000": 374,
                     "v_1000": 495,
@@ -417,7 +417,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
                 "id": "mesh_1",
                 "type": "mesh_icp",
                 "title": "3D Mesh ICP 精配准",
-                "pos": {"x": 860, "y": 140},
+                "pos": {"x": 1052, "y": 140},
                 "config": {
                     "mesh_id": "foam_cube_55mm",
                     "u_1000": 374,
@@ -432,7 +432,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
                 "id": "check_rmse",
                 "type": "if_else",
                 "title": "检查配准 RMSE < 6mm",
-                "pos": {"x": 1130, "y": 140},
+                "pos": {"x": 1387, "y": 140},
                 "config": {
                     "left_expr": "{{mesh_1.fit_rmse_mm}}",
                     "operator": "lt",

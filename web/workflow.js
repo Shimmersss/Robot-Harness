@@ -154,7 +154,7 @@
     const outs = spec.outputs?.length ? spec.outputs : ["out"];
     const idx = Math.max(0, outs.indexOf(handle || "out"));
     const x = (node.pos?.x || 0) + 232;
-    const y = (node.pos?.y || 0) + 42 + idx * 24;
+    const y = (node.pos?.y || 0) + 48 + idx * 24;
     return {x, y};
   }
 
@@ -382,7 +382,7 @@
       outs.forEach((h, idx) => {
         const pout = document.createElement("div");
         pout.className = "wf-port wf-port-out";
-        pout.style.top = `${36 + idx * 24}px`;
+        pout.style.top = `${42 + idx * 24}px`;
         pout.title = `输出出口：${PORT_LABELS[h] || h}（按住拖向目标节点）`;
         pout.dataset.nodeId = node.id;
         pout.dataset.handle = h;
@@ -397,7 +397,7 @@
         if (PORT_LABELS[h]) {
           const plbl = document.createElement("span");
           plbl.className = "wf-port-label";
-          plbl.style.top = `${36 + idx * 24}px`;
+          plbl.style.top = `${42 + idx * 24}px`;
           plbl.textContent = PORT_LABELS[h];
           el.append(plbl);
         }
@@ -773,7 +773,7 @@
     }
     for (const [col, list] of cols.entries()) {
       list.forEach((n, rowIdx) => {
-        n.pos = {x: 60 + col * 276, y: 120 + rowIdx * 170};
+        n.pos = {x: 60 + col * 316, y: 120 + rowIdx * 176};
       });
     }
     fitView();
