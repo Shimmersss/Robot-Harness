@@ -1,5 +1,24 @@
 # WORKLOG
 
+## 2026-12-21 · 17:52 升级 3D Mesh ICP（SE(2)+z + 多起点防局部极小）、修复中文网格乱码与补齐前端面板
+
+- **1. 升级 [mesh_objects.py](pipeline/aspire/mesh_objects.py) ICP 与 [real_code_policy.py](pipeline/aspire/real_code_policy.py) 日志**：
+  - 将支撑面高度由写死 `table_z_m` 升级为自适应 **`SE(2)+z`**：当观测顶面反推支撑高度与 `table_z_m` 偏差 `≤ 18 mm` 时贴合桌面 `table_z_m`，若物体放置在垫高盒/托盘上方（`> table_z_m + 18 mm`）则自动取实测支撑高度 `est_support_z = obs_top_z - mesh_h`，并在配准结果与 `locate_mesh` 日志中显式输出 `support_z_m`、`top_z_m`、`above_table_m`；
+  - 将偏航粗搜由每 `30°` 单起点升级为 **`0..360°` 每 `15°`（24 候补）+ Top-4 多起点 Trimmed SE(2) ICP 精修**，消除对称立方体在 `45°` 附近的局部极小跳变。
+- **2. 修复执行网格图中文方块乱码（`□□□□`）**：
+  - 在 [real_robot_runner.py](pipeline/aspire/real_robot_runner.py) 新增 `_load_grid_font(size)`，优先加载系统已安装中文字体（`NotoSansCJK-Bold.ttc` / `NotoSansCJK-Regular.ttc` / `DroidSansFallbackFull.ttf` / `MiSans-Medium.ttf`），并加宽标签底条至 `440 px`。
+- **3. 补齐新版前端 3D Mesh 资产库 & SAM2 状态面板**：
+  - 在 [web/index.html](web/index.html) 的 `.task-advanced` 中新增折叠卡片「3D Mesh 资产库与 SAM2 分割服务」（`#aspire-mesh-sam-panel`），并在 [web/aspire.js](web/aspire.js) 接入 `renderMeshesAndSam` / `renderSamHealth`、`.obj/.stl/.ply` 导入/删除及本机/远端 SAM2 URL 配置与 `/healthz` 测活。
+- **验证结果（全部实测通过，零动机器人）**：
+  - **真机实图 `web_20261221_172732_live` 复测（本机 TITAN X `sam2.1-hiera-base-plus` + `foam_cube_55mm`）**：
+    - Round 1：`yaw = -84.5°`，`rmse = 3.49 mm`，`inlier = 99.5%`，`grasp = [0.50695, 0.20748, 0.1567]`；
+    - Round 2：`yaw = -84.2°`，`rmse = 3.41 mm`（原 `4.13 mm`），`inlier = 99.3%`，`grasp = [0.50611, 0.20679, 0.1567]`；Round 1/2 偏航跳变由 **`44.7°`** 降至 **`0.3°`**，抓取 XY 重复性 `< 0.9 mm`；
+    - Round 3：`yaw = 8.3°`，`rmse = 4.49 mm`（原 `5.99 mm`），`inlier = 100.0%`（原 `97.8%`）；
+  - **抬高托盘 `SE(2)+z` 仿真测试（`+102 mm` 垫高、`yaw = 127°`）**：解算 `support_z = 0.2367 m`（误差 `0.0 mm`）、`above_table_m = 0.102 m`、`yaw = 127.0°`（`mod 90°` 误差 `0.00°`）、`rmse = 0.02 mm`；
+  - **中文网格渲染**：`_load_grid_font(14)` 命中 `NotoSansCJK-Bold.ttc`，合成测试图确认中文标签清晰无 `□□□□`；
+  - **语法、单测与服务**：`node --check web/aspire.js`、`py_compile`、`pytest pipeline/aspire/test_real_agent_loop.py web/test_aspire_snapshot.py web/test_preview_ui.py` 共 **`48 passed in 14.62s`**；已重启 8765 训练台，`/`、`aspire.js` 返回 `HTTP 200`，`/api/aspire/real/overview` 返回 `meshes=['foam_cube_55mm']` 且 `sam.health.ok=True`（`354.2 MiB` VRAM）；
+  - **未验证项**：尚未在真实浏览器人工点击上传新 Mesh 文件，也尚未在真机垫高托盘场景下实跑一轮抓放。
+
 ## 2026-12-21 · 17:12 本机 TITAN X 部署 SAM2.1-base-plus + 移植 3D Mesh ICP 感知与修复 top_z 日志歧义
 
 - **本机 GPU 环境与 SAM2.1 部署**：

@@ -1297,6 +1297,7 @@
       renderCalibration(data.calibration, data.snapshot);
       renderRealJob(data.job || {status:"idle"});
       renderMemory(data.memory || [], data.memory_changelog || []);
+      renderMeshesAndSam(data.meshes || [], data.sam || {});
 
       const prev = preferredRunId || realRunsSelect.value;
       const runList = data.runs || [];
@@ -1595,6 +1596,174 @@
         memMsg.textContent = "已作为人工铁律保存（默认已验证且对大模型只读保护）。";
       } catch (err) {
         memMsg.textContent = err.message;
+      }
+    };
+  }
+
+  // --- 3D Mesh 资产库 & 本地/远端 SAM2 分割服务 ---
+  const meshSummaryBadge = $("aspire-mesh-summary-badge");
+  const meshListEl = $("aspire-mesh-list");
+  const meshForm = $("aspire-mesh-form");
+  const meshFileInput = $("aspire-mesh-file");
+  const meshIdInput = $("aspire-mesh-id");
+  const meshNameInput = $("aspire-mesh-name");
+  const meshUnitSelect = $("aspire-mesh-unit");
+  const meshGzInput = $("aspire-mesh-gz");
+  const meshDescInput = $("aspire-mesh-desc");
+  const meshMsg = $("aspire-mesh-msg");
+  const samHealthBadge = $("aspire-sam-health-badge");
+  const samUrlInput = $("aspire-sam-url");
+  const samEnabledInput = $("aspire-sam-enabled");
+  const samSaveBtn = $("aspire-sam-save");
+  const samTestBtn = $("aspire-sam-test");
+  const samMsg = $("aspire-sam-msg");
+
+  function renderSamHealth(health) {
+    if (!samHealthBadge) return;
+    if (!health) {
+      samHealthBadge.textContent = "SAM2 未检测";
+      samHealthBadge.dataset.tone = "";
+      return;
+    }
+    if (health.ok) {
+      const vram = health.vram_mb != null ? ` · ${health.vram_mb} MiB` : "";
+      const lat = health.latency_ms != null ? ` · ${health.latency_ms} ms` : "";
+      samHealthBadge.textContent = `SAM2 在线${vram}${lat}`;
+      samHealthBadge.dataset.tone = "ok";
+    } else {
+      samHealthBadge.textContent = "SAM2 离线";
+      samHealthBadge.dataset.tone = "warn";
+    }
+  }
+
+  function renderMeshesAndSam(meshes, samInfo) {
+    if (meshSummaryBadge) {
+      const samTag = samInfo?.health?.ok ? " · SAM2 在线" : "";
+      meshSummaryBadge.textContent = `${meshes.length} 个 3D Mesh${samTag}`;
+      meshSummaryBadge.dataset.tone = meshes.length ? "ok" : "";
+    }
+    if (samInfo?.config) {
+      if (samUrlInput && !samUrlInput.value) samUrlInput.value = samInfo.config.base_url || "";
+      if (samEnabledInput) samEnabledInput.checked = Boolean(samInfo.config.enabled);
+    }
+    if (samInfo?.health) renderSamHealth(samInfo.health);
+
+    if (!meshListEl) return;
+    if (!meshes.length) {
+      const p = document.createElement("p");
+      p.textContent = "暂无 3D Mesh，请在右侧导入 .obj / .stl / .ply 文件。";
+      meshListEl.replaceChildren(p);
+      return;
+    }
+    meshListEl.replaceChildren(...meshes.map(m => {
+      const item = document.createElement("div");
+      item.className = "aspire-model-item";
+      const head = document.createElement("div");
+      head.className = "aspire-model-item-head";
+      const title = document.createElement("strong");
+      title.textContent = `${m.display_name || m.id} (${m.id})`;
+      const badge = document.createElement("span");
+      badge.className = "aspire-badge";
+      badge.textContent = m.graspable_width_ok ? "可抓取尺寸" : "偏宽需注意";
+      badge.dataset.tone = m.graspable_width_ok ? "ok" : "warn";
+      head.append(title, badge);
+
+      const sz = (m.size_xyz_m || [0, 0, 0]).map(v => Math.round(Number(v) * 1000));
+      const gz = Number((m.grasp_local_xyz || [0, 0, 0.02])[2] * 100).toFixed(1);
+      const meta = document.createElement("div");
+      meta.className = "aspire-model-item-meta";
+      meta.textContent = `尺寸 ${sz[0]}×${sz[1]}×${sz[2]} mm · 抓取高 ${gz} cm · 顶点 ${m.vertex_count || 0}${m.description ? " · " + m.description : ""}`;
+
+      const row = document.createElement("div");
+      row.className = "row";
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "ghost";
+      del.style.padding = "4px 9px";
+      del.style.fontSize = "12px";
+      del.textContent = "删除";
+      del.onclick = async () => {
+        try {
+          const res = await api("/api/aspire/real/meshes/delete", {id: m.id});
+          renderMeshesAndSam(res.meshes || [], null);
+          if (meshMsg) meshMsg.textContent = `已删除 Mesh「${m.id}」。`;
+        } catch (err) {
+          if (meshMsg) meshMsg.textContent = err.message;
+        }
+      };
+      row.append(del);
+      item.append(head, meta, row);
+      return item;
+    }));
+  }
+
+  if (meshForm) {
+    meshForm.onsubmit = async ev => {
+      ev.preventDefault();
+      const file = meshFileInput?.files?.[0];
+      if (!file) {
+        if (meshMsg) meshMsg.textContent = "请先选择 .obj / .stl / .ply 文件。";
+        return;
+      }
+      if (meshMsg) meshMsg.textContent = `正在解析并导入 ${file.name}…`;
+      try {
+        const buf = await file.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let bin = "";
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        }
+        const res = await api("/api/aspire/real/meshes/upload", {
+          filename: file.name,
+          name: meshIdInput?.value.trim() || "",
+          display_name: meshNameInput?.value.trim() || "",
+          unit_scale: meshUnitSelect?.value || "auto",
+          grasp_z_above_bottom_m: meshGzInput?.value || "",
+          description: meshDescInput?.value.trim() || "",
+          content_b64: btoa(bin),
+        });
+        renderMeshesAndSam(res.meshes || [], null);
+        meshForm.reset();
+        if (meshMsg) meshMsg.textContent = `导入成功！ID：${res.mesh?.id}（尺寸 ${(res.mesh?.size_xyz_m || []).map(v => Math.round(v * 1000)).join("×")} mm）。`;
+      } catch (err) {
+        if (meshMsg) meshMsg.textContent = "导入失败：" + err.message;
+      }
+    };
+  }
+
+  if (samSaveBtn) {
+    samSaveBtn.onclick = async () => {
+      if (samMsg) samMsg.textContent = "正在保存并测试 SAM2 连通性…";
+      try {
+        const res = await api("/api/aspire/real/sam/config", {
+          base_url: samUrlInput?.value.trim() || "",
+          enabled: Boolean(samEnabledInput?.checked),
+        });
+        renderSamHealth(res.health);
+        if (samMsg) {
+          samMsg.textContent = res.health?.ok
+            ? `已保存并连通！模型 ${res.health.model} (${res.health.device}, VRAM ${res.health.vram_mb} MiB, ${res.health.latency_ms} ms)`
+            : `已保存配置，当前探测未连通：${res.health?.error || "未知"}`;
+        }
+      } catch (err) {
+        if (samMsg) samMsg.textContent = err.message;
+      }
+    };
+  }
+
+  if (samTestBtn) {
+    samTestBtn.onclick = async () => {
+      if (samMsg) samMsg.textContent = "正在测活 /healthz…";
+      try {
+        const res = await api("/api/aspire/real/sam/test", {base_url: samUrlInput?.value.trim() || ""});
+        renderSamHealth(res.health);
+        if (samMsg) {
+          samMsg.textContent = res.health?.ok
+            ? `SAM2 在线：${res.health.model} · VRAM ${res.health.vram_mb} MiB · 延迟 ${res.health.latency_ms} ms`
+            : `SAM2 未连通：${res.health?.error || "无响应"}`;
+        }
+      } catch (err) {
+        if (samMsg) samMsg.textContent = err.message;
       }
     };
   }

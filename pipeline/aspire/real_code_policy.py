@@ -595,9 +595,12 @@ class GuardedPolicyCompiler:
         self.last_mesh_pose = res
         src_tag = "SAM2" if res.get("used_sam") else "本地深度回退"
         gxyz = res["grasp_xyz"]
+        sup_z = res.get("support_z_m")
+        abv_tbl = float(res.get("above_table_m") or 0.0)
+        elev_note = f", support_z={float(sup_z):.4f}m(高出桌面+{abv_tbl:.3f}m)" if (sup_z is not None and abv_tbl > 0.015) else ""
         self.log(
             f"Mesh配准[{res['mesh_id']}] ({src_tag}): grasp_base={[round(float(x), 4) for x in gxyz]} "
-            f"(高于桌面 +{float(gxyz[2]) - self.table_z_m:.3f}m, table_z={self.table_z_m:.4f}m, "
+            f"(高于桌面 +{float(gxyz[2]) - self.table_z_m:.3f}m, table_z={self.table_z_m:.4f}m{elev_note}, "
             f"yaw={res['yaw_deg']}°, rmse={res['fit_rmse_mm']}mm, inlier={res['inlier_ratio']})"
         )
         return [float(v) for v in gxyz]

@@ -946,11 +946,29 @@ def _select_key_step_frames(step_frames: list[dict[str, Any]], max_keep: int = 7
     return [step_frames[i] for i in sorted(picked)[:max_keep]]
 
 
+def _load_grid_font(size: int = 14):
+    from PIL import ImageFont
+
+    for cand in (
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+        str(Path.home() / ".local/share/fonts/MiSans/MiSans-Medium.ttf"),
+    ):
+        if Path(cand).is_file():
+            try:
+                return ImageFont.truetype(cand, size=size)
+            except OSError:
+                continue
+    return ImageFont.load_default()
+
+
 def stitch_execution_photos(exec_dir: Path, snaps_b64: dict[str, Any], arm: str) -> dict[str, str]:
     """将下位机回传的 base64 快照落盘、头部图转正 180° 并拼装过程全景图（L2 按真实步骤名动态贴标签，绝不错位或覆盖抓取腕图）。"""
     exec_dir.mkdir(parents=True, exist_ok=True)
     saved: dict[str, str] = {}
     tiles: list[Image.Image] = []
+    title_font = _load_grid_font(14)
 
     def _save_and_tile(b64_str: str, raw_name: str, out_name: str, title: str, rot180: bool, save_key: str) -> None:
         raw_path = exec_dir / raw_name
@@ -963,8 +981,8 @@ def stitch_execution_photos(exec_dir: Path, snaps_b64: dict[str, Any], arm: str)
         saved[save_key] = str(out_path)
         tile = im.resize((480, 360))
         dr = ImageDraw.Draw(tile)
-        dr.rectangle([0, 0, 360, 26], fill=(0, 0, 0))
-        dr.text((8, 6), title[:44], fill=(100, 250, 170))
+        dr.rectangle([0, 0, 440, 26], fill=(0, 0, 0))
+        dr.text((8, 4), title[:44], fill=(100, 250, 170), font=title_font)
         tiles.append(tile)
 
     step_frames = snaps_b64.get("step_frames")

@@ -451,7 +451,7 @@ def align_mesh_to_point_cloud(
     cam_origin_base: np.ndarray,
     grasp_local_xyz: list[float] | tuple[float, float, float],
 ) -> dict[str, Any]:
-    """在桌平面约束 (z_bottom = table_z_m) 上，用可见表面点做 SE(2) 粗搜 + 20 步修剪 ICP 配准。"""
+    """自适应支撑面高度 SE(2)+z + 全向 15° 粗搜 + Top-4 多初值修剪 ICP 配准。"""
     if len(obs_points) < 10:
         raise ValueError("观测物体有效 3D 点云不足（< 10 点），无法配准 Mesh")
 
@@ -461,6 +461,17 @@ def align_mesh_to_point_cloud(
         obs = obs_points[::step][:400].astype(np.float64)
     else:
         obs = obs_points.astype(np.float64)
+
+    # 自适应支撑面高度 z_bottom：桌面物体吸回 table_z_m，放在托盘/高台上的物体自动采用 top_z - mesh_h
+    mesh_z_min = float(mesh_points[:, 2].min())
+    mesh_z_max = float(mesh_points[:, 2].max())
+    mesh_h = max(0.005, mesh_z_max - mesh_z_min)
+    obs_top_z = float(np.percentile(obs[:, 2], 95))
+    est_support_z = obs_top_z - mesh_h
+    if est_support_z > table_z_m + 0.018:
+        support_z_m = est_support_z
+    else:
+        support_z_m = float(table_z_m)
 
     obs_med_xy = np.median(obs[:, :2], axis=0)
     # 沿相机到物体的视线方向做初始粗偏移（补偿只看到前表面）
@@ -473,80 +484,91 @@ def align_mesh_to_point_cloud(
     def _visible_mesh_pts(tx: float, ty: float, yaw: float) -> np.ndarray:
         c, s = math.cos(yaw), math.sin(yaw)
         rot = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
-        pts_w = mesh_points @ rot.T + np.array([tx, ty, table_z_m], dtype=np.float64)
+        pts_w = mesh_points @ rot.T + np.array([tx, ty, support_z_m], dtype=np.float64)
         nrm_w = mesh_normals @ rot.T
         to_cam = cam_origin_base[None, :] - pts_w
         # 只保留朝向相机的可见半球面与顶面点，避免背面点拉偏配准中心
         vis = (np.sum(nrm_w * to_cam, axis=1) > -0.05) | (nrm_w[:, 2] > 0.35)
         return pts_w[vis] if int(vis.sum()) >= 40 else pts_w
 
-    # 1) 粗搜 yaw（0..180° 每 15°）找最佳初值
-    best_yaw = 0.0
-    best_err = 1e9
-    for deg in range(0, 180, 15):
-        yaw = math.radians(deg)
-        vis_pts = _visible_mesh_pts(float(init_xy[0]), float(init_xy[1]), yaw)
+    # 1) 全向 360° 粗搜 yaw（每 15° 共 24 档），选出 Top-4 候选初值防止局部极小（如正方体 45° 陷阱）
+    coarse_scores: list[tuple[float, float]] = []
+    for deg in range(0, 360, 15):
+        yaw_c = math.radians(deg)
+        vis_pts = _visible_mesh_pts(float(init_xy[0]), float(init_xy[1]), yaw_c)
         tree = cKDTree(vis_pts)
         dists, _ = tree.query(obs, k=1)
         trim = np.sort(dists)[: max(8, int(len(dists) * 0.8))]
-        err = float(np.mean(trim))
-        if err < best_err:
-            best_err = err
-            best_yaw = yaw
+        coarse_scores.append((float(np.mean(trim)), yaw_c))
+    coarse_scores.sort(key=lambda pair: pair[0])
 
-    # 2) 20 步 SE(2) 修剪 ICP 精配准 (tx, ty, yaw)
-    tx, ty, yaw = float(init_xy[0]), float(init_xy[1]), float(best_yaw)
-    final_rmse = best_err
-    inlier_ratio = 0.0
-
-    for _ in range(20):
-        vis_pts = _visible_mesh_pts(tx, ty, yaw)
-        tree = cKDTree(vis_pts)
-        dists, idx = tree.query(obs, k=1)
-        thresh = max(0.020, float(np.percentile(dists, 80)))
-        mask_in = dists <= thresh
-        if int(mask_in.sum()) < 8:
+    seed_yaws: list[float] = []
+    for _err, yaw_c in coarse_scores:
+        if all(abs(((yaw_c - y0 + math.pi) % (2.0 * math.pi)) - math.pi) >= math.radians(25.0) for y0 in seed_yaws):
+            seed_yaws.append(yaw_c)
+        if len(seed_yaws) >= 4:
             break
-        src_m = vis_pts[idx[mask_in]]
-        dst_o = obs[mask_in]
-        # 2D 刚体增量（平面内旋转+平移），将 Mesh 拉向观测点云
-        c_src = src_m[:, :2].mean(axis=0)
-        c_dst = dst_o[:, :2].mean(axis=0)
-        p_s = src_m[:, :2] - c_src
-        p_d = dst_o[:, :2] - c_dst
-        cov = p_s.T @ p_d
-        u_mat, _, vt_mat = np.linalg.svd(cov)
-        r2 = vt_mat.T @ u_mat.T
-        if np.linalg.det(r2) < 0:
-            vt_mat[-1, :] *= -1
+    if not seed_yaws:
+        seed_yaws = [0.0]
+
+    def _run_icp(start_yaw: float) -> tuple[float, float, float, float, float]:
+        tx_i, ty_i, yaw_i = float(init_xy[0]), float(init_xy[1]), float(start_yaw)
+        rmse_i = 1e9
+        inlier_i = 0.0
+        for _ in range(20):
+            vis_pts = _visible_mesh_pts(tx_i, ty_i, yaw_i)
+            tree = cKDTree(vis_pts)
+            dists, idx = tree.query(obs, k=1)
+            thresh = max(0.020, float(np.percentile(dists, 80)))
+            mask_in = dists <= thresh
+            if int(mask_in.sum()) < 8:
+                break
+            src_m = vis_pts[idx[mask_in]]
+            dst_o = obs[mask_in]
+            c_src = src_m[:, :2].mean(axis=0)
+            c_dst = dst_o[:, :2].mean(axis=0)
+            p_s = src_m[:, :2] - c_src
+            p_d = dst_o[:, :2] - c_dst
+            cov = p_s.T @ p_d
+            u_mat, _, vt_mat = np.linalg.svd(cov)
             r2 = vt_mat.T @ u_mat.T
-        dyaw = math.atan2(float(r2[1, 0]), float(r2[0, 0]))
-        dyaw = max(-0.25, min(0.25, dyaw))
-        # 更新旋转中心绕当前 (tx, ty)
-        rel_c = np.array([tx, ty]) - c_src
-        c_r, s_r = math.cos(dyaw), math.sin(dyaw)
-        r_step = np.array([[c_r, -s_r], [s_r, c_r]])
-        new_t = c_dst + r_step @ rel_c
-        step_shift = float(np.hypot(new_t[0] - tx, new_t[1] - ty))
-        tx, ty = float(new_t[0]), float(new_t[1])
-        yaw = (yaw + dyaw + math.pi) % (2.0 * math.pi) - math.pi
+            if np.linalg.det(r2) < 0:
+                vt_mat[-1, :] *= -1
+                r2 = vt_mat.T @ u_mat.T
+            dyaw = math.atan2(float(r2[1, 0]), float(r2[0, 0]))
+            dyaw = max(-0.25, min(0.25, dyaw))
+            rel_c = np.array([tx_i, ty_i]) - c_src
+            c_r, s_r = math.cos(dyaw), math.sin(dyaw)
+            r_step = np.array([[c_r, -s_r], [s_r, c_r]])
+            new_t = c_dst + r_step @ rel_c
+            step_shift = float(np.hypot(new_t[0] - tx_i, new_t[1] - ty_i))
+            tx_i, ty_i = float(new_t[0]), float(new_t[1])
+            yaw_i = (yaw_i + dyaw + math.pi) % (2.0 * math.pi) - math.pi
 
-        final_rmse = float(np.sqrt(np.mean(dists[mask_in] ** 2)))
-        inlier_ratio = float(np.mean(dists <= 0.015))
-        if step_shift < 5e-4 and abs(dyaw) < 2e-3:
-            break
+            rmse_i = float(np.sqrt(np.mean(dists[mask_in] ** 2)))
+            inlier_i = float(np.mean(dists <= 0.015))
+            if step_shift < 5e-4 and abs(dyaw) < 2e-3:
+                break
+        return rmse_i, inlier_i, tx_i, ty_i, yaw_i
+
+    # 2) 从 Top-4 粗搜初值分别跑 20 步修剪 ICP，取全局最低 RMSE
+    best_fit = min((_run_icp(y0) for y0 in seed_yaws), key=lambda item: (item[0], -item[1]))
+    final_rmse, inlier_ratio, tx, ty, yaw = best_fit
 
     c, s = math.cos(yaw), math.sin(yaw)
     rot3 = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
     g_local = np.asarray(grasp_local_xyz, dtype=np.float64)
-    grasp_xyz = rot3 @ g_local + np.array([tx, ty, table_z_m], dtype=np.float64)
-    z_mid = float(0.5 * (mesh_points[:, 2].min() + mesh_points[:, 2].max()))
-    center_xyz = np.array([tx, ty, table_z_m + z_mid], dtype=np.float64)
+    grasp_xyz = rot3 @ g_local + np.array([tx, ty, support_z_m], dtype=np.float64)
+    z_mid = float(0.5 * (mesh_z_min + mesh_z_max))
+    center_xyz = np.array([tx, ty, support_z_m + z_mid], dtype=np.float64)
 
     return {
         "center_xyz": [round(float(v), 5) for v in center_xyz],
         "grasp_xyz": [round(float(v), 5) for v in grasp_xyz],
         "table_xy": [round(tx, 5), round(ty, 5)],
+        "support_z_m": round(float(support_z_m), 5),
+        "top_z_m": round(float(support_z_m + mesh_h), 5),
+        "above_table_m": round(float(support_z_m - table_z_m), 5),
         "yaw_rad": round(float(yaw), 4),
         "yaw_deg": round(float(math.degrees(yaw)), 1),
         "fit_rmse_mm": round(final_rmse * 1000.0, 2),

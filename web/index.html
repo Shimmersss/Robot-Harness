@@ -724,6 +724,65 @@
         </form>
       </div>
     </details>
+        <details class="card aspire-model-panel task-tools" id="aspire-mesh-sam-panel">
+          <summary>
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#box"/></svg> <span>3D Mesh 资产库与 SAM2 分割服务</span>
+            <span class="aspire-badge" id="aspire-mesh-summary-badge">读取中…</span>
+          </summary>
+          <div class="aspire-model-grid">
+            <div>
+              <div class="row aspire-toolbar" style="margin-bottom:8px">
+                <h3 style="margin:0;font-size:14px">已导入 3D Mesh 物体（底面归零自动归一化）</h3>
+                <span class="aspire-badge" id="aspire-sam-health-badge">SAM2 未检测</span>
+              </div>
+              <div id="aspire-mesh-list" class="aspire-model-list"></div>
+              <div class="aspire-model-form" style="margin-top:12px">
+                <h3 style="margin:0;font-size:14px">本地 / 远端 SAM2 轻量分割服务</h3>
+                <label>SAM2 服务地址（默认本机 GPU，直连绕过代理）
+                  <input id="aspire-sam-url" type="url" maxlength="200" placeholder="http://127.0.0.1:9102">
+                </label>
+                <label class="check"><input type="checkbox" id="aspire-sam-enabled" checked> 启用 SAM2 增强分割（关闭或离线时自动回退本地深度）</label>
+                <div class="row">
+                  <button type="button" class="act" id="aspire-sam-save">保存并测试连通</button>
+                  <button type="button" class="ghost" id="aspire-sam-test">仅测活 /healthz</button>
+                </div>
+                <p id="aspire-sam-msg" role="status" style="margin:0"></p>
+              </div>
+            </div>
+            <form id="aspire-mesh-form" class="aspire-model-form">
+              <h3 style="margin:0;font-size:14px">导入新的物体 3D Mesh（.obj / .stl / .ply）</h3>
+              <label>选择 3D Mesh 文件（≤ 15 MB）
+                <input id="aspire-mesh-file" type="file" accept=".obj,.stl,.ply" required>
+              </label>
+              <label>物体英文 ID（策略代码调用 `robot.locate_mesh('ID', u, v)`）
+                <input id="aspire-mesh-id" type="text" maxlength="60" placeholder="留空按文件名自动生成，如 foam_cube_50mm / bottle">
+              </label>
+              <label>显示名称
+                <input id="aspire-mesh-name" type="text" maxlength="80" placeholder="例如：橙色泡棉方块 / 矿泉水瓶 / 塑料积木">
+              </label>
+              <div class="aspire-detect-row">
+                <label style="margin:0">网格单位
+                  <select id="aspire-mesh-unit">
+                    <option value="auto" selected>自动判断（&gt;1.5 按毫米 mm 转米）</option>
+                    <option value="1.0">米（m）</option>
+                    <option value="0.001">毫米（mm → m）</option>
+                    <option value="0.01">厘米（cm → m）</option>
+                  </select>
+                </label>
+                <label style="margin:0">抓取高度（离底面 m，留空自动 45% 高）
+                  <input id="aspire-mesh-gz" type="number" step="0.002" min="0.01" max="0.35" placeholder="例如 0.022">
+                </label>
+              </div>
+              <label>备注说明（可选，发给大模型参考）
+                <input id="aspire-mesh-desc" type="text" maxlength="200" placeholder="例如：50mm 立方体泡棉块，适合三指侧捏">
+              </label>
+              <div class="row">
+                <button type="submit" class="act" id="aspire-mesh-upload-btn">导入 3D Mesh</button>
+              </div>
+              <p id="aspire-mesh-msg" role="status" style="margin:0"></p>
+            </form>
+          </div>
+        </details>
         <details class="card task-tools"><summary><svg class="icon" aria-hidden="true"><use href="/icons.svg#brain-circuit"/></svg> 任务经验<span class="aspire-badge" id="aspire-mem-count">0 条经验</span></summary><p>模型记录的经验需经实拍验证。手动补充的规则默认受只读保护。</p>
 <form id="aspire-mem-form" class="row" style="margin-top:8px">
         <input id="aspire-mem-input" type="text" maxlength="320" placeholder="也可手动补充一条人工铁律（默认已验证且对大模型只读保护）…" style="flex:1 1 320px">
