@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="/live-panel.css">
 <link rel="stylesheet" href="/data-panel.css">
 <link rel="stylesheet" href="/task-panel.css">
+<link rel="stylesheet" href="/workflow-panel.css">
 </head>
 <body>
 <div class="app">
@@ -24,6 +25,7 @@
     <button id="tab-overview" type="button" role="tab" data-tab="overview" aria-controls="overview" aria-selected="true" title="工作台"><svg class="icon" aria-hidden="true"><use href="/icons.svg#layout-dashboard"/></svg><span>工作台</span></button>
     <button id="tab-live" type="button" role="tab" data-tab="live" aria-controls="live" aria-selected="false" title="设备现场"><svg class="icon" aria-hidden="true"><use href="/icons.svg#bot"/></svg><span>设备现场</span></button>
     <button id="tab-aspire" type="button" role="tab" data-tab="aspire" aria-controls="aspire" aria-selected="false" title="自主任务"><svg class="icon" aria-hidden="true"><use href="/icons.svg#orbit"/></svg><span>自主任务</span></button>
+    <button id="tab-workflow" type="button" role="tab" data-tab="workflow" aria-controls="workflow" aria-selected="false" title="工作流编排"><svg class="icon" aria-hidden="true"><use href="/icons.svg#workflow"/></svg><span>工作流编排</span></button>
     <span class="nav-label" aria-hidden="true">采集与数据</span>
     <button id="tab-recordings" type="button" role="tab" data-tab="recordings" aria-controls="recordings" aria-selected="false" title="录制与回放"><svg class="icon" aria-hidden="true"><use href="/icons.svg#clapperboard"/></svg><span>录制与回放</span></button>
     <button id="tab-exports" type="button" role="tab" data-tab="exports" aria-controls="exports" aria-selected="false" title="导出数据"><svg class="icon" aria-hidden="true"><use href="/icons.svg#file-output"/></svg><span>导出数据</span></button>
@@ -1029,6 +1031,98 @@
         <button type="button" class="ghost" id="aspire-lightbox-close">关闭</button>
       </div>
     </dialog>
+  </section>
+
+  <section id="workflow" hidden aria-labelledby="workflow-heading">
+    <div class="page-heading">
+      <div>
+        <h2 id="workflow-heading">工作流编排</h2>
+        <p>Dify 风格可视化编排具身感知、多模型规划、3D Mesh ICP、人工闸门与安全闭环。</p>
+      </div>
+      <span class="aspire-badge" id="wf-run-badge">空闲</span>
+    </div>
+
+    <div class="card wf-topbar">
+      <div class="wf-topbar-left">
+        <select id="wf-select" aria-label="选择工作流或模板"></select>
+        <input id="wf-name-input" type="text" maxlength="80" placeholder="工作流名称" aria-label="工作流名称">
+        <button type="button" class="ghost" id="wf-btn-save"><svg class="icon" aria-hidden="true"><use href="/icons.svg#check"/></svg> 保存</button>
+        <button type="button" class="ghost" id="wf-btn-clone"><svg class="icon" aria-hidden="true"><use href="/icons.svg#copy"/></svg> 复制</button>
+        <button type="button" class="ghost" id="wf-btn-delete" disabled>删除</button>
+        <button type="button" class="ghost" id="wf-btn-layout">自动排版</button>
+        <button type="button" class="ghost" id="wf-btn-validate">校验</button>
+      </div>
+      <div class="wf-topbar-right">
+        <button type="button" class="ghost" id="wf-btn-export"><svg class="icon" aria-hidden="true"><use href="/icons.svg#download"/></svg> 导出</button>
+        <label class="ghost" style="display:inline-flex;align-items:center;gap:5px;padding:6px 10px;border-radius:8px;border:1px solid var(--line);cursor:pointer;font-size:13px;margin:0">
+          <svg class="icon" aria-hidden="true"><use href="/icons.svg#cloud-upload"/></svg> 导入
+          <input id="wf-import-file" type="file" accept=".json" hidden>
+        </label>
+        <button type="button" class="act" id="wf-btn-dry-run"><svg class="icon" aria-hidden="true"><use href="/icons.svg#play"/></svg> 预演运行</button>
+        <button type="button" class="ghost" id="wf-btn-live-run">真机运行</button>
+        <button type="button" class="ghost" id="wf-btn-stop" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#square"/></svg> 停止</button>
+      </div>
+    </div>
+
+    <div class="wf-status-strip">
+      <p id="wf-status-msg" class="wf-status-msg" role="status">正在初始化可视化工作流引擎…</p>
+      <span style="font-size:12px;color:var(--muted)">安全内核：预演模式不驱动真机 · 单节点试跑自动复用历史上下文</span>
+    </div>
+
+    <div class="wf-studio">
+      <aside class="card wf-palette" aria-label="节点库与运行历史">
+        <h3 style="margin:0;font-size:14px">原子节点库（点击或拖入）</h3>
+        <div id="wf-palette-list" class="wf-palette-scroll"></div>
+        <div class="wf-runs-box">
+          <label for="wf-runs-select">运行记录 / 单节点试跑上下文</label>
+          <select id="wf-runs-select" aria-label="历史工作流运行记录"><option value="">暂无运行记录</option></select>
+        </div>
+      </aside>
+
+      <div class="wf-canvas-shell" id="wf-canvas-shell" aria-label="工作流可视化画布">
+        <div class="wf-gate-banner" id="wf-gate-banner" hidden>
+          <div class="wf-gate-head">
+            <strong id="wf-gate-title">等待人工确认</strong>
+            <span class="aspire-badge" data-tone="warn">人工闸门暂停中</span>
+          </div>
+          <div class="wf-gate-preview">
+            <img id="wf-gate-img" alt="审批预览图" hidden>
+            <div style="flex:1;display:grid;gap:8px">
+              <p id="wf-gate-summary" style="margin:0;font-size:13px;color:#78350f"></p>
+              <input id="wf-gate-guidance" type="text" maxlength="300" placeholder="可选：输入补充引导语（驳回时会注入给上游大模型）" style="margin:0">
+              <div class="row">
+                <button type="button" class="act" id="wf-gate-approve">放行继续 (Approve)</button>
+                <button type="button" class="ghost" id="wf-gate-reject">驳回重写 (Reject)</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="wf-viewport" id="wf-viewport">
+          <svg class="wf-edges-svg" id="wf-edges-svg"></svg>
+          <div id="wf-nodes-layer"></div>
+        </div>
+
+        <div class="wf-canvas-hud">
+          <button type="button" class="ghost" id="wf-zoom-out" title="缩小"><svg class="icon" aria-hidden="true"><use href="/icons.svg#zoom-out"/></svg></button>
+          <span id="wf-zoom-label">92%</span>
+          <button type="button" class="ghost" id="wf-zoom-in" title="放大"><svg class="icon" aria-hidden="true"><use href="/icons.svg#zoom-in"/></svg></button>
+          <button type="button" class="ghost" id="wf-zoom-fit" title="适配画布">适配视野</button>
+        </div>
+      </div>
+
+      <aside class="card wf-inspector" aria-label="节点属性与输出检查器">
+        <div class="wf-insp-tabs" role="tablist">
+          <button type="button" role="tab" id="wf-tab-config" aria-selected="true">节点配置</button>
+          <button type="button" role="tab" id="wf-tab-output" aria-selected="false">输出与预览</button>
+        </div>
+        <div id="wf-insp-body" class="wf-insp-body"></div>
+        <div class="wf-insp-foot">
+          <button type="button" class="act" id="wf-btn-test-node" disabled>仅试跑此节点</button>
+          <button type="button" class="ghost" id="wf-btn-del-node" disabled>删除节点</button>
+        </div>
+      </aside>
+    </div>
   </section>
 
   <section id="train" hidden>
@@ -2037,6 +2131,7 @@ window.addEventListener("hashchange", () => {
 </dialog>
 <script src="/robot.js" defer></script>
 <script src="/aspire.js" defer></script>
+<script src="/workflow.js" defer></script>
 <script src="/workbench.js" defer></script>
 <script type="module" src="/pose.js"></script>
 </body>

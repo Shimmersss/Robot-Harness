@@ -1,5 +1,22 @@
 # WORKLOG
 
+## 2026-12-21 · 18:06 落地 Dify 风格具身工作流编排器（Embodied Workflow Studio Phase 1 + 2）
+
+- **Phase 1：后端工作流引擎、13 类原子节点库与 4 套内置模板（[pipeline/workflow/](pipeline/workflow/)）**：
+  - [schema.py](pipeline/workflow/schema.py)：实现 `workflow_v1` IR 静态校验、保留类型的 `{{node_id.field}}` / `{{sys.*}}` 变量插值解析，以及无 `eval` 的安全条件求值器；
+  - [nodes.py](pipeline/workflow/nodes.py)：封装 13 类具身原子节点（`start`、`capture_rgbd`、`sam2_segment`、`mesh_icp`、`vlm_plan`、`vlm_judge`、`code_compile`、`human_gate`、`robot_execute`、`recalibrate`、`memory_reflect`、`if_else`、`loop_control`），支持大模型节点独立选择 API Profile / 模型 ID / Thinking Effort，以及任意真机执行节点共享 `dry_run` 与物理安全不变量；
+  - [engine.py](pipeline/workflow/engine.py) & [store.py](pipeline/workflow/store.py)：实现 DAG + 受控回边调度、全局步数熔断器、`human_gate` 异步暂停/审批唤醒、单节点试跑（复用历史上下文）与每步实时落盘 `trace.json`；
+  - [templates.py](pipeline/workflow/templates.py)：内置 4 套开箱模板（`标准 L2 自主抓放闭环`、`SAM2 + Mesh 精定位 → 人工确认 → 真机执行`、`双模型异构协作`、`纯离线感知调试流`）；
+  - [web/workflow_api.py](web/workflow_api.py) & [web/server.py](web/server.py)：挂载 `/api/workflow/{catalog,get,save,delete,validate,run,test_node,run_status,resume_gate,stop,image}` REST 路由，并在 [web/preview_ui.py](web/preview_ui.py) 注册新前端静态资源。
+- **Phase 2：零构建 Dify 风格可视化画布前端（[web/workflow.js](web/workflow.js)、[web/workflow-panel.css](web/workflow-panel.css)、[web/index.html](web/index.html)）**：
+  - 在侧边栏新增独立「工作流编排」Tab，实现三栏 Studio 布局（左栏节点库与历史运行回放、中栏支持平移/缩放/拖放/SVG 贝塞尔连线/自动排版/实时节点状态高亮与人工审批浮窗的无限画布、右栏节点表单 + Dify 风格上游变量插入器 + 图文输出预览 +「仅试跑此节点」按钮）。
+- **验证结果（零真机动作，全部实测通过）**：
+  - **语法与全量回归单测**：`node --check web/workflow.js web/aspire.js`、`py_compile`、`pytest pipeline/workflow/test_workflow_engine.py web/test_preview_ui.py web/test_aspire_snapshot.py pipeline/aspire/test_real_agent_loop.py` 共 **`54 passed in 12.88s`**（涵盖 4 套模板校验、变量解析、回环重写、人工闸门暂停唤醒、无守卫死循环熔断、单节点试跑与预览页 HTML/SVG 完整性检查）；
+  - **真实 RGB-D + 本机 TITAN X SAM2 端到端联调（8765 + 9102 在线）**：通过 `POST /api/workflow/run` 完整跑通内置模板 `tpl_offline_perception_debug`（读取今日 `web_20261221_172732_live/round_02` 真实 RGB-D）：
+    - 5 个节点全部 `ok`：`start_1` → `cap_1`（`table_z=0.1364 m`）→ `sam_1`（本机 `sam2.1-hiera-base-plus`，`score=0.9509`，`1446 px`）→ `mesh_1`（`foam_cube_55mm`，`yaw=-84.3°`，`rmse=4.09 mm`，`inlier=0.995`，`360.5 ms`）→ `check_rmse`（`4.09 < 6.0 → true`）；
+    - 验证 `POST /api/workflow/test_node` 复用 `seed_run_id` 单节点试跑通过，`/api/workflow/image` 返回 SAM2 掩码叠加图（`49985 bytes`）与 Mesh ICP 预览图（`54619 bytes`）均 `HTTP 200`；
+  - **未验证项**：Phase 3 尚未在真机上以 `dry_run=false` 跑通「SAM2 + Mesh → 人工确认闸门 → 真机执行」闭环，也尚未在真实浏览器人工拖拽连线交互体验。
+
 ## 2026-12-21 · 17:52 升级 3D Mesh ICP（SE(2)+z + 多起点防局部极小）、修复中文网格乱码与补齐前端面板
 
 - **1. 升级 [mesh_objects.py](pipeline/aspire/mesh_objects.py) ICP 与 [real_code_policy.py](pipeline/aspire/real_code_policy.py) 日志**：

@@ -28,7 +28,7 @@ if not __package__:
     sys.path.insert(0, str(ROOT))
 
 from web import (aspire_preview, aspire_real, aspire_workspace, episodes, live, pipeline_status, replay_diagnostics,
-                 robot_control, robot_ssh, training_remote, training_view)
+                 robot_control, robot_ssh, training_remote, training_view, workflow_api)
 from pipeline.aspire import agent_api as aspire_agent_api
 from pipeline.aspire import prompt_store as aspire_prompts
 from pipeline.convert.export_dataset import ExportError, write_grip, write_groot, write_lerobot
@@ -530,9 +530,9 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path == "/assets/kuavo-4-pro.png":
                 image = ROOT / "docs/kuavo-basic/official/assets/kuavo_4pro-cf84d43f1c370666c6e810d2807ae3e4.png"
                 self.send_data(image.read_bytes(), "image/png")
-            elif url.path in ("/recordings.js", "/exports.js", "/live.js", "/robot.js", "/pose.js", "/pipeline.js", "/aspire.js", "/workbench.js"):
+            elif url.path in ("/recordings.js", "/exports.js", "/live.js", "/robot.js", "/pose.js", "/pipeline.js", "/aspire.js", "/workbench.js", "/workflow.js"):
                 self.send_data((WEB / url.path[1:]).read_bytes(), "text/javascript; charset=utf-8")
-            elif url.path in ("/workbench.css", "/data-panel.css", "/live-panel.css", "/task-panel.css"):
+            elif url.path in ("/workbench.css", "/data-panel.css", "/live-panel.css", "/task-panel.css", "/workflow-panel.css"):
                 self.send_data((WEB / url.path[1:]).read_bytes(), "text/css; charset=utf-8")
             elif url.path == "/icons.svg":
                 self.send_data((WEB / "icons.svg").read_bytes(), "image/svg+xml")
@@ -592,6 +592,29 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_json({"error": str(exc)}, 404)
             elif url.path == "/api/aspire/prompts":
                 self.send_json(aspire_prompts.list_prompts(ASPIRE_PROMPT_STORE))
+            elif url.path == "/api/workflow/catalog":
+                self.send_json(workflow_api.catalog(ROOT))
+            elif url.path == "/api/workflow/get":
+                wf_id = parse_qs(url.query).get("id", [""])[0]
+                try:
+                    self.send_json({"workflow": workflow_api.get_workflow(ROOT, wf_id)})
+                except FileNotFoundError as exc:
+                    self.send_json({"error": str(exc)}, 404)
+            elif url.path == "/api/workflow/run_status":
+                rid = parse_qs(url.query).get("run_id", [""])[0]
+                try:
+                    self.send_json(workflow_api.get_run_status(ROOT, rid))
+                except FileNotFoundError as exc:
+                    self.send_json({"error": str(exc)}, 404)
+            elif url.path == "/api/workflow/image":
+                query = parse_qs(url.query)
+                rid = query.get("run_id", [""])[0]
+                p = query.get("path", [""])[0]
+                try:
+                    payload, mime = workflow_api.read_run_image(ROOT, rid, p)
+                    self.send_data(payload, mime)
+                except FileNotFoundError as exc:
+                    self.send_json({"error": str(exc)}, 404)
             elif url.path == "/api/aspire/real/image":
                 query = parse_qs(url.query)
                 run_id = query.get("run", [""])[0]
@@ -744,18 +767,38 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"error": "只接受 JSON 请求"}, 415)
         try:
             length = int(self.headers.get("Content-Length") or 0)
-            max_json = 20 * 1024 * 1024 if url.path == "/api/aspire/real/meshes/upload" else 64 * 1024
+            max_json = 20 * 1024 * 1024 if url.path == "/api/aspire/real/meshes/upload" else (1024 * 1024 if url.path.startswith("/api/workflow/") else 64 * 1024)
             if not 0 <= length <= max_json:
                 return self.send_json({"error": "JSON 请求体过大或长度无效"}, 413)
             body = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(body, dict):
                 raise BadRequest("请求格式错误")
             cfg = load_config()
-            if url.path.startswith(("/api/robot/", "/api/training/", "/api/aspire/")) or url.path == "/api/storage":
+            if url.path.startswith(("/api/robot/", "/api/training/", "/api/aspire/", "/api/workflow/")) or url.path == "/api/storage":
                 if self.client_address[0] not in ("127.0.0.1", "::1") or not re.fullmatch(
                     r"(?:127[.]0[.]0[.]1|localhost|\[::1\])(?::[0-9]+)?", self.headers.get("Host", ""),
                 ):
                     return self.send_json({"error": "此设置仅在本机页面可用"}, 403)
+            if url.path.startswith("/api/workflow/"):
+                selected, _ = live.feed.connection()
+                try:
+                    if url.path == "/api/workflow/save":
+                        return self.send_json(workflow_api.save_workflow(ROOT, body))
+                    if url.path == "/api/workflow/delete":
+                        return self.send_json(workflow_api.delete_workflow(ROOT, body.get("id", "")))
+                    if url.path == "/api/workflow/validate":
+                        return self.send_json(workflow_api.validate_workflow_def(body))
+                    if url.path == "/api/workflow/run":
+                        return self.send_json(workflow_api.start_workflow_run(ROOT, selected, body), 202)
+                    if url.path == "/api/workflow/test_node":
+                        return self.send_json(workflow_api.test_node_run(ROOT, selected, body))
+                    if url.path == "/api/workflow/resume_gate":
+                        return self.send_json(workflow_api.resume_human_gate(body))
+                    if url.path == "/api/workflow/stop":
+                        return self.send_json(workflow_api.stop_workflow_run(body))
+                    return self.send_json({"error": "未找到"}, 404)
+                except (ValueError, RuntimeError, FileNotFoundError) as exc:
+                    return self.send_json({"error": str(exc)}, 422)
             if url.path == "/api/aspire/start":
                 try:
                     task = aspire_workspace.launch(ROOT, body.get("mode", ""), body.get("use_model") is True)

@@ -30,11 +30,13 @@ ASSETS = {
             "exports.js",
             "live.js",
             "workbench.js",
+            "workflow.js",
             "workbench.css",
             "icons.svg",
             "live-panel.css",
             "data-panel.css",
             "task-panel.css",
+            "workflow-panel.css",
         )
     },
 }
