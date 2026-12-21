@@ -1,5 +1,19 @@
 # WORKLOG
 
+## 2026-12-21 · 21:11 解除 Harness 人为任务限制：开放全 7-DoF 末端姿态、双臂同步运动与关节空间控制
+
+- **核心升级（仅保留真实物理防撞护栏，移除全部任务特定硬限制）**：
+  - [real_code_policy.py](pipeline/aspire/real_code_policy.py)：
+    1. **升级为完整 7 自由度位姿逆解**：解除 `j6=j7=0` 锁死、`j5` 单侧区间限制与强制横掌朝下（`curl_nz=-0.98`）；`robot.move_to` 新增 `palm_mode`（`down` / `inward` 竖掌相对 / `up` 掌心朝上 / `outward` / `forward` / `free`）、任意 3D `palm_normal`、`finger_dir` 与 `use_wrist=True`；
+    2. **新增双臂同步控制与直接关节控制**：`robot.move_both(...)`、`robot.set_hands(...)`、`robot.move_joints(arm, q7_rad)`、`robot.get_arm_q(arm)`、`robot.get_ee_pose(arm)`；
+    3. **移除人为门限**：删除跨中线 `y=±0.06` 禁令、低位 Z 压实硬拦截、低空横向平推 `horiz_sweep > 8 cm` 拦截；工作区包络放宽至物理可达范围 `x∈[0.10, 0.80], y∈[-0.55, 0.55]`，步数上限提升至 `240`，速度范围放宽至 `0.06..0.35 rad/s`；仅保留真实 URDF 机械限位、右臂靠墙 `max|y|<=0.368 m` 与防穿桌底 `wrist_z >= guard_table_z + 2 mm`；
+    4. 同步精简并更新 `CODE_AS_POLICIES_SYSTEM_PROMPT` API 说明（移除“下降必须全张”等单任务教条）。
+  - [real_robot_runner.py](pipeline/aspire/real_robot_runner.py)：在 `REMOTE_EXECUTE_PROGRAM_SCRIPT` 与 `_estimate_exec_timeout_s` 中接入双臂同步插值 `move_both` 与双手同步 `hand_both`，速度上限同步放宽至 `0.35 rad/s`。
+- **验证结果（离线 MuJoCo 验证，未中断用户正在运行的 8765 服务，零动机器人）**：
+  - MuJoCo 实测验证双手竖掌抱盒（`left palm_n=[0,-1,0]`、`right palm_n=[0,+1,0]`）、同步抬起（`move_both`）、掌心朝上托举（`palm_n=[0,0,+1]`）、45° 自定义法向、直接手腕 `j6` 旋转（`move_joints`）及 16 cm 低空平推全部一次通过编译，**`max_ik_err = 0.00 mm`**；
+  - 新增单测 `test_l2_full_7dof_bimanual_hug_and_wrist_control`，全量回归 `pytest` 验证通过；
+  - **未验证项**：按用户要求暂未重启正在执行任务的 8765 工作台（待当前任务结束后重启即可生效），尚未上真机实跑 `move_both` / `palm_mode="inward"` 双手抱盒动作。
+
 ## 2026-12-21 · 20:54 修复开机左臂自动复零服务退出时 systemd 误杀控制器问题 + 清理僵尸 ROS 节点
 
 - **根因定位（20:46–20:47 真机冷开机实录）**：

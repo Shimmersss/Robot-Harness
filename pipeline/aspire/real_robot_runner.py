@@ -522,7 +522,7 @@ try:
         if stype == "move":
             a = st["arm"]
             tgt = list(q_start[a]) if tag == "rest" else [float(v) for v in st["q"]]
-            spd = max(0.06, min(0.24, float(st.get("speed_rad_s", 0.16))))
+            spd = max(0.06, min(0.35, float(st.get("speed_rad_s", 0.16))))
             max_step = spd / RATE_HZ
             q0 = list(cur_q[a])
             dist = max_diff(q0, tgt)
@@ -596,6 +596,92 @@ try:
                 if not grasp_wrist_locked and "at_grasp_wrist" not in snaps and wrist_jpg(a):
                     snaps["at_grasp_wrist"] = base64.b64encode(wrist_jpg(a)).decode("ascii")
                     snaps["at_grasp_wrist_tag"] = f"{a}:{tag}"
+        elif stype == "move_both":
+            tgt_l = [float(v) for v in st["q_left"]]
+            tgt_r = [float(v) for v in st["q_right"]]
+            spd = max(0.06, min(0.35, float(st.get("speed_rad_s", 0.16))))
+            max_step = spd / RATE_HZ
+            q0_l, q0_r = list(cur_q["left"]), list(cur_q["right"])
+            dist = max(max_diff(q0_l, tgt_l), max_diff(q0_r, tgt_r))
+            n_steps = max(1, int(math.ceil(dist / max_step)))
+            seg_t0 = time.time()
+            max_e = 0.0
+            for s in range(1, n_steps + 1):
+                mon.ensure_ok()
+                alpha = float(s) / float(n_steps)
+                cur_q["left"] = [x0 + alpha * (x1 - x0) for x0, x1 in zip(q0_l, tgt_l)]
+                cur_q["right"] = [x0 + alpha * (x1 - x0) for x0, x1 in zip(q0_r, tgt_r)]
+                pub_arm.publish(make_arm_msg(cur_q["left"], cur_q["right"]))
+                rate.sleep()
+                el = max_diff(mon.q_14[:7], cur_q["left"])
+                er = max_diff(mon.q_14[7:14], cur_q["right"])
+                e = max(el, er)
+                if e > max_e:
+                    max_e = e
+                if e > MAX_TRACK_ERR:
+                    raise RuntimeError(f"双臂同步步 {tag} 跟踪滞后超限 (L={el:.3f}, R={er:.3f} > {MAX_TRACK_ERR})")
+            cur_q["left"], cur_q["right"] = list(tgt_l), list(tgt_r)
+            trim_l, trim_r = [0.0] * 7, [0.0] * 7
+            settle = 0
+            end_e = 0.0
+            prev_e = 999.0
+            flat_ticks = 0
+            for _ in range(SETTLE_STEPS):
+                mon.ensure_ok()
+                act_l, act_r = mon.q_14[:7], mon.q_14[7:14]
+                if settle >= 6:
+                    for ji in range(5):
+                        if abs(act_l[ji] - tgt_l[ji]) > 0.008:
+                            trim_l[ji] = max(-0.08, min(0.08, trim_l[ji] - 0.16 * (act_l[ji] - tgt_l[ji])))
+                        if abs(act_r[ji] - tgt_r[ji]) > 0.008:
+                            trim_r[ji] = max(-0.08, min(0.08, trim_r[ji] - 0.16 * (act_r[ji] - tgt_r[ji])))
+                    cur_q["left"] = [tgt_l[ji] + trim_l[ji] for ji in range(7)]
+                    cur_q["right"] = [tgt_r[ji] + trim_r[ji] for ji in range(7)]
+                pub_arm.publish(make_arm_msg(cur_q["left"], cur_q["right"]))
+                rate.sleep()
+                end_e = max(max_diff(mon.q_14[:7], tgt_l), max_diff(mon.q_14[7:14], tgt_r))
+                settle += 1
+                if end_e <= 0.025:
+                    break
+                flat_ticks = flat_ticks + 1 if abs(end_e - prev_e) < 0.0020 else 0
+                prev_e = end_e
+                if settle >= 26 and flat_ticks >= 10:
+                    break
+            report["segments"].append({
+                "name": f"both:{tag}",
+                "dur_s": round(time.time() - seg_t0, 2),
+                "max_err": round(max_e, 4),
+                "end_err": round(end_e, 4),
+                "settle": settle,
+            })
+            if st.get("snap_camera"):
+                for _ in range(5):
+                    pub_arm.publish(make_arm_msg(cur_q["left"], cur_q["right"]))
+                    rate.sleep()
+                push_head_snap(tag, "both", is_grasp_close=False)
+        elif stype == "hand_both":
+            tgt_hl = [int(max(0, min(100, round(float(v))))) for v in st["fingers_left"]]
+            tgt_hr = [int(max(0, min(100, round(float(v))))) for v in st["fingers_right"]]
+            dur = max(0.2, min(2.5, float(st.get("duration_s", 0.8))))
+            n_steps = max(1, int(round(dur * RATE_HZ)))
+            hl0, hr0 = list(cur_h["left"]), list(cur_h["right"])
+            for s in range(1, n_steps + 1):
+                mon.ensure_ok()
+                alpha = float(s) / float(n_steps)
+                cur_h["left"] = [c0 + alpha * (c1 - c0) for c0, c1 in zip(hl0, tgt_hl)]
+                cur_h["right"] = [c0 + alpha * (c1 - c0) for c0, c1 in zip(hr0, tgt_hr)]
+                pub_hand.publish(make_hand_swapped(cur_h["left"], cur_h["right"]))
+                pub_arm.publish(make_arm_msg(cur_q["left"], cur_q["right"]))
+                rate.sleep()
+            cur_h["left"], cur_h["right"] = list(tgt_hl), list(tgt_hr)
+            for _ in range(12):
+                pub_hand.publish(make_hand_swapped(cur_h["left"], cur_h["right"]))
+                pub_arm.publish(make_arm_msg(cur_q["left"], cur_q["right"]))
+                rate.sleep()
+            report["hand_events"].append({"at": f"{tag}_L", "arm": "left", "cmd": list(cur_h["left"]), "fb": phys_hand_fb("left")})
+            report["hand_events"].append({"at": f"{tag}_R", "arm": "right", "cmd": list(cur_h["right"]), "fb": phys_hand_fb("right")})
+            if st.get("snap_camera") or is_flexion_close(tgt_hl) or is_flexion_close(tgt_hr):
+                push_head_snap(tag, "both", is_grasp_close=(is_flexion_close(tgt_hl) or is_flexion_close(tgt_hr)))
         elif stype == "hand":
             a = st["arm"]
             tgt_h = [int(max(0, min(100, round(float(v))))) for v in st["fingers"]]
@@ -629,7 +715,7 @@ try:
                     snaps["at_grasp_wrist"] = base64.b64encode(wrist_jpg(a)).decode("ascii")
                     snaps["at_grasp_wrist_tag"] = f"{a}:{tag}"
         elif stype == "wait":
-            n_steps = max(1, int(round(max(0.1, min(3.0, float(st.get("duration_s", 0.5)))) * RATE_HZ)))
+            n_steps = max(1, int(round(max(0.05, min(5.0, float(st.get("duration_s", 0.5)))) * RATE_HZ)))
             for _ in range(n_steps):
                 mon.ensure_ok()
                 pub_arm.publish(make_arm_msg(cur_q["left"], cur_q["right"]))
@@ -1147,7 +1233,7 @@ class SSHRealRobotBackend:
             if stype == "move":
                 arm = str(st.get("arm") or "right")
                 q = st.get("q")
-                spd = max(0.06, min(0.24, float(st.get("speed_rad_s", 0.16))))
+                spd = max(0.06, min(0.35, float(st.get("speed_rad_s", 0.16))))
                 if isinstance(q, list) and len(q) == 7:
                     prev = last_q.get(arm, [0.0] * 7)
                     dist = max(abs(float(a) - float(b)) for a, b in zip(prev, q))
@@ -1155,7 +1241,17 @@ class SSHRealRobotBackend:
                 else:
                     dist = 1.2
                 est_s += dist / spd + 3.0 + (0.5 if st.get("snap_camera") else 0.0)
-            elif stype == "hand":
+            elif stype == "move_both":
+                ql, qr = st.get("q_left"), st.get("q_right")
+                spd = max(0.06, min(0.35, float(st.get("speed_rad_s", 0.16))))
+                dl = max(abs(float(a) - float(b)) for a, b in zip(last_q["left"], ql)) if isinstance(ql, list) and len(ql) == 7 else 1.2
+                dr = max(abs(float(a) - float(b)) for a, b in zip(last_q["right"], qr)) if isinstance(qr, list) and len(qr) == 7 else 1.2
+                if isinstance(ql, list) and len(ql) == 7:
+                    last_q["left"] = [float(v) for v in ql]
+                if isinstance(qr, list) and len(qr) == 7:
+                    last_q["right"] = [float(v) for v in qr]
+                est_s += max(dl, dr) / spd + 3.0 + (0.5 if st.get("snap_camera") else 0.0)
+            elif stype in ("hand", "hand_both"):
                 est_s += float(st.get("duration_s", 0.8)) + 1.2
             elif stype == "wait":
                 est_s += float(st.get("duration_s", 0.5))

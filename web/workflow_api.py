@@ -28,8 +28,8 @@ def _get_lazy_kin(root: Path) -> Any:
         if _KIN_CACHE is None:
             from pipeline.aspire.kuavo_real_aspire import KuavoKinematicsSolver
 
-            robot_xml = root / "models/kuavo_s45/biped_s45.xml"
-            hand_xml = root / "models/kuavo_s45/qiangnao_hand.xml"
+            robot_xml = root / ".venv/kuavo-assets/xml/biped_s45.xml"
+            hand_xml = root / ".venv/kuavo-hand-s49/xml/biped_s49.xml"
             _KIN_CACHE = KuavoKinematicsSolver(robot_xml, hand_xml)
         return _KIN_CACHE
 

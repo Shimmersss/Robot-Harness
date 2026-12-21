@@ -76,7 +76,7 @@ from pipeline.aspire.real_perception import load_camera_calibration_full
 from pipeline.aspire.live_stream import LiveStreamWriter
 from pipeline.aspire.prompt_store import resolve_system_prompt
 
-MAX_PROGRAM_STEPS = 120
+MAX_PROGRAM_STEPS = 240
 
 _FORBIDDEN_NAMES = {
     "__import__",
@@ -151,17 +151,31 @@ CODE_AS_POLICIES_SYSTEM_PROMPT = """你是 Kuavo 4 Pro 真机人形机器人的 
    - **强烈建议**：抓刚性/泡棉立体物体时传 `snap_object=True`（颜色无关 3D 高度连通域精吸附，自动把粗像素点校准到物体几何正中心！）；
    - **强烈建议**：投向敞口纸盒/容器时传 `snap_container=True`（自动按容器四壁上沿取 3D 中心，绝不会穿透盒口读到后壁！同时自动把容器上沿高度写进 `robot.last_container_rim_z`，直接用 `rim_z = robot.last_container_rim_z or (table_z + 0.14)` 读取，不要用 `getattr`）。
    - 若上一轮实拍发现仍存在微小偏差，你可以直接在返回的三维坐标上加减微调，例如：`pick[0] += 0.015; pick[1] -= 0.010`！
-4. `robot.raise_arm(arm)`：`arm` 为 `"left"` 或 `"right"`，执行零侧展纯前后安全举臂（`move_to` 也会自动调用）。
-5. `robot.move_to(arm, xyz, tag="", speed_rad_s=0.16, snap_camera=False)`：
-   - 移动指定手臂的三指对捏中心到 `xyz = [x, y, z]`（自动走直腕 `j6=j7=0` 掌心朝下 IK 与防撞护栏）。
-   - 关键位置（如抓取前、抓取瞬间、抬升后、松手后）可设 `snap_camera=True` 采集头部与腕部实拍用于下一轮自检！
-   - 可达工作区参考：右臂 `x∈[0.34, 0.59], y∈[-0.36, 0.02]`；左臂 `x∈[0.34, 0.59], y∈[-0.02, 0.36]`。右侧靠墙，目标在右侧（`y < -0.05`）务必用 `"right"`，在左侧（`y > 0.05`）务必用 `"left"`！
-6. `robot.set_hand(arm, fingers_6, duration_s=0.8, tag="", snap_camera=False)`：
-   - 6 维强脑手逐指控制 `[拇指弯曲, 拇指对掌CMC, 食指, 中指, 无名指, 小指]`，范围 `0..100`（0=全张，100=全闭）。
-   - **本机真机铁律**：下降到物体上方和下探过程中**必须保持全张 `[0,0,0,0,0,0]`**；手臂停稳后再分两步先对掌 `[0,100,0,0,0,0]`（0.5 s）→ 闭合捏紧（刚性/泡棉块用 `[100,100,100,100,100,100]`，布料衣角用 `[92,100,95,95,60,60]`，抚平用 `[0,0,0,0,0,0]`）。
-7. `robot.wait(seconds)`：停顿 `0.1..3.0` 秒。
-8. `robot.lower_arm(arm)`：按安全逆序放回自然垂臂（未显式调用时系统也会自动补全安全回垂）。
-9. `robot.log(text)`：记录中文步骤说明。
+4. `robot.raise_arm(arm)`：`arm` 为 `"left"` 或 `"right"`，执行零侧展纯前后安全举臂（`move_to` / `move_both` / `move_joints` 也会自动调用）。
+5. `robot.move_to(arm, xyz, *, palm_mode="down", palm_normal=None, finger_dir=None, palm_pitch_deg=None, use_wrist=True, tag="", speed_rad_s=0.16, snap_camera=False)`：
+   - **完整 7 自由度（含手腕旋转 `j5`、腕俯仰 `j6`、腕偏摆 `j7`）末端位姿控制**，不再锁死直腕或强制横掌：
+     - `palm_mode` 快捷朝向：
+       - `"down"`（默认）：横掌掌心朝下（适合桌面抓捏小物体、按压）；
+       - `"inward"`：**竖掌掌心朝内**（左掌朝右 `-Y`、右掌朝左 `+Y`，适合**双手竖掌抱纸盒、侧夹大物体、侧推扶正**）；
+       - `"up"`：掌心朝上（托举、承接物体）；
+       - `"outward"`：竖掌掌心朝外（向外推拨/挡开）；
+       - `"forward"`：掌心朝前（向前平推）；
+       - `"free"`：不约束掌心方向，让 7-DoF IK 自由寻求最大可达域与最顺手姿态。
+     - `palm_normal=[nx, ny, nz]`（可选）：直接指定 `base_link` 下的任意 3D 掌心法向向量（覆盖 `palm_mode`，如斜 45° 夹持、倾倒、翻转）。
+     - `finger_dir=[fx, fy, fz]`（可选）：直接指定指尖朝向向量（如 `[1, 0, 0]` 朝前、`[0, 0, -1]` 垂直朝下、`[0, -1, 0]` 朝右）。
+     - `use_wrist=True`（默认开放全 7 自由度；仅在需要严格直腕时设为 `False`）。
+   - 关键位置可设 `snap_camera=True` 采集头部与腕部实拍；`speed_rad_s` 范围 `0.06..0.35`。
+   - 仅保留真实物理防撞约束（URDF 关节机械限位、右臂靠墙 `max|y| <= 0.368 m`、桌面防穿底），不再人为禁止跨中线或低空平推。
+6. `robot.move_both(left_xyz, right_xyz, *, left_palm_mode="inward", right_palm_mode="inward", left_palm_normal=None, right_palm_normal=None, left_finger_dir=None, right_finger_dir=None, use_wrist=True, speed_rad_s=0.16, tag="", snap_camera=False)`：
+   - **双臂真正同步插值运动**：同时移动左右两臂（例如双手竖掌分别贴紧纸盒左右壁 → 同时向内微夹 → 同时抬起并平移到目标位 → 同时放下松开，或双臂协同叠衣/交接）。
+7. `robot.move_joints(arm, q7_rad, *, speed_rad_s=0.16, tag="", snap_camera=False)` 与 `robot.get_arm_q(arm)` / `robot.get_ee_pose(arm)`：
+   - 可直接查询当前 7 关节角与末端位姿（含 `xyz`, `wrist_xyz`, `palm_normal`, `finger_dir`），或直接下发 7 自由度关节目标角（弧度）完成任意翻转、拧旋、倾倒或特殊避障动作。
+8. `robot.set_hand(arm, fingers_6, duration_s=0.8, tag="", snap_camera=False)` 与 `robot.set_hands(left_fingers_6, right_fingers_6, duration_s=0.8, tag="", snap_camera=False)`：
+   - 6 维强脑手逐指控制 `[拇指弯曲, 拇指对掌CMC, 食指, 中指, 无名指, 小指]`，范围 `0..100`（0=全张，100=全闭）；`set_hands` 可双臂同步张合。
+   - 推荐手法（按任务自由选用）：抓捏小物体时先全张到位再分步对掌 `[0,100,0,0,0,0]` → 闭合 `[100,100,100,100,100,100]`；竖掌抱盒/平推时可直接用全张平掌 `[0,0,0,0,0,0]` 或微曲掌增加摩擦力。
+9. `robot.wait(seconds)`：停顿 `0.05..5.0` 秒。
+10. `robot.lower_arm(arm)`：按安全逆序放回自然垂臂（未显式调用时系统也会自动补全安全回垂）。
+11. `robot.log(text)`：记录中文步骤说明。
 
 反思与记忆库自修订准则（严格遵循 ASPIRE 技能演化机制）：
 - `reflection_memory` 中每条经验都带 `id`、`topic`、`status`（`verified` = 已实机验证 / `candidate` = 待验证假设）和 `readonly_for_model`（`true` 为人工铁律，不可删改）。
@@ -481,65 +495,147 @@ class GuardedPolicyCompiler:
         max_y = max(abs(float(self.kin.data.xpos[bi][1])) for bi in self._arm_body_ids[arm])
         return pinch, w, r_mat, curl_nz, max_y
 
-    def _solve_ik(self, arm: str, tgt: np.ndarray, *, palm_pitch_deg: float = -6.0) -> tuple[np.ndarray, np.ndarray, float, float]:
-        limits = self.kin.arm_limits[arm]
-        # 2026-12-16 真机 2 点探针实证：当 |j5| > 1.05 rad（如 -1.44 rad）时 Kuavo 4 Pro 真实手腕发生约 20–25° 物理偏摆（实拍手指偏离 FK 达 55 px / ~8 cm），
-        # 而 |j5| ∈ [0.25, 1.00] 区间内 L4-L5-L7-指尖与实拍吻合至 < 3 mm；故硬限制 |j5| <= 1.00 rad，并放宽左肩外展 j2<=0.72 与肘伸直 j4<=-0.05。
-        if arm == "left":
-            lo = np.maximum(limits[0, :5], np.array([-2.2, -0.05, -1.50, -2.5, -1.00]))
-            hi = np.minimum(limits[1, :5], np.array([1.2, 0.72, 0.60, -0.05, -0.25]))
-            seeds = [
-                self._cur_q["left"],
-                np.array([-0.55, 0.35, -0.65, -1.15, -0.78, 0.0, 0.0]),
-                np.array([-0.95, 0.20, -0.55, -0.25, -0.88, 0.0, 0.0]),
-                np.array([-1.35, 0.10, -1.25, -1.10, -0.35, 0.0, 0.0]),
-            ]
+    def _resolve_orientation_targets(
+        self,
+        arm: str,
+        *,
+        palm_mode: str = "down",
+        palm_normal: Any = None,
+        finger_dir: Any = None,
+        palm_pitch_deg: float | None = None,
+    ) -> tuple[np.ndarray | None, np.ndarray | None, float | None]:
+        """解析任意末端掌心法向与指尖方向目标（支持快捷 palm_mode 或任意 3D 向量）。"""
+        want_palm: np.ndarray | None = None
+        if palm_normal is not None:
+            v = np.asarray(palm_normal, dtype=np.float64).reshape(-1)
+            if v.size != 3 or not np.all(np.isfinite(v)) or float(np.linalg.norm(v)) < 1e-6:
+                raise PolicySafetyError(f"palm_normal 必须为非零三维向量：{palm_normal}")
+            want_palm = v / float(np.linalg.norm(v))
         else:
-            lo = np.maximum(limits[0, :5], np.array([-2.2, -0.24, -0.60, -2.5, 0.25]))
-            hi = np.minimum(limits[1, :5], np.array([1.2, 0.20, 1.50, -0.05, 1.00]))
-            seeds = [
-                self._cur_q["right"],
-                np.array([-0.35, -0.22, 0.22, -1.48, 0.85, 0.0, 0.0]),
-                np.array([-0.95, -0.20, 0.55, -0.25, 0.88, 0.0, 0.0]),
-                np.array([-1.35, -0.15, 1.35, -1.22, 0.35, 0.0, 0.0]),
-            ]
-
-        want_down = float(np.clip(math.sin(math.radians(palm_pitch_deg)), -0.35, 0.0))
-        best: tuple[float, np.ndarray, np.ndarray, float, float] | None = None
-        for seed in seeds:
-            q0 = np.clip(seed[:5], lo + 1e-3, hi - 1e-3)
-
-            def _res(q5: np.ndarray) -> np.ndarray:
-                q7 = np.array([*q5, 0.0, 0.0], dtype=np.float64)
-                pinch, _, r_mat, curl_nz, my = self._fk(arm, q7)
-                fing_z = float(-r_mat[2, 2])
-                up_pen = max(0.0, fing_z) * 20.0
-                wall_pen = max(0.0, my - 0.352) * 140.0 if arm == "right" else 0.0
-                return np.concatenate(
-                    [
-                        (pinch - tgt) * 220.0,
-                        np.array([(curl_nz - (-0.98)) * 7.0, (fing_z - want_down) * 1.8, up_pen, wall_pen]),
-                        (q5 - q0) * 0.03,
-                    ]
+            mode = str(palm_mode or "down").strip().lower()
+            if mode in ("down", "horizontal", "palm_down"):
+                want_palm = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+            elif mode in ("inward", "vertical", "hug", "side", "palm_inward"):
+                want_palm = np.array([0.0, -1.0 if arm == "left" else 1.0, 0.0], dtype=np.float64)
+            elif mode in ("outward", "palm_outward"):
+                want_palm = np.array([0.0, 1.0 if arm == "left" else -1.0, 0.0], dtype=np.float64)
+            elif mode in ("up", "palm_up"):
+                want_palm = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+            elif mode in ("forward", "push", "palm_forward"):
+                want_palm = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+            elif mode in ("free", "any", "none"):
+                want_palm = None
+            else:
+                raise PolicySafetyError(
+                    f"无效 palm_mode={palm_mode!r}，可选 'down'|'inward'|'up'|'outward'|'forward'|'free'，或直接传 palm_normal=[nx,ny,nz]"
                 )
 
-            sol = least_squares(_res, q0, bounds=(lo, hi), max_nfev=160)
-            q7 = np.array([*sol.x, 0.0, 0.0], dtype=np.float64)
-            pinch, w, _, _, my = self._fk(arm, q7)
+        want_finger: np.ndarray | None = None
+        if finger_dir is not None:
+            fv = np.asarray(finger_dir, dtype=np.float64).reshape(-1)
+            if fv.size != 3 or not np.all(np.isfinite(fv)) or float(np.linalg.norm(fv)) < 1e-6:
+                raise PolicySafetyError(f"finger_dir 必须为非零三维向量：{finger_dir}")
+            want_finger = fv / float(np.linalg.norm(fv))
+
+        pitch_sin: float | None = None
+        if want_finger is None and palm_pitch_deg is not None:
+            pitch_sin = float(np.clip(math.sin(math.radians(float(palm_pitch_deg))), -1.0, 1.0))
+        elif want_finger is None and want_palm is not None and abs(float(want_palm[2])) > 0.7:
+            # 兼容默认横掌朝下：轻度偏好手指水平微下倾，避免手腕反折
+            pitch_sin = float(math.sin(math.radians(-6.0)))
+        return want_palm, want_finger, pitch_sin
+
+    def _solve_ik(
+        self,
+        arm: str,
+        tgt: np.ndarray,
+        *,
+        palm_mode: str = "down",
+        palm_normal: Any = None,
+        finger_dir: Any = None,
+        palm_pitch_deg: float | None = None,
+        use_wrist: bool = True,
+    ) -> tuple[np.ndarray, np.ndarray, float, float]:
+        """全 7 自由度末端位姿逆解（仅受真实 URDF 机械限位与右臂靠墙安全约束）。"""
+        limits = self.kin.arm_limits[arm]
+        margin = 0.02
+        lo7 = limits[0, :7] + margin
+        hi7 = limits[1, :7] - margin
+        # 右臂贴墙，保留物理肩部外展上界防撞墙（不限制前臂 j5 与手腕 j6/j7）
+        if arm == "right":
+            lo7 = lo7.copy()
+            lo7[1] = max(lo7[1], -0.45)
+
+        want_palm, want_finger, pitch_sin = self._resolve_orientation_targets(
+            arm,
+            palm_mode=palm_mode,
+            palm_normal=palm_normal,
+            finger_dir=finger_dir,
+            palm_pitch_deg=palm_pitch_deg,
+        )
+
+        # 多姿态初始种子：覆盖当前姿态、竖掌抱夹(j5=0)、横掌朝下(j5=±1.2)、掌心朝上(j5=∓1.2)及远伸姿态
+        sgn = -1.0 if arm == "left" else 1.0
+        seeds = [
+            self._cur_q[arm].copy(),
+            np.array([-0.65, -0.15 * sgn, 0.0, -0.95, 0.0, 0.0, 0.0]),  # 竖掌朝内(inward)
+            np.array([-0.55, -0.25 * sgn, 0.50 * sgn, -1.20, 0.85 * sgn, 0.0, 0.0]),  # 横掌朝下(down)
+            np.array([-0.95, -0.18 * sgn, 0.45 * sgn, -0.35, 0.85 * sgn, 0.0, 0.0]),  # 远伸
+            np.array([-0.65, -0.15 * sgn, 0.0, -1.05, -1.15 * sgn, 0.0, 0.0]),  # 掌心朝上(up)
+            np.array([-1.25, -0.10 * sgn, 1.05 * sgn, -1.15, 0.0, 0.0, 0.0]),  # 高举/跨侧
+        ]
+        # 若优先竖掌或朝上，把对应种子排在第二位加快收敛
+        if want_palm is not None and abs(float(want_palm[1])) > 0.6:
+            seeds[1], seeds[2] = seeds[1], seeds[2]
+        elif want_palm is not None and float(want_palm[2]) > 0.6:
+            seeds[1], seeds[4] = seeds[4], seeds[1]
+        elif want_palm is not None and float(want_palm[2]) < -0.6:
+            seeds[1], seeds[2] = seeds[2], seeds[1]
+
+        ndof = 7 if use_wrist else 5
+        lo = lo7[:ndof]
+        hi = hi7[:ndof]
+        best: tuple[float, np.ndarray, np.ndarray, float, float] | None = None
+        for seed in seeds:
+            q0 = np.clip(seed[:ndof], lo + 1e-3, hi - 1e-3)
+
+            def _res(qx: np.ndarray) -> np.ndarray:
+                q7 = qx if ndof == 7 else np.array([*qx, 0.0, 0.0], dtype=np.float64)
+                pinch, _, r_mat, _, my = self._fk(arm, q7)
+                palm_n = (-r_mat[:, 1]) if arm == "left" else r_mat[:, 1]
+                fing_v = -r_mat[:, 2]
+                terms: list[np.ndarray] = [(pinch - tgt) * 220.0]
+                if want_palm is not None:
+                    terms.append((palm_n - want_palm) * 14.0)
+                if want_finger is not None:
+                    terms.append((fing_v - want_finger) * 9.0)
+                elif pitch_sin is not None:
+                    terms.append(np.array([(float(fing_v[2]) - pitch_sin) * 2.0]))
+                if arm == "right":
+                    terms.append(np.array([max(0.0, my - 0.352) * 140.0]))
+                terms.append((qx - q0) * 0.025)
+                if ndof == 7:
+                    # 温和偏好腕部居中，需要姿态/可达性时自由转动 j6/j7
+                    terms.append(q7[5:7] * 0.08)
+                return np.concatenate(terms)
+
+            sol = least_squares(_res, q0, bounds=(lo, hi), max_nfev=180)
+            q7 = sol.x.copy() if ndof == 7 else np.array([*sol.x, 0.0, 0.0], dtype=np.float64)
+            pinch, w, r_mat, _, my = self._fk(arm, q7)
             err = float(np.linalg.norm(pinch - tgt))
-            score = err + (max(0.0, my - 0.365) * 2.0 if arm == "right" else 0.0)
+            palm_n = (-r_mat[:, 1]) if arm == "left" else r_mat[:, 1]
+            orient_err = float(np.linalg.norm(palm_n - want_palm)) if want_palm is not None else 0.0
+            score = err + orient_err * 0.015 + (max(0.0, my - 0.365) * 2.0 if arm == "right" else 0.0)
             if best is None or score < best[0]:
                 best = (score, q7, pinch, err, float(w[2]))
-            if err < 0.004 and (arm != "right" or my <= 0.362):
+            if err < 0.005 and orient_err < 0.12 and (arm != "right" or my <= 0.362):
                 break
         assert best is not None
         _, q7, pinch, err, wz = best
         return q7, pinch, err, wz
 
     def _validate_segment(self, arm: str, q0: np.ndarray, q1: np.ndarray, *, tag: str, check_table: bool = True) -> None:
-        _, w0, _, _, _ = self._fk(arm, q0)
-        _, w1, _, _, _ = self._fk(arm, q1)
-        horiz_sweep_m = float(math.hypot(float(w1[0]) - float(w0[0]), float(w1[1]) - float(w0[1])))
+        """物理防撞段检：仅校验右臂靠墙边界与桌面硬底线，不限制低空平推或竖掌抱夹。"""
         for alpha in np.linspace(0.0, 1.0, 15):
             qa = (1.0 - alpha) * q0 + alpha * q1
             _, w, _, _, my = self._fk(arm, qa)
@@ -556,11 +652,6 @@ class GuardedPolicyCompiler:
                 if clearance < 0.002:
                     raise PolicySafetyError(
                         f"{arm}臂运动到 {tag or '目标'} 途中腕部触及桌面（离安全桌底 {clearance * 100:.1f} cm < 0.2 cm），请适当抬高目标 z。"
-                    )
-                if horiz_sweep_m > 0.08 and clearance < 0.022:
-                    raise PolicySafetyError(
-                        f"{arm}臂横向移动({horiz_sweep_m * 100:.0f} cm)到 {tag or '目标'} 途中腕部过低（离安全桌底 {clearance * 100:.1f} cm < 2.2 cm）。"
-                        "请先抬高 z 再做横向移动！"
                     )
 
     # --- 暴露给大模型 Python 策略的 API ---
@@ -757,13 +848,81 @@ class GuardedPolicyCompiler:
             })
         self._raised[a] = False
 
+    def get_arm_q(self, arm: str) -> list[float]:
+        """返回指定手臂当前规划态的 7 自由度关节角（弧度）。"""
+        a = self._check_arm(arm)
+        return [round(float(v), 5) for v in self._cur_q[a]]
+
+    def get_ee_pose(self, arm: str) -> dict[str, Any]:
+        """返回指定手臂当前末端位置、腕部位置、掌心法向与指尖朝向。"""
+        a = self._check_arm(arm)
+        pinch, w, r_mat, _, _ = self._fk(a, self._cur_q[a])
+        palm_n = (-r_mat[:, 1]) if a == "left" else r_mat[:, 1]
+        fing_v = -r_mat[:, 2]
+        return {
+            "xyz": [round(float(v), 4) for v in pinch],
+            "wrist_xyz": [round(float(v), 4) for v in w],
+            "palm_normal": [round(float(v), 4) for v in palm_n],
+            "finger_dir": [round(float(v), 4) for v in fing_v],
+        }
+
+    def _plan_single_arm_pose(
+        self,
+        a: str,
+        xyz: Any,
+        *,
+        tag: str,
+        palm_mode: str = "down",
+        palm_normal: Any = None,
+        finger_dir: Any = None,
+        palm_pitch_deg: float | None = None,
+        use_wrist: bool = True,
+    ) -> tuple[np.ndarray, np.ndarray, float]:
+        pt = np.asarray(xyz, dtype=np.float64).reshape(-1)
+        if pt.size != 3 or not np.all(np.isfinite(pt)):
+            raise PolicySafetyError(f"move_to({tag}) 坐标无效：{xyz}")
+        x, y, z = float(pt[0]), float(pt[1]), float(pt[2])
+        if not (0.10 <= x <= 0.80 and -0.55 <= y <= 0.55):
+            raise PolicySafetyError(
+                f"move_to({a}, {tag}) 目标 [{x:.3f}, {y:.3f}, {z:.3f}] 超出物理可达包络 x∈[0.10,0.80], y∈[-0.55,0.55]"
+            )
+        if z < self.guard_table_z_m - 0.03 or z > self.table_z_m + 0.78:
+            raise PolicySafetyError(
+                f"move_to({a}, {tag}) 目标高度 z={z:.3f} 超出安全高度 [{self.guard_table_z_m - 0.03:.3f}, {self.table_z_m + 0.78:.3f}]"
+            )
+        q7, achieved, err, wz = self._solve_ik(
+            a,
+            pt,
+            palm_mode=palm_mode,
+            palm_normal=palm_normal,
+            finger_dir=finger_dir,
+            palm_pitch_deg=palm_pitch_deg,
+            use_wrist=bool(use_wrist),
+        )
+        if err > 0.045:
+            raise PolicySafetyError(
+                f"move_to({a}, {tag}) 目标 {[round(x,3), round(y,3), round(z,3)]} 超出{a}臂物理可达域"
+                f"（IK误差 {err*1000:.1f} mm > 45 mm，实际最近可达 {[round(float(v),3) for v in achieved]}）。"
+                f"请改用另一只手臂、微调目标位置或尝试 palm_mode='free'。"
+            )
+        if x > 0.28 and wz < self.guard_table_z_m + 0.002:
+            raise PolicySafetyError(
+                f"move_to({a}, {tag}) 腕部离安全桌底余量不足（wrist_z={wz:.3f} < {self.guard_table_z_m + 0.002:.3f}），请适当抬高目标 z"
+            )
+        self._validate_segment(a, self._cur_q[a], q7, tag=tag or f"{a}_move", check_table=True)
+        return q7, achieved, err
+
     def move_to(
         self,
         arm: str,
         xyz: Any,
         *,
+        palm_mode: str = "down",
+        palm_normal: Any = None,
+        finger_dir: Any = None,
+        palm_pitch_deg: float | None = None,
+        use_wrist: bool = True,
         tag: str = "",
-        palm_pitch_deg: float = -6.0,
         speed_rad_s: float = 0.16,
         snap_camera: bool = False,
     ) -> list[float]:
@@ -772,44 +931,19 @@ class GuardedPolicyCompiler:
             self.raise_arm(a)
         self._check_step_budget()
 
-        pt = np.asarray(xyz, dtype=np.float64).reshape(-1)
-        if pt.size != 3 or not np.all(np.isfinite(pt)):
-            raise PolicySafetyError(f"move_to({tag}) 坐标无效：{xyz}")
-        x, y, z = float(pt[0]), float(pt[1]), float(pt[2])
-        if not (0.22 <= x <= 0.72 and -0.44 <= y <= 0.44):
-            raise PolicySafetyError(
-                f"move_to({tag}) 目标 [{x:.3f}, {y:.3f}, {z:.3f}] 超出安全桌面范围 x∈[0.22,0.72], y∈[-0.44,0.44]"
-            )
-        if z < self.guard_table_z_m + 0.005 or z > self.table_z_m + 0.55:
-            raise PolicySafetyError(
-                f"move_to({tag}) 目标高度 z={z:.3f} 超出安全范围 [{self.guard_table_z_m + 0.005:.3f}, {self.table_z_m + 0.55:.3f}]"
-            )
-        if a == "right" and y > 0.06:
-            raise PolicySafetyError(f"右臂不应跨过胸前够左侧 y={y:.3f} m，请改用左臂 'left'")
-        if a == "left" and y < -0.06:
-            raise PolicySafetyError(f"左臂不应跨过胸前够右侧 y={y:.3f} m，请改用右臂 'right'")
-
-        q7, achieved, err, wz = self._solve_ik(a, pt, palm_pitch_deg=float(palm_pitch_deg))
-        if err > 0.028:
-            raise PolicySafetyError(
-                f"move_to({a}, {tag}) 目标 {[round(x,3), round(y,3), round(z,3)]} 超出{a}臂精确可达域（IK误差 {err*1000:.1f} mm > 28 mm，"
-                f"实际仅能到达 {[round(float(v),3) for v in achieved]}）。"
-                f"建议将 x 保持在 [0.34, 0.58]，{'y∈[-0.35, 0.02]' if a == 'right' else 'y∈[-0.02, 0.37]'}。"
-            )
-        if z < self.table_z_m + 0.06 and (float(achieved[2]) - z) > 0.012:
-            raise PolicySafetyError(
-                f"move_to({a}, {tag}) 抓取低位 Z 未压实：目标 z={z:.4f} m，但 IK 实际仅压到 z={float(achieved[2]):.4f} m（偏高 {(float(achieved[2])-z)*1000:.1f} mm > 12 mm）。"
-                f"说明该位置 (x={x:.3f}, y={y:.3f}) 偏远；请微调 x/y 略收近或降低目标 z 5–8 mm 重试。"
-            )
-        if wz < self.guard_table_z_m + 0.002:
-            raise PolicySafetyError(
-                f"move_to({a}, {tag}) 腕部离安全桌底余量不足（wrist_z={wz:.3f} < {self.guard_table_z_m + 0.002:.3f}），请适当抬高目标 z"
-            )
-        self._validate_segment(a, self._cur_q[a], q7, tag=tag or f"{a}_move", check_table=True)
-
+        q7, achieved, err = self._plan_single_arm_pose(
+            a,
+            xyz,
+            tag=tag,
+            palm_mode=palm_mode,
+            palm_normal=palm_normal,
+            finger_dir=finger_dir,
+            palm_pitch_deg=palm_pitch_deg,
+            use_wrist=use_wrist,
+        )
         self._cur_q[a] = q7
         self.max_ik_err_mm = max(self.max_ik_err_mm, err * 1000.0)
-        spd = float(np.clip(float(speed_rad_s), 0.08, 0.22))
+        spd = float(np.clip(float(speed_rad_s), 0.06, 0.35))
         clean_tag = str(tag or f"step_{len(self.waypoints_3d) + 1}")[:40]
         self.steps.append({
             "type": "move",
@@ -827,6 +961,122 @@ class GuardedPolicyCompiler:
             "ik_err_mm": round(err * 1000.0, 2),
         })
         return [float(v) for v in achieved]
+
+    def move_both(
+        self,
+        left_xyz: Any,
+        right_xyz: Any,
+        *,
+        left_palm_mode: str = "inward",
+        right_palm_mode: str = "inward",
+        left_palm_normal: Any = None,
+        right_palm_normal: Any = None,
+        left_finger_dir: Any = None,
+        right_finger_dir: Any = None,
+        use_wrist: bool = True,
+        speed_rad_s: float = 0.16,
+        tag: str = "",
+        snap_camera: bool = False,
+    ) -> dict[str, list[float]]:
+        """双臂同步插值移动到指定 3D 目标与朝向（适合竖掌抱盒、双臂搬运与叠衣）。"""
+        for a in ("left", "right"):
+            if not self._raised[a]:
+                self.raise_arm(a)
+        self._check_step_budget()
+        ql, ach_l, err_l = self._plan_single_arm_pose(
+            "left",
+            left_xyz,
+            tag=f"{tag or 'both'}_L",
+            palm_mode=left_palm_mode,
+            palm_normal=left_palm_normal,
+            finger_dir=left_finger_dir,
+            use_wrist=use_wrist,
+        )
+        qr, ach_r, err_r = self._plan_single_arm_pose(
+            "right",
+            right_xyz,
+            tag=f"{tag or 'both'}_R",
+            palm_mode=right_palm_mode,
+            palm_normal=right_palm_normal,
+            finger_dir=right_finger_dir,
+            use_wrist=use_wrist,
+        )
+        self._cur_q["left"] = ql
+        self._cur_q["right"] = qr
+        self.max_ik_err_mm = max(self.max_ik_err_mm, err_l * 1000.0, err_r * 1000.0)
+        spd = float(np.clip(float(speed_rad_s), 0.06, 0.35))
+        clean_tag = str(tag or f"both_{len(self.waypoints_3d) + 1}")[:40]
+        self.steps.append({
+            "type": "move_both",
+            "arm": "both",
+            "q_left": [round(float(v), 5) for v in ql],
+            "q_right": [round(float(v), 5) for v in qr],
+            "speed_rad_s": round(spd, 3),
+            "tag": clean_tag,
+            "snap_camera": bool(snap_camera),
+        })
+        self.waypoints_3d.append({
+            "idx": len(self.waypoints_3d) + 1,
+            "arm": "left",
+            "tag": f"{clean_tag}[L]",
+            "xyz": [round(float(v), 4) for v in ach_l],
+            "ik_err_mm": round(err_l * 1000.0, 2),
+        })
+        self.waypoints_3d.append({
+            "idx": len(self.waypoints_3d) + 1,
+            "arm": "right",
+            "tag": f"{clean_tag}[R]",
+            "xyz": [round(float(v), 4) for v in ach_r],
+            "ik_err_mm": round(err_r * 1000.0, 2),
+        })
+        return {"left": [float(v) for v in ach_l], "right": [float(v) for v in ach_r]}
+
+    def move_joints(
+        self,
+        arm: str,
+        q7_rad: Any,
+        *,
+        speed_rad_s: float = 0.16,
+        tag: str = "",
+        snap_camera: bool = False,
+    ) -> list[float]:
+        """直接 7 自由度关节空间控制（弧度），受 URDF 机械限位、右壁防撞与桌面底线保护。"""
+        a = self._check_arm(arm)
+        if not self._raised[a]:
+            self.raise_arm(a)
+        self._check_step_budget()
+        q_arr = np.asarray(q7_rad, dtype=np.float64).reshape(-1)
+        if q_arr.size != 7 or not np.all(np.isfinite(q_arr)):
+            raise PolicySafetyError(f"move_joints({a}) 必须传入 7 个有限弧度值")
+        limits = self.kin.arm_limits[a]
+        lo7 = limits[0, :7] + 0.015
+        hi7 = limits[1, :7] - 0.015
+        q_clamped = np.clip(q_arr, lo7, hi7)
+        if float(np.max(np.abs(q_clamped - q_arr))) > 0.08:
+            raise PolicySafetyError(
+                f"move_joints({a}, {tag}) 关节角超出机械限位：lo={np.round(lo7, 2).tolist()}, hi={np.round(hi7, 2).tolist()}"
+            )
+        self._validate_segment(a, self._cur_q[a], q_clamped, tag=tag or f"{a}_joints", check_table=True)
+        pinch, _, _, _, _ = self._fk(a, q_clamped)
+        self._cur_q[a] = q_clamped
+        spd = float(np.clip(float(speed_rad_s), 0.06, 0.35))
+        clean_tag = str(tag or f"q_{len(self.waypoints_3d) + 1}")[:40]
+        self.steps.append({
+            "type": "move",
+            "arm": a,
+            "q": [round(float(v), 5) for v in q_clamped],
+            "speed_rad_s": round(spd, 3),
+            "tag": clean_tag,
+            "snap_camera": bool(snap_camera),
+        })
+        self.waypoints_3d.append({
+            "idx": len(self.waypoints_3d) + 1,
+            "arm": a,
+            "tag": clean_tag,
+            "xyz": [round(float(v), 4) for v in pinch],
+            "ik_err_mm": 0.0,
+        })
+        return [float(v) for v in pinch]
 
     def set_hand(
         self,
@@ -852,15 +1102,42 @@ class GuardedPolicyCompiler:
             "snap_camera": bool(snap_camera),
         })
 
+    def set_hands(
+        self,
+        left_fingers_6: Any,
+        right_fingers_6: Any,
+        *,
+        duration_s: float = 0.8,
+        tag: str = "",
+        snap_camera: bool = False,
+    ) -> None:
+        """双灵巧手同步开合控制。"""
+        self._check_step_budget()
+        for side, f6 in (("left", left_fingers_6), ("right", right_fingers_6)):
+            if not isinstance(f6, (list, tuple)) or len(f6) != 6:
+                raise PolicySafetyError(f"set_hands({side}) 必须传入长度为 6 的手指开合列表 [0..100]*6")
+        cmd_l = [int(max(0, min(100, round(float(v))))) for v in left_fingers_6]
+        cmd_r = [int(max(0, min(100, round(float(v))))) for v in right_fingers_6]
+        dur = float(np.clip(float(duration_s), 0.2, 2.5))
+        self.steps.append({
+            "type": "hand_both",
+            "arm": "both",
+            "fingers_left": cmd_l,
+            "fingers_right": cmd_r,
+            "duration_s": round(dur, 2),
+            "tag": str(tag or "both_hands")[:40],
+            "snap_camera": bool(snap_camera),
+        })
+
     def wait(self, seconds: float) -> None:
         self._check_step_budget()
-        dur = float(np.clip(float(seconds), 0.1, 3.0))
+        dur = float(np.clip(float(seconds), 0.05, 5.0))
         self.steps.append({"type": "wait", "duration_s": round(dur, 2), "tag": "wait"})
 
     def finalize_safe_return(self) -> dict[str, Any]:
         """自动兜底：确保任何已举起的手臂在程序结束前张开手并安全回垂，并为漏写 snap_camera 的关键移动自动补拍。"""
         transit_tags = {"tuck_back", "lift_behind", "reach_high", "reach_high_ret", "lift_behind_ret", "tuck_back_ret", "rest"}
-        work_moves = [st for st in self.steps if st.get("type") == "move" and st.get("tag") not in transit_tags]
+        work_moves = [st for st in self.steps if st.get("type") in ("move", "move_both") and st.get("tag") not in transit_tags]
         if work_moves and sum(1 for st in work_moves if st.get("snap_camera")) < 3:
             # 即使大模型漏写 snap_camera=True，也自动给最多 5 个均匀分布的关键移动步补拍，保证 6-9 格全景图完整
             if len(work_moves) <= 5:

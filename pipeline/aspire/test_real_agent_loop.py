@@ -690,8 +690,8 @@ class RealAgentLoopTest(unittest.TestCase):
                         ),
                     }
                 if rnd == 1 and payload.get("compile_retry_feedback"):
-                    # 同轮收到精确物理报错后，自己改成右臂完整两段抓取+放盒代码！
-                    self.assertIn("左臂不应跨过胸前", payload["compile_retry_feedback"][0]["error"])
+                    # 同轮收到真实物理可达域报错后，自己改成右臂完整两段抓取+放盒代码！
+                    self.assertIn("超出left臂物理可达域", payload["compile_retry_feedback"][0]["error"])
                     return {
                         "task_stage": "第1步 右臂抓方块入盒",
                         "reflection": "收到护栏提示，改用右臂抓取右侧方块",
@@ -751,6 +751,53 @@ class RealAgentLoopTest(unittest.TestCase):
             saved_mem = ReflectionMemoryStore(mem_p).load()
             self.assertEqual(len(saved_mem), 1)
             self.assertIn("右臂抓取", saved_mem[0]["lesson"])
+
+    def test_l2_full_7dof_bimanual_hug_and_wrist_control(self) -> None:
+        if not (ROBOT_XML.exists() and HAND_XML.exists()):
+            self.skipTest("缺少本机 MuJoCo 模型资产")
+        from pipeline.aspire.real_code_policy import GuardedPolicyCompiler, compile_policy_code
+        from pipeline.aspire.real_perception import load_camera_calibration_full
+
+        kin = KuavoKinematicsSolver(ROBOT_XML, HAND_XML)
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            cam_cal_p = tdir / "cam_cal.json"
+            rgb_p, dep_p = _make_fake_table_rgbd(tdir, cam_cal_path=cam_cal_p)
+            intr, t_c2b, cam_meta = load_camera_calibration_full(cam_cal_p)
+            tz = float(cam_meta.get("table_z_base_m", 0.0884))
+            comp = GuardedPolicyCompiler(
+                kin,
+                raw_rgb_path=rgb_p,
+                depth_m=np.load(dep_p).astype(np.float64) / 1000.0,
+                intr=intr,
+                t_c2b=t_c2b,
+                depth_scale=float(cam_meta.get("depth_scale", 1.0)),
+                table_z_m=tz,
+                hand_cal=HandCalibrationParams(),
+                table_floor_z_m=tz - 0.015,
+            )
+            code = """
+def run_policy(robot, scene):
+    tz = scene["table_z"]
+    robot.set_hands([0,0,0,0,0,0], [0,0,0,0,0,0], tag="open_both")
+    robot.move_both([0.46, 0.15, tz + 0.10], [0.46, -0.15, tz + 0.10],
+                    left_palm_mode="inward", right_palm_mode="inward", tag="hug_ready")
+    lp = robot.get_ee_pose("left")
+    rp = robot.get_ee_pose("right")
+    assert lp["palm_normal"][1] < -0.85 and rp["palm_normal"][1] > 0.85
+    robot.move_both([0.46, 0.10, tz + 0.20], [0.46, -0.10, tz + 0.20],
+                    left_palm_mode="inward", right_palm_mode="inward", tag="hug_lift")
+    robot.move_to("left", [0.44, 0.18, tz + 0.16], palm_mode="up", tag="palm_up")
+    assert robot.get_ee_pose("left")["palm_normal"][2] > 0.85
+    q = robot.get_arm_q("left")
+    q[5] = min(0.4, q[5] + 0.2)
+    robot.move_joints("left", q, tag="wrist_pitch")
+"""
+            prog = compile_policy_code(code, comp, {"table_z": tz})
+            self.assertEqual(prog["arm"], "both")
+            self.assertTrue(any(s["type"] == "move_both" for s in prog["steps"]))
+            self.assertTrue(any(s["type"] == "hand_both" for s in prog["steps"]))
+            self.assertLess(prog["max_ik_err_mm"], 5.0)
 
     def test_multimodal_api_retries_reasoning_502_and_surfaces_error_detail(self) -> None:
         import io
