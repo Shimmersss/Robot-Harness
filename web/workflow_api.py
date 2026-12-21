@@ -38,7 +38,7 @@ def _build_services(root: Path, selected_robot: dict[str, Any] | None) -> dict[s
     backend = None
     if selected_robot:
         try:
-            ssh_cmd = robot_ssh.ssh_command(selected_robot)
+            ssh_cmd = robot_ssh.ssh_args(selected_robot)
             ssh_env = robot_ssh.ssh_env(selected_robot)
             from pipeline.aspire.real_robot_runner import SSHRealRobotBackend
 

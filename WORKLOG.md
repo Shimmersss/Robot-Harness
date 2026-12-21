@@ -1,5 +1,16 @@
 # WORKLOG
 
+## 2026-12-21 · 20:54 修复开机左臂自动复零服务退出时 systemd 误杀控制器问题 + 清理僵尸 ROS 节点
+
+- **根因定位（20:46–20:47 真机冷开机实录）**：
+  - 本次冷开机自动复零本身精准工作：站稳后自动测得 `L3` 跳偏 `+3` 圈（实测 `-61.29°` vs `-90.0°`）、`L5` 正常（`0` 圈），自动将 `arms_zero[1]` 更新为 `+0.07602558 rad`（残差 `-1.29°`）并平滑重启控制器站立成功（`20:47:41` 进入 `stance`）；
+  - 但由于 `kuavo-left-arm-auto-zero.service` 未声明 `KillMode=process`（默认 `KillMode=control-group`），脚本 `20:47:44` 正常退出时 systemd 顺手杀掉了同 cgroup 下新拉起的 `tmux` / `load_kuavo_real.launch`，在 `rosmaster` 留下 8 个僵尸节点导致遥控器无法再次拉起。
+- **修复与清理（全程零动机器人）**：
+  - 在 [install_left_arm_auto_zero.sh](pipeline/operate/install_left_arm_auto_zero.sh) 为服务增加 `KillMode=process`，并在 [kuavo_left_arm_auto_zero_daemon.py](pipeline/operate/kuavo_left_arm_auto_zero_daemon.py) 改用 `systemd-run --property=KillMode=process` 在独立 transient unit 中拉起重启后的控制器，已重新部署至下位机（`systemctl show` 核实 `KillMode=process`，保留 `/run/kuavo_left_arm_auto_zero.done` 本次不重复触发）；
+  - 下位机执行 `rosnode cleanup` 清空全部 8 个僵尸节点，核实 `/joy_node/capture_state` 返回 `initial`；
+  - 顺手修复 [web/workflow_api.py](web/workflow_api.py) 中 `robot_ssh.ssh_args` 调用名并完成 `py_compile`；
+  - **未验证项**：尚未再做一次完整断电冷开机以实测修复后的 `KillMode=process` 自动重启保活效果。
+
 ## 2026-12-21 · 18:06 落地 Dify 风格具身工作流编排器（Embodied Workflow Studio Phase 1 + 2）
 
 - **Phase 1：后端工作流引擎、13 类原子节点库与 4 套内置模板（[pipeline/workflow/](pipeline/workflow/)）**：

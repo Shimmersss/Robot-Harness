@@ -357,7 +357,7 @@ else
 fi
 sleep 2
 rm -f /tmp/kuavo_real_auto_zero_restart.log
-tmux new-session -d -s humanoid_robot "bash -lc '
+LAUNCH_SCRIPT="
 export HOME=/home/lab
 export ROBOT_VERSION=45
 export LD_LIBRARY_PATH=/opt/drake/lib:\$LD_LIBRARY_PATH
@@ -368,7 +368,13 @@ export ROS_IP=kuavo_master
 source /opt/ros/noetic/setup.bash
 source /home/lab/kuavo-ros-opensource/devel/setup.bash
 roslaunch humanoid_controllers load_kuavo_real.launch joystick_type:=h12 start_way:=auto 2>&1 | tee /tmp/kuavo_real_auto_zero_restart.log
-'"
+"
+if command -v systemd-run >/dev/null 2>&1; then
+  systemd-run --quiet --property=KillMode=process --unit="kuavo-controller-restarted-$(date +%s)" --description="Kuavo Real Controller (restarted by auto-zero)" \
+    tmux new-session -d -s humanoid_robot "bash -lc '${LAUNCH_SCRIPT}'"
+else
+  tmux new-session -d -s humanoid_robot "bash -lc '${LAUNCH_SCRIPT}'"
+fi
 source /opt/ros/noetic/setup.bash
 source /home/lab/kuavo-ros-opensource/devel/setup.bash
 export ROS_MASTER_URI=http://kuavo_master:11311

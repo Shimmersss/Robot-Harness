@@ -25,6 +25,7 @@ After=network.target ocs2_h12pro_monitor.service
 [Service]
 Type=simple
 User=root
+KillMode=process
 Environment=HOME=/home/lab
 Environment=ROBOT_VERSION=45
 Environment=ROS_MASTER_URI=http://kuavo_master:11311
