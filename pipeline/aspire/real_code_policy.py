@@ -134,7 +134,7 @@ CODE_AS_POLICIES_SYSTEM_PROMPT = """你是 Kuavo 4 Pro 真机人形机器人的 
 你可以自由编写 `def run_policy(robot, scene):`（禁止 import/文件/系统调用，可直接使用 `math`、`np`、`robot`、`scene`）：
 
 `scene` 字典包含：
-- `scene["table_z"]`：**当帧头部深度图实时测得的真实工作台面绝对高度**（米，`base_link` 坐标系；**注意：画面中那只印着 Dobot 字样的大纸箱顶面本身就是 `table_z`，直接放在这个台面上的物体底面就是 `table_z`，切勿再额外叠加一层箱高！**`scene["table_z_meta"]` 给出相对标定的漂移毫米数）
+- `scene["table_z"]`：**当帧头部深度图实时测得的主工作台面绝对高度**（米，`base_link` 坐标系；`scene["table_z_meta"]` 给出相对标定的漂移毫米数；请以 `locate_mesh` / `segment_3d` / `deproject` 返回的 `base_link` 绝对坐标与日志中的 `高于桌面 +Δz` 为准，切勿把绝对高度误当作相对 `table_z` 的增量二次叠加）
 - `scene["grasp_z_above_table_m"]`、`scene["surface_ray_offset_m"]`：当前已生效（含本轮 `calibration_patch` 修订后）的标准抓取离桌高度与视线面心补偿（米）
 - `scene["meshes"]`：本机已导入的物体 3D Mesh 资产列表（含 `id`、`name`、`size_xyz_m`、`grasp_local_xyz`；若目标在列表中强烈建议优先调用 `robot.locate_mesh`）
 - `scene["optional_box_xy"]`、`scene["optional_box_rim_z"]`：可选的纸盒参考（若场景无纸盒勿强用）
