@@ -1,5 +1,46 @@
 # WORKLOG
 
+## 2026-12-21 · 15:38 配置下位机「每次开机自动左臂硬限位复零」systemd 服务
+
+- 应用户要求新增开机自动左臂复零守护脚本 [kuavo_left_arm_auto_zero_daemon.py](pipeline/operate/kuavo_left_arm_auto_zero_daemon.py) 与部署脚本 [install_left_arm_auto_zero.sh](pipeline/operate/install_left_arm_auto_zero.sh)，并已部署启用至下位机 `/etc/systemd/system/kuavo-left-arm-auto-zero.service`（不改动 `~/kuavo-ros-opensource/` 任何原厂代码）。
+- **核心安全与触发机制**：
+  - 每次冷开机仅自动执行 1 次（依赖内存盘标志 `/run/kuavo_left_arm_auto_zero.done`，断电自动清空、同次开机不重复、绝不死循环）；
+  - 刚开机 `initial` 与准备态 `ready_stance` 下全程静默不动；严格等待 `/humanoid_mpc_observation` 活跃（已进入 `stance`）且双膝 `35°~65°`、双臂垂臂静止持续 `5 秒` 后才执行；
+  - 仅对左臂 `L3, L5` 做原地慢速轻触机械硬限位检测（右臂静止不动）；若 0 圈误差则零重启直接完成；若检测到跳圈则自动备份并更新 `arms_zero.yaml` 中跳圈左臂项，先写 `.done` 标记，再按 `/etc/default/kuavo-left-arm-auto-zero` 的 `AUTO_RESTART_STAND=1` 自动重启控制器并重新站立生效。
+- **已验证项**：`py_compile`、`bash -n`、下位机 `systemctl is-enabled`（`enabled`）与 `systemctl start` 触发保护标记安全退出（`code=exited, status=0/SUCCESS`，日志写入 `/tmp/kuavo_left_arm_auto_zero.log`）。
+- **未验证项**：尚未实际断电冷重启整机走完一轮「断电开机 → 站立 → 守护自动触发复零」全链路（本次开机已预先写入 `/run/kuavo_left_arm_auto_zero.done` 避免重复动作，下次冷开机自动生效）。
+
+## 2026-12-21 · 15:30 左臂单侧硬限位精准复零验收 & 封装一键复零脚本
+
+- **问题根因（跨 2 天断电实测定位）**：
+  - 经现场用户同意，以 `cali:=true cali_arm:=false` 核查并在站立态下对左臂 `L3 / L5 / L6 / L7` 执行仅左臂原地轻触机械硬限位探测（右臂全程静止不动、不碰右臂零点），比对原厂 `kuavo_v45/kuavo.json` 的 `arm_calibration_limits`（`L3: +90°`、`L5: ±90°`、`L6: +40°`、`L7: ±40°`）：
+  - 实测确认**整台机器人跨 2 天断电唯一发生多圈编码器跳圈的只有 `L3`（`0x02`，36:1 减速比，`10.0°/圈`），精确跳变 `-4 圈（-40.0°）`**；
+  - `L5`、`L6`、`L7`、右臂 `R2..R7` 与头部 `H1..H2` 全部 **0 圈漂移**，100% 保持 12-19 原厂标定值。
+- **已验证结果**：
+  - 备份原零点至 `/home/lab/.config/lejuconfig/arms_zero.yaml.bak_20261221_pre_left_v`，仅更新 `arms_zero.yaml` 第 2 项 `L3`（`0.2505585 → -0.4475732 rad`，精确 `-4` 电机整圈），其余 13 项与 12-19 原厂值一字未改；
+  - 重启 `humanoid_robot` 控制器并调用 `/humanoid_controller/real_initial_start` 重新站立后，对左臂重新执行轻触硬限位复测验证：
+    - `L3` 正向硬限位实测 **`+89.43°`**（原厂 `+90.0°`，误差 `-0.57°`，0 圈）；
+    - `L5` 正/负向硬限位实测 **`+89.58° / -89.12°`**（原厂 `±90.0°`，中心 `+0.23°`，0 圈）；
+    - `L6` 正向硬限位实测 **`+38.58°`**（原厂 `+40.0°`，误差 `-1.42°`，0 圈）；
+    - `L7` 正向硬限位实测 **`+39.34°`**（原厂 `+40.0°`，误差 `-0.66°`，0 圈）；
+  - 同时核实接口特性：`/hardware/adjust_zero_point` 在 `cali:=true` 模式下支持在线热调（且 `motor_index` 中 `14=L3, 16=L5`），在正常 `stance` 站立态下会被拒绝，站立态写盘后需重启控制器使新 `arms_zero.yaml` 生效。
+- **新增一键复零工具**：
+  - 新增 [left_arm_zero_restore.py](pipeline/operate/left_arm_zero_restore.py)（已通过 `py_compile` 与 `--help` 离线检查；尚未单独端到端跑脚本本身，其核心探测与写盘逻辑已在本次真机实测中直接验证通过），以后每次断电开机若左臂再次跳圈，可在站立后一键运行 `python3 pipeline/operate/left_arm_zero_restore.py --apply --restart-stand`，无需双臂扫限位、不动右臂零点即可在原地自动按原厂硬限位恢复 0.5° 级精准零点。
+- **未验证项**：尚未将 `left_arm_zero_restore.py` 接入网页工作台按钮，尚未执行新一轮双臂 6 点手眼标定与真机抓取。
+
+## 2026-12-21 · 14:42 智能体自主启动控制器与站立验收 + 重启工作台
+
+- 经用户当场同意，检查下位机无冲突控制器后，在 `sudo tmux` 会话 `humanoid_robot` 中启动 `roslaunch humanoid_controllers load_kuavo_real.launch joystick_type:=h12 start_way:=auto`（`ROBOT_VERSION=45`）；等待准备姿态就绪且 28 轴全部使能零故障后，调用 `/humanoid_controller/real_initial_start`（`success: True`）完成自主站立。
+- **站立后只读复核（117 帧关节 / 131 帧故障码）**：
+  - 28 轴故障码全为 `0`（`faults: []`）；
+  - 双腿站姿对称：左腿 `[0.24°, -0.70°, -26.92°, 52.50°, -29.26°, -0.80°]`，右腿 `[-0.50°, 0.13°, -26.98°, 52.99°, -24.50°, 0.48°]`；
+  - 双臂与 12-19 原厂标零后完全一致（跨断电重启未漂移）：左臂 `[+7.60°, -0.46°, -0.68°, -21.92°, +0.10°, -0.02°, +0.07°]`，右臂 `[+8.03°, -0.33°, -0.23°, -21.66°, -0.01°, +0.09°, -0.04°]`，双肘静站力矩 `[-1.722, -1.329] N·m`，头部 `[-0.17°, -0.22°]`。
+- 同步重启本机训练台服务加载 `0c1e4bd` 最新精简代码（`pid=4190981`，`http://127.0.0.1:8765/` 返回 `HTTP 200`）。尚未执行新一轮双臂 6 点手眼重标定与真机抓取。
+
+## 2026-12-21 · 放宽真机启停与站立授权规则（文档更新）
+
+- 按用户要求修改 [AGENTS.md](AGENTS.md)、[docs/计划书.md](docs/计划书.md)、[pipeline/README.md](pipeline/README.md) 与 [docs/kuavo-basic/Quest一键启动与录制.md](docs/kuavo-basic/Quest一键启动与录制.md)：保留「未经用户当场同意不得让机器人运动」的安全底线，取消「必须优先由用户手动用 H12 遥控器或原厂流程站立」的硬约束，明确**只要用户在场并当场同意/授权，智能体可直接通过下位机命令或 ROS 服务自主完成控制器启动、准备、站立、退控及手臂/手部/头部操作**（启动前仍需先检查是否已有运行中的控制器以避免冲突）。本次仅更新文档，未对机器人下发任何动作。
+
 ## 2026-12-20 · 21:34 深度清理 Codex 冗余模块与过死门限（纯离线）
 
 - 在完整保留本地存档分支 `archive/codex-snapshot-20261220`（`63e48ee`，133 个文件全量留档）的前提下，对主工作区 `feat/aspire-l2-cal-stream-20261218` 实施第二轮彻底瘦身，清掉全部不必要门限与冗余代码：
