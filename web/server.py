@@ -530,8 +530,12 @@ class Handler(BaseHTTPRequestHandler):
             elif url.path == "/assets/kuavo-4-pro.png":
                 image = ROOT / "docs/kuavo-basic/official/assets/kuavo_4pro-cf84d43f1c370666c6e810d2807ae3e4.png"
                 self.send_data(image.read_bytes(), "image/png")
-            elif url.path in ("/recordings.js", "/exports.js", "/live.js", "/robot.js", "/pose.js", "/pipeline.js", "/aspire.js"):
+            elif url.path in ("/recordings.js", "/exports.js", "/live.js", "/robot.js", "/pose.js", "/pipeline.js", "/aspire.js", "/workbench.js"):
                 self.send_data((WEB / url.path[1:]).read_bytes(), "text/javascript; charset=utf-8")
+            elif url.path in ("/workbench.css", "/data-panel.css", "/live-panel.css", "/task-panel.css"):
+                self.send_data((WEB / url.path[1:]).read_bytes(), "text/css; charset=utf-8")
+            elif url.path == "/icons.svg":
+                self.send_data((WEB / "icons.svg").read_bytes(), "image/svg+xml")
             elif url.path == "/api/health":
                 self.send_json({"service": "kuavo-training", "project": str(ROOT)})
             elif url.path == "/api/aspire":

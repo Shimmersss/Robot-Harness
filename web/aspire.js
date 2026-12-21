@@ -87,7 +87,184 @@
   let realOverviewData = null;
   let realPollTimer = null;
   let realRunReq = 0;
-  let activePresetId = "fold_clothes";
+  let activePresetId = null;
+  let currentJob = null;
+  let starting = false;
+  let reading = false;
+  let connectionState = "";
+  let selectedDetail = null;
+  const collectFoam = $("aspire-collect-foam");
+  const launchNote = $("aspire-launch-note");
+  const jobDock = $("aspire-job-dock");
+  const stopGroup = $("aspire-stop-group");
+  const idleStopSlot = stopGroup.parentNode;
+  const collectionStages = {
+    rechecking: ["复拍并重算关节", "run"],
+    scene_unverified: ["场景未通过复核", "warn"],
+    recording: ["启动录制", "run"],
+    saving_bag: ["保存录制", "run"],
+    checking_data: ["检查数据", "run"],
+    verifying: ["模型终验入盒结果", "run"],
+    exporting: ["导出训练数据", "run"],
+    collected: ["采集完成", "ok"],
+    quarantined: ["数据已隔离", "bad"],
+    needs_review: ["待人工复核", "warn"],
+    task_failed: ["任务未成功", "bad"],
+    collection_error: ["采集异常", "bad"],
+  };
+  const singleAttempt = "采用参数化入盒策略，启录前复拍并重算关节。只执行一次，失败不重抓。模型用于终验，通过后导出 VLA 数据。";
+  const isCollection = job => job?.collect_foam === true || Object.hasOwn(collectionStages, job?.stage);
+
+  function canCollect() {
+    return realOverviewData?.capabilities?.foam_collection === true && engineSelect.value === "l2";
+  }
+
+  function updateLaunch() {
+    const busy = starting || reading || currentJob?.status === "running";
+    const robot = Boolean(realOverviewData?.robot?.configured);
+    const model = Boolean(realOverviewData?.model?.ready);
+    const available = realOverviewData?.capabilities?.foam_collection === true;
+    $("aspire-collect-box").hidden = !available;
+    if (!canCollect()) collectFoam.checked = false;
+    collectFoam.disabled = !canCollect() || busy;
+    const activeCollection = currentJob?.status === "running" && isCollection(currentJob);
+    const single = collectFoam.checked || activeCollection;
+    roundsSelect.hidden = single;
+    $("aspire-collect-once").hidden = !single;
+    engineSelect.querySelector('[value="l2"]').textContent = single ? "L2 · 参数化入盒" : "L2 · 自主规划";
+    $("aspire-collect-info").textContent = canCollect()
+      ? "仅支持单块橙色泡棉入盒。" + (single ? singleAttempt : "单次执行，失败不重抓。") + "预演不录制。"
+      : "L1 不支持自动录制入盒任务。请先选择 L2 自主规划。";
+    $("aspire-char-count").textContent = promptInput.value.length + " / 1500";
+    const missing = !promptInput.value.trim();
+    const parameterized = canCollect() && collectFoam.checked;
+    const blocked = busy || missing || !robot;
+    btnDryRun.disabled = blocked || (!parameterized && !model);
+    btnLive.disabled = blocked || !model;
+    for (const button of [btnSnapshot, btnRaise, btnReturnReady, btnReturnLower, btnLower]) {
+      if (button) button.disabled = busy || !robot;
+    }
+    launchNote.textContent = !realOverviewData ? "等待读取配置" : starting ? "正在提交任务…"
+      : activeCollection ? "当前任务使用单次入盒策略。此处编辑下一份草稿，不影响正在进行的任务。"
+      : reading ? "正在读取现场数据…" : busy ? "任务进行中。修改草稿不会影响当前轮。"
+      : !robot ? "请先在设备现场配置下位机连接。"
+      : parameterized ? (missing ? "输入指令或选择示例。" : "") + "预演无需模型，真机采集仍需终验模型。"
+      : !model ? "请先在模型设置中选择可用的模型。"
+      : missing ? "输入指令或选择示例。预演不发运动指令。"
+      : "预演仅采图和规划。真机执行将重新查看现场，需人工确认。";
+  }
+
+  function editDraft(clearCollection = false) {
+    activePresetId = null;
+    if (clearCollection) collectFoam.checked = false;
+    for (const button of presetsWrap.children) button.setAttribute("aria-pressed", "false");
+    updateLaunch();
+  }
+
+  function showDraft() {
+    setAspireView("bench");
+    promptInput.focus({preventScroll: true});
+    promptInput.scrollIntoView({block:"center"});
+  }
+
+  let undoDraft = null;
+  const restoreDraft = document.createElement("button");
+  restoreDraft.type = "button";
+  restoreDraft.className = "text-link";
+  restoreDraft.hidden = true;
+  restoreDraft.textContent = "恢复原草稿";
+  $("aspire-input-hint").after(restoreDraft);
+  function keepDraft(next) {
+    if (!promptInput.value.trim() || promptInput.value === next) return;
+    undoDraft = {text:promptInput.value, arm:armSelect.value, engine:engineSelect.value, rounds:roundsSelect.value};
+    restoreDraft.hidden = false;
+  }
+  restoreDraft.onclick = () => {
+    if (!undoDraft) return;
+    promptInput.value = undoDraft.text;
+    armSelect.value = undoDraft.arm;
+    engineSelect.value = undoDraft.engine;
+    roundsSelect.value = undoDraft.rounds;
+    undoDraft = null;
+    restoreDraft.hidden = true;
+    editDraft(true);
+    promptInput.focus();
+  };
+  window.fillAspireTask = (prompt, arm = "auto") => {
+    if (typeof prompt !== "string" || !prompt.trim() || prompt.length > promptInput.maxLength ||
+        !["auto", "left", "right"].includes(arm)) return false;
+    keepDraft(prompt);
+    promptInput.value = prompt;
+    armSelect.value = arm;
+    editDraft(true);
+    showDraft();
+    return true;
+  };
+  window.openAspireRecords = (runId = null) => {
+    setAspireView("bench");
+    $("aspire-task-review").focus({preventScroll:true});
+    $("aspire-task-review").scrollIntoView({block:"start"});
+    if (runId) loadRealOverview(runId);
+  };
+  $("aspire-reuse-task").onclick = () => {
+    const d = selectedDetail;
+    if (!d?.task_prompt) return;
+    applyHistoryItem({text:d.task_prompt, engine:d.engine, arm:d.arm || d.arm_preference, max_rounds:d.max_rounds});
+    showDraft();
+  };
+  $("aspire-show-sensors").onclick = ev => {
+    const box = $("aspire-sensors");
+    box.hidden = !box.hidden;
+    ev.currentTarget.setAttribute("aria-expanded", String(!box.hidden));
+  };
+  engineSelect.addEventListener("change", updateLaunch);
+  collectFoam.addEventListener("change", updateLaunch);
+
+  function renderConnection(state = connectionState) {
+    connectionState = state;
+    const r = realOverviewData?.robot || {};
+    const live = state === "connected";
+    const label = {connected:"现场流在线", connecting:"正在连接", offline:"现场流离线",
+      unconfigured:"未配置", paused:"预览已暂停", error:"状态读取失败"};
+    $("aspire-kpi-robot").textContent = label[state] || (r.configured ? "已配置，待连接" : "等待现场反馈");
+    $("aspire-kpi-robot-meta").textContent = r.configured
+      ? [r.target || "SSH 已配置", r.interface].filter(Boolean).join(" · ")
+      : "未配置下位机 SSH";
+    setDot("aspire-dot-robot", live ? "ok" : ["offline","error"].includes(state) ? "bad" : "warn");
+  }
+
+  function renderProgress(job) {
+    const running = job.status === "running";
+    const collecting = isCollection(job);
+    if (running && stopGroup.parentNode !== jobDock) jobDock.append(stopGroup);
+    if (!running && stopGroup.parentNode !== idleStopSlot) idleStopSlot.append(stopGroup);
+    jobDock.hidden = !running;
+    const track = $("aspire-job-track");
+    track.hidden = !running || (!collecting && job.kind !== "aspire_loop");
+    const stopNote = $("aspire-stop-note");
+    stopNote.hidden = !running;
+    stopNote.textContent = (collecting ? "本次按单条策略执行，不支持追加模型引导或自动重抓。" : "")
+      + "软件停止需等待当前阶段收尾，现场急停仍由操作员负责。";
+    guidanceForm.hidden = !running || collecting || job.kind !== "aspire_loop";
+    if (!running) return;
+    const name = job.dry_run ? "规划预演" : collecting ? "单次采集" : job.kind === "aspire_loop" ? "真机任务" : "现场操作";
+    $("aspire-active-title").textContent = name + " · " + jobStageLabel(job);
+    const stages = [["采图","capturing"],["规划","planning","thinking","continuing","compile_retry"]];
+    if (collecting && !job.dry_run) {
+      stages.push(["复拍","rechecking","scene_unverified"], ["录制","recording","executing"],
+        ["验收","saving_bag","checking_data","verifying","needs_review","quarantined","task_failed","collection_error"],
+        ["导出","exporting","collected"]);
+    } else if (!job.dry_run) {
+      stages.push(["执行","executing"],["验收","evaluating","collection"]);
+    }
+    const active = stages.findIndex(([, ...keys]) => keys.includes(job.stage));
+    track.replaceChildren(...stages.map(([text],i)=>{
+      const node = document.createElement("span");
+      node.textContent = text;
+      if (i === active) node.setAttribute("aria-current","step");
+      return node;
+    }));
+  }
   let pendingConfirmAction = null;
 
   // ---------------------------------------------------------------------------
@@ -395,42 +572,38 @@
   };
 
   function renderPresets(presets) {
-    if (!presets || !presets.length) return;
-    presetsWrap.replaceChildren(...presets.map(p => {
+    const list = [...presets];
+    if (!list.some(p => p.id === "block_in_box")) {
+      list.unshift({id:"block_in_box",title:"泡棉入盒",prompt:"把桌上的一块橙色泡棉方块放进敞口纸盒，确认松手后方块留在盒内。"});
+    }
+    list.sort((a,b) => Number(b.id === "block_in_box") - Number(a.id === "block_in_box"));
+    const titles = {block_in_box:"泡棉入盒",fold_clothes:"双臂叠衣",custom_pick_place:"整理物品"};
+    presetsWrap.replaceChildren(...list.map(p => {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "aspire-preset";
       btn.setAttribute("aria-pressed", String(p.id === activePresetId));
 
-      const head = document.createElement("div");
-      head.className = "aspire-preset-head";
-      const title = document.createElement("span");
-      title.textContent = p.title;
-      const badge = document.createElement("span");
-      badge.className = "aspire-badge";
-      badge.textContent = p.badge || "通用";
-      if (p.id === "block_in_box") badge.dataset.tone = "ok";
-      head.append(title, badge);
-
-      const desc = document.createElement("p");
-      desc.textContent = p.summary;
-
-      btn.append(head, desc);
+      btn.textContent = titles[p.id] || p.title;
+      btn.title = "填入示例指令 · " + (p.summary || p.prompt);
       btn.onclick = () => {
+        keepDraft(p.prompt);
+        collectFoam.checked = false;
         activePresetId = p.id;
         promptInput.value = p.prompt;
         armSelect.value = p.default_arm || "auto";
-        if ([...roundsSelect.options].some(o => Number(o.value) === Number(p.default_max_rounds))) {
-          roundsSelect.value = String(p.default_max_rounds);
-        }
+        applyPresetRounds(p);
         [...presetsWrap.children].forEach(c => c.setAttribute("aria-pressed", "false"));
         btn.setAttribute("aria-pressed", "true");
+        updateLaunch();
+        promptInput.focus();
       };
       return btn;
     }));
-    if (!promptInput.value.trim()) {
-      const def = presets.find(p => p.id === activePresetId) || presets[0];
-      promptInput.value = def.prompt;
+  }
+
+  function applyPresetRounds(def) {
+    if ([...roundsSelect.options].some(o => Number(o.value) === Number(def.default_max_rounds))) {
       roundsSelect.value = String(def.default_max_rounds || 3);
     }
   }
@@ -498,15 +671,21 @@
   function renderSnapshot(snap) {
     renderSnapshotTiming(snap);
     if (!snap) {
+      liveCamState.clear();
+      for (const box of [snapFrame, snapWristLeft, snapWristRight]) box?.replaceChildren("暂无快照");
       snapBadge.textContent = "未采集";
       snapBadge.dataset.tone = "";
-      snapTelemetry.textContent = "尚未采集现场画面。点击左侧「只读体检 & 拍场景」可在零运动下查看 28 轴电机状态与头部实拍。";
+      snapTelemetry.textContent = "尚未收到现场数据。可通过只读采图检查关节与相机反馈。";
       return;
     }
+    if (snap.has_rgb === false) snap = {...snap, image_url: null};
+    // 清除尚未加载完成的实时图引用，避免旧请求在快照后恢复上次画面。
+    liveCamState.clear();
     const faults = snap.motor_faults || [];
-    const ok = snap.ok && faults.length === 0;
-    snapBadge.textContent = ok ? "0 故障 · " + snap.captured_at : "存在告警 · " + snap.captured_at;
-    snapBadge.dataset.tone = ok ? "ok" : "bad";
+    const received = snap.has_sensors !== false && Array.isArray(snap.motor_faults);
+    const ok = snap.ok && snap.image_url && received && faults.length === 0;
+    snapBadge.textContent = "快照 · " + (snap.captured_at || "时间未知");
+    snapBadge.dataset.tone = ok ? "ok" : received && faults.length ? "bad" : "warn";
 
     function fillCamBox(box, url, tagText, emptyText, titleText) {
       const tag = document.createElement("span");
@@ -527,49 +706,86 @@
 
     fillCamBox(snapFrame, snap.image_url, "头部主视角", "无头部画面", "最新头部转正主视角");
     if (snapWristLeft) {
-      fillCamBox(snapWristLeft, snap.wrist_left_url, "物理左腕", "未收到左腕画面", "最新物理左腕相机实拍");
+      const [left] = wristNames();
+      fillCamBox(snapWristLeft, snap.wrist_left_url, left, "未收到" + left + "画面", left + "快照");
     }
     if (snapWristRight) {
-      fillCamBox(snapWristRight, snap.wrist_right_url, "物理右腕", "未收到右腕画面", "最新物理右腕相机实拍");
+      const [, right] = wristNames();
+      fillCamBox(snapWristRight, snap.wrist_right_url, right, "未收到" + right + "画面", right + "快照");
     }
     const fmt = arr => Array.isArray(arr) ? "[" + arr.map(v => Number(v).toFixed(2)).join(", ") + "]" : "—";
     snapTelemetry.textContent =
-      `电机故障：${faults.length ? JSON.stringify(faults) : "无（0 故障）"} · ` +
+      `快照电机反馈 ${!received ? "缺失" : faults.length ? JSON.stringify(faults) : "未报故障"} · ` +
       `左臂(rad)：${fmt(snap.left_arm_q)} · 右臂(rad)：${fmt(snap.right_arm_q)}`;
   }
 
-  function renderCalibrationKpi(cal) {
-    const cam = cal?.camera || {};
-    $("aspire-kpi-cal").textContent = cam.ready ? `depth_scale ${Number(cam.depth_scale || 1).toFixed(4)}` : "缺少头部外参标定";
-    const hasLiveZ = cam.live_table_z_m != null;
-    const zVal = hasLiveZ ? Number(cam.live_table_z_m) : (cam.table_z_base_m != null ? Number(cam.table_z_base_m) : null);
-    const stdVal = hasLiveZ ? Number(cam.live_table_std_mm || 0) : Number(cam.table_std_mm || 0);
-    $("aspire-kpi-cal-meta").textContent = cam.ready && zVal != null
-      ? `${hasLiveZ ? "实测" : "标定"}桌面 z=${zVal.toFixed(4)} m · std ${stdVal.toFixed(2)} mm`
-      : "请先完成手眼标定";
-    setDot("aspire-dot-cal", cam.ready ? "ok" : "warn");
+  // live_table_z_m 是后端缓存。仅本次只读请求的明确观测可标为本次实测。
+  function renderTable(cam, snap, requested) {
+    const obs = snap?.table_observation;
+    const errors = Array.isArray(snap?.sensor_errors)
+      ? snap.sensor_errors.filter(s => typeof s === "string" && s.trim()) : [];
+    const measured = Number.isFinite(obs?.measured_table_z_m) ? obs.measured_table_z_m : obs?.table_z_m;
+    const accepted = obs?.live_measured === true && !obs.drift_rejected && Number.isFinite(measured)
+      && snap.has_depth !== false && snap.has_rgb !== false;
+    const current = requested && accepted;
+    const cached = Number.isFinite(cam.live_table_z_m);
+    const source = current ? "本次实测" : cached ? "上次有效" :
+      Number.isFinite(cam.table_z_base_m) ? "标定参考" : "暂无测量";
+    const z = current ? measured : cached ? cam.live_table_z_m : cam.table_z_base_m;
+    const when = current ? snap.captured_at : cached ? cam.live_table_measured_at : null;
+    const mm = meters => (meters * 1000).toFixed(1) + " mm";
+    const signed = n => (n > 0 ? "+" : "") + n.toFixed(1) + " mm";
+    const value = Number.isFinite(z) ? mm(z) : "暂无测量";
+    const meta = Number.isFinite(z) ? [source, "机身系"] : [];
+    if (when) meta.push(String(when).slice(0, 19).replace("T", " "));
+    if (!cam.ready) meta.push("缺少头部外参");
+    $("aspire-kpi-cal").textContent = value;
+    $("aspire-kpi-cal-meta").textContent = meta.join(" · ");
+    setDot("aspire-dot-cal", "warn");
+
+    const notes = [];
+    const rejected = (requested || Boolean(obs)) && !accepted;
+    if (rejected) {
+      const text = [obs ? "本次桌高未采用" : "未收到本次桌高判定"];
+      // 拒绝时 table_z_m 可能只是后端沿用值，不把它当作测量结果。
+      if (Number.isFinite(obs?.measured_table_z_m)) text.push("测得 " + mm(obs.measured_table_z_m));
+      if (Number.isFinite(obs?.delta_mm)) text.push("偏差 " + signed(obs.delta_mm));
+      if (obs?.reason) text.push(obs.reason);
+      notes.push(text.join(" · "));
+    }
+    notes.push(...errors);
+    if (notes.length) {
+      notes.push(obs?.drift_rejected ? "请核对桌面、机身与相机位置后重新采图。" : "请核对现场画面与传感器反馈后重试。");
+      if (snapBadge.dataset.tone === "ok") snapBadge.dataset.tone = "warn";
+    }
+    const hint = $("aspire-table-note");
+    hint.hidden = !notes.length;
+    hint.textContent = [...new Set(notes)].join(" ");
+    const details = [value];
+    const std = current ? null : cached ? cam.live_table_std_mm : cam.table_std_mm;
+    if (Number.isFinite(std)) details.push("标准差 " + std.toFixed(2) + " mm");
+    const delta = current ? obs.delta_mm : cached ? cam.live_table_delta_mm : null;
+    if (Number.isFinite(delta)) details.push("相对标定 " + signed(delta));
+    return {source, value: details.join(" · "), rejected, sensorError: errors.length > 0};
   }
 
-  function renderCalibration(cal) {
-    if (!cal) return;
-    const cam = cal.camera || {};
-    const hand = cal.hand || {};
-    let tableTitle = "标定桌面高度 / 平整度";
-    let tableVal = "—";
-    if (cam.live_table_z_m != null) {
-      tableTitle = "实时桌面高度 / 平整度";
-      const liveZ = Number(cam.live_table_z_m);
-      const liveStd = Number(cam.live_table_std_mm || 0);
-      const delta = cam.live_table_delta_mm != null ? Number(cam.live_table_delta_mm) : null;
-      const tShort = cam.live_table_measured_at ? String(cam.live_table_measured_at).slice(11, 19) : "";
-      const deltaTxt = delta != null ? ` · 相对标定 ${delta >= 0 ? "+" : ""}${delta.toFixed(1)} mm` : "";
-      tableVal = `table_z=${liveZ.toFixed(4)} m · std=${liveStd.toFixed(2)} mm${deltaTxt}${tShort ? ` · ${tShort}` : ""}`;
-    } else if (cam.ready && cam.table_z_base_m != null) {
-      tableVal = `table_z=${Number(cam.table_z_base_m).toFixed(4)} m · std=${Number(cam.table_std_mm || 0).toFixed(2)} mm`;
+  // 标定文件就绪只说明存在参考值。只有当前体检有明确有效的测量证据才更新指示灯。
+  function renderCalibrationKpi(cal) {
+    setDot("aspire-dot-cal", cal.camera?.ready ? "ok" : "warn");
+  }
+
+  function renderCalibration(cal, snap = null, requested = false) {
+    if (cal && realOverviewData) realOverviewData.calibration = cal;
+    const cam = cal?.camera || {};
+    const hand = cal?.hand || {};
+    const table = renderTable(cam, snap, requested);
+    if (!cal) {
+      calGrid.replaceChildren();
+      return table;
     }
     const items = [
       ["头部相机外参 & 深度尺度", cam.ready ? `depth_scale=${Number(cam.depth_scale || 1).toFixed(4)} · 俯仰 ${Number(cam.pitch_down_deg || 0).toFixed(1)}°` : "未标定"],
-      [tableTitle, tableVal],
+      ["桌面高度 · " + table.source, table.value],
       ["左右手三指捏合中心 (local)", `L=${JSON.stringify(hand.left_pinch_local)} · R=${JSON.stringify(hand.right_pinch_local)}`],
       ["抓取高度 & 视线面心补偿", `grasp_z=+${(Number(hand.grasp_z_above_table_m || 0.015) * 100).toFixed(1)} cm · ray=+${(Number(hand.surface_ray_offset_m || 0.026) * 100).toFixed(1)} cm`],
     ];
@@ -583,26 +799,28 @@
       box.append(s, t);
       return box;
     }));
+    return table;
   }
 
   function renderRealJob(job) {
     if (!job) return;
+    currentJob = job;
+    renderProgress(job);
     const running = job.status === "running";
-    const robotOk = Boolean(realOverviewData?.robot?.configured);
-    const modelOk = Boolean(realOverviewData?.model?.ready);
-
-    btnDryRun.disabled = running || !robotOk || !modelOk;
-    btnLive.disabled = running || !robotOk || !modelOk;
+    const collecting = isCollection(job);
+    updateLaunch();
     btnStop.disabled = !running;
+    btnStop.lastChild.textContent = running && collecting ? " 请求停止" : " 本轮后停止";
     const isMotionStage = job.stage === "executing" || job.stage === "calibrating";
     if (btnAbortThink) {
-      const canAbortNow = running && job.kind === "aspire_loop" && !isMotionStage;
+      const canAbortNow = running && job.kind === "aspire_loop" && !isMotionStage && !collecting;
+      btnAbortThink.hidden = running && collecting;
       btnAbortThink.disabled = !canAbortNow;
       btnAbortThink.title = isMotionStage
-        ? "机械臂正在运动，禁止强制中断；请使用「安全停止」等待本轮收尾"
+        ? "机械臂正在运动，请用「本轮后停止」等待本轮收尾"
         : "仅在模型思考/采图等机械臂静止阶段可用，立即断流中止当前任务";
     }
-    const canGuide = running && job.kind === "aspire_loop";
+    const canGuide = running && !collecting && job.kind === "aspire_loop";
     if (guidanceInput) guidanceInput.disabled = !canGuide;
     if (guidanceSend) guidanceSend.disabled = !canGuide;
     if (guidanceBadge) {
@@ -623,21 +841,18 @@
           : (canGuide ? "提示：当前轮执行或思考期间提交的引导，会在模型下一次思考（下一轮或沙盒重试）时以最高优先级注入。" : "");
       }
     }
-    btnSnapshot.disabled = running || !robotOk;
-    btnRaise.disabled = running || !robotOk;
-    if (btnReturnReady) btnReturnReady.disabled = running || !robotOk;
-    if (btnReturnLower) btnReturnLower.disabled = running || !robotOk;
-    btnLower.disabled = running || !robotOk;
 
+    const finalStage = collectionStages[job.status] || collectionStages[job.stage];
+    const outcome = finalStage && finalStage[1] !== "run" ? finalStage : null;
     const mapLabel = {
-      idle: ["待命", "ok"],
-      running: [job.dry_run ? "规划预演中…" : `真机执行中 (第 ${job.round}/${job.max_rounds} 轮)`, "run"],
-      finished: ["最近任务已完成", "ok"],
-      failed: ["最近任务异常中止", "bad"],
-    }[job.status] || [job.status, "warn"];
+      idle: ["待命", ""],
+      running: [jobStageLabel(job) + (job.max_rounds && !collecting ? ` · 第 ${job.round || 1} / ${job.max_rounds} 轮` : ""), "run"],
+      finished: outcome || ["最近任务已结束", collecting ? "warn" : "ok"],
+      failed: outcome && outcome[1] !== "ok" ? outcome : ["最近任务异常中止", "bad"],
+    }[job.status] || outcome || [job.status, "warn"];
 
     $("aspire-kpi-job").textContent = mapLabel[0];
-    $("aspire-kpi-job-meta").textContent = job.run_id ? `运行号 ${job.run_id}` : "先预演、确认后再执行";
+    $("aspire-kpi-job-meta").textContent = job.run_id || (running ? "正在准备" : "暂无运行中的任务");
     setDot("aspire-dot-job", mapLabel[1]);
     realStatus.textContent = job.message || "";
 
@@ -649,7 +864,8 @@
       const stick = realEvents.scrollHeight - realEvents.scrollTop - realEvents.clientHeight < 40;
       realEvents.replaceChildren(...evs.map(e => {
         const line = document.createElement("div");
-        line.textContent = `[${e.time || "--:--:--"}] [${String(e.stage || "info").toUpperCase()}] ${e.message || ""}`;
+        const stageName = collectionStages[e.stage]?.[0] || String(e.stage || "info").toUpperCase();
+        line.textContent = `[${e.time || "--:--:--"}] [${stageName}] ${e.message || ""}`;
         return line;
       }));
       if (stick) realEvents.scrollTop = realEvents.scrollHeight;
@@ -659,6 +875,7 @@
   let lastEventsSig = "";
 
   function statusTone(st) {
+    if (st === "geometry_observation") return ["静态复核，未下发动作", ""];
     if (st === "done_verified_by_model" || st === "done") return ["模型视觉终验 DONE", "ok"];
     if (st === "dry_run_completed") return ["Dry-Run 预演完成", "ok"];
     if (st === "stopped_by_user") return ["用户安全中止", "warn"];
@@ -668,6 +885,7 @@
     if (st === "interrupted") return ["服务重启 / 异常中断", "bad"];
     if (st === "failed") return ["执行失败", "bad"];
     if (st === "running") return ["运行中", "warn"];
+    if (Object.hasOwn(collectionStages, st)) return collectionStages[st];
     return [st || "已结束", ""];
   }
 
@@ -676,15 +894,78 @@
   let lastRenderedStructSig = "";
   let activeTrackingRunId = null;
 
+  function jobStageLabel(job) {
+    if (isCollection(job) && THINKING_STAGES.has(job.stage)) return "计算入盒参数";
+    return liveStageLabel(job.stage);
+  }
+
   function liveStageLabel(st) {
+    if (Object.hasOwn(collectionStages, st)) return collectionStages[st][0];
     return {
       capturing: "采图中",
+      planning: "规划中",
       thinking: "深度思考中",
       continuing: "自动续想中",
       compile_retry: "沙盒反思改代码中",
       executing: "真机执行中",
       calibrating: "双臂标定中",
     }[st] || "进行中";
+  }
+
+  function renderRoundEvidence(card, round) {
+    const surface = round.work_surface;
+    const recording = round.collection;
+    if (!surface && !recording) return;
+    const evidence = document.createElement("div");
+    evidence.className = "task-evidence";
+    function row(label, value, tone = "") {
+      const item = document.createElement("div");
+      const title = document.createElement("strong");
+      title.textContent = label;
+      const body = document.createElement("span");
+      body.textContent = value;
+      body.dataset.tone = tone;
+      item.append(title, body);
+      evidence.append(item);
+    }
+    if (surface) {
+      const dims = values => Array.isArray(values) && values.length && values.every(Number.isFinite)
+        ? values.map(v=>v.toFixed(1)).join(" × ") + " mm" : "未测得";
+      const mm = value => Number.isFinite(value) ? value.toFixed(1) + " mm" : "未测得";
+      const marks = [
+        surface.available ? "有工作面" : "工作面不足",
+        surface.local_pair ? "已局部配对" : "未局部配对",
+        surface.base_hint ? "有机身坐标提示" : "无机身坐标提示",
+      ];
+      row("场景核对", marks.join(" · "), surface.available && surface.local_pair ? "" : "warn");
+      row("实测尺寸", "块高 " + mm(surface.pick?.top_mm) + " · 盒口与高度 " + dims(surface.drop?.rim_lwh_mm)
+        + " · 中心距 " + mm(surface.center_distance_mm));
+      if (Array.isArray(surface.problems) && surface.problems.length) row("现场提示", surface.problems.join("，"), "warn");
+    }
+    if (recording) {
+      // 只展示独立的数据集名，不把路径、命令或 URL 写进页面。
+      const outputs = Array.isArray(recording.datasets)
+        ? recording.datasets.filter(name => typeof name === "string" && /^[\p{L}\p{N}_][\p{L}\p{N}_.-]*$/u.test(name))
+        : [];
+      const checks = [["program_ok","执行"],["phase_verified","分阶段验证"],["data_valid","数据"],["task_success","入盒"]];
+      const accepted = recording.status === "collected" && outputs.length && checks.every(([k])=>recording[k] === true);
+      const negative = ["quarantined","task_failed","collection_error","failed"].includes(recording.status);
+      const label = recording.status === "collected" && !accepted ? "需核对导出结果" :
+        recording.status === "executing" ? "录制中" : recording.status ? statusTone(recording.status)[0] : "待核对";
+      const message = typeof recording.message === "string" && !/[/\\]/.test(recording.message) ? recording.message : "";
+      row("自动录制", [label, message].filter(Boolean).join(" · "), accepted ? "ok" : negative ? "bad" : "warn");
+      row("验收项", checks.map(([k,name])=>name + (recording[k]===true ? "通过" : recording[k]===false && negative ? "未通过" : "未确认")).join(" · "));
+      const audit = recording.collection_audit;
+      const count = n => Number.isSafeInteger(n) && n >= 0;
+      const proof = [];
+      if (count(audit?.stage_images_matched)) proof.push("阶段图匹配 " + audit.stage_images_matched + " 张");
+      if (count(audit?.final_frames_matched)) proof.push("末段头图匹配 " + audit.final_frames_matched + " 张");
+      if ((audit?.time_alignment ?? recording.time_alignment) === "clock_corrected_header") proof.push("按校正后的帧时间戳对齐");
+      if (proof.length) row("匹配证据", proof.join(" · "));
+      const frames = count(recording.export_frames) ? " · " + recording.export_frames + " 帧" : "";
+      row("训练数据", accepted ? outputs.join("、") + frames : "暂无已确认的导出结果", accepted ? "ok" : "");
+    }
+    card.append(evidence);
   }
 
   function roundStructSig(detail) {
@@ -696,6 +977,8 @@
         in_progress: Boolean(r.in_progress),
         action: r.action,
         task_stage: r.task_stage,
+        work_surface: r.work_surface,
+        collection: r.collection,
         diagnosis: r.diagnosis,
         root_cause: r.root_cause,
         lesson_learned: r.lesson_learned,
@@ -720,18 +1003,22 @@
     const silent = Boolean(opts.silent);
     const req = ++realRunReq;
     const container = realTimeline;
+    if (!silent) {
+      selectedDetail = null;
+      $("aspire-reuse-task").disabled = true;
+    }
     if (!runId) {
       lastRenderedRunKey = "";
       lastRenderedStructSig = "";
       container.replaceChildren();
-      realRunMeta.textContent = "暂无真机多轮进化记录。运行一次预演或真机任务后会显示在这里。";
+      realRunMeta.textContent = "还没有运行记录。完成预演后可查看规划落点，开启录制后可查看验收与导出结果。";
       return;
     }
     if (!silent) {
       lastRenderedRunKey = "";
       lastRenderedStructSig = "";
       container.replaceChildren();
-      realRunMeta.textContent = "正在读取真机进化记录…";
+      realRunMeta.textContent = "正在读取任务记录…";
       for (const key of [...streamPanels.keys()]) {
         if (!key.startsWith(runId + "#")) streamPanels.delete(key);
       }
@@ -739,13 +1026,12 @@
     try {
       const detail = await api("/api/aspire/real/run?" + new URLSearchParams({id: runId}));
       if (req !== realRunReq) return;
-      if (detail.calibration) {
-        renderCalibration(detail.calibration);
-        renderCalibrationKpi(detail.calibration);
-      }
+      // 历史记录不能覆盖现场当前的标定与最近测量。
+      selectedDetail = detail;
+      $("aspire-reuse-task").disabled = !detail.task_prompt;
       const [stText] = statusTone(detail.status);
       realRunMeta.textContent =
-        `${detail.dry_run ? "[仅规划预演] " : "[真机运行] "}${detail.task_prompt} · 状态：${stText} · 共 ${detail.rounds_executed} 轮`;
+        `${detail.status === "geometry_observation" ? "[只读采图] " : detail.dry_run ? "[仅规划预演] " : "[真机运行] "}${detail.task_prompt} · 状态：${stText} · 共 ${detail.rounds_executed} 轮`;
 
       const structSig = roundStructSig(detail);
       const fullKey = structSig + "::" + JSON.stringify((detail.rounds || []).map(r => [
@@ -799,13 +1085,14 @@
           actBadge.dataset.tone = "warn";
           actBadge.textContent = "LIVE · " + liveStageLabel(r.live_stage);
         } else {
-          actBadge.textContent = r.action || "unknown";
+          actBadge.textContent = detail.status === "geometry_observation" ? "只读采图" : r.action || "未记录动作";
           if (r.action === "done") actBadge.dataset.tone = "ok";
           else if (r.plan_rejected) actBadge.dataset.tone = "bad";
           else actBadge.dataset.tone = "warn";
         }
         head.append(title, actBadge);
         card.append(head);
+        renderRoundEvidence(card, r);
 
         if (r.in_progress) {
           const banner = document.createElement("div");
@@ -995,36 +1282,31 @@
       realOverviewData = data;
 
       // KPI 1: 模型
-      $("aspire-kpi-model").textContent = data.model.ready ? (data.model.model || "模型 API 就绪") : "模型未就绪";
-      $("aspire-kpi-model-meta").textContent = data.model.message || "点击上方配置大模型 API";
-      setDot("aspire-dot-model", data.model.ready ? "ok" : "bad");
+      $("aspire-kpi-model").textContent = data.model?.ready ? (data.model.model || "模型 API 就绪") : "模型未就绪";
+      $("aspire-kpi-model-meta").textContent = data.model?.message || "点击上方配置大模型 API";
+      setDot("aspire-dot-model", data.model?.ready ? "ok" : "bad");
 
       // KPI 2: 机器人 SSH
       const r = data.robot || {};
-      $("aspire-kpi-robot").textContent = r.configured ? r.target : "未配置下位机 SSH";
-      $("aspire-kpi-robot-meta").textContent = r.configured
-        ? `端口 ${r.port}${r.interface ? " · 网卡 " + r.interface : ""}`
-        : "请先在「实时机器人」保存 SSH 连接";
-      setDot("aspire-dot-robot", r.configured ? "ok" : "warn");
+      renderConnection();
       btnGotoLive.hidden = Boolean(r.configured);
-
-      // KPI 3: 标定
-      renderCalibrationKpi(data.calibration);
 
       renderPresets(data.presets || []);
       seedHistoryFromRuns(data.runs || []);
       renderSnapshot(data.snapshot);
-      renderCalibration(data.calibration);
-      renderRealJob(data.job);
+      renderCalibration(data.calibration, data.snapshot);
+      renderRealJob(data.job || {status:"idle"});
       renderMemory(data.memory || [], data.memory_changelog || []);
 
       const prev = preferredRunId || realRunsSelect.value;
       const runList = data.runs || [];
       realRunsSelect.replaceChildren(...runList.map(item => {
         const [stText] = statusTone(item.status);
-        const tag = item.dry_run ? "[预演]" : "[真机]";
+        const tag = item.status === "geometry_observation" ? "[只读]" : item.dry_run ? "[预演]" : "[真机]";
         return new Option(`${tag} ${item.run_id} · ${stText} (${item.rounds_executed}轮)`, item.run_id);
       }));
+      realRunsSelect.disabled = !runList.length;
+      if (!runList.length) realRunsSelect.add(new Option("暂无记录", ""));
       if (prev && [...realRunsSelect.options].some(o => o.value === prev)) {
         realRunsSelect.value = prev;
       }
@@ -1032,7 +1314,9 @@
 
       if (data.job?.status === "running") pollRealJob();
     } catch (err) {
-      realStatus.textContent = "读取真机工作台状态失败：" + err.message;
+      realOverviewData = null;
+      updateLaunch();
+      realStatus.textContent = "读取工作台状态失败，" + err.message;
     }
   }
 
@@ -1100,13 +1384,36 @@
   };
 
   btnSnapshot.onclick = async () => {
-    btnSnapshot.disabled = true;
-    realStatus.textContent = "正在通过免密 SSH 做只读体检并抓拍头部画面（零运动）…";
+    reading = true;
+    updateLaunch();
+    // 请求期间先撤下上次的“本次实测”，网络失败时仍保留旧图供查看。
+    renderCalibration(realOverviewData?.calibration);
+    realStatus.textContent = "正在读取关节反馈与现场图像，不发送动作指令。";
     try {
       const snap = await api("/api/aspire/real/snapshot", {});
       renderSnapshot(snap);
-      if (snap.calibration) {
-        renderCalibration(snap.calibration);
+      const table = renderCalibration(snap?.calibration ?? realOverviewData?.calibration, snap, true);
+      if (snap?.camera_timing) {
+        $("aspire-sensors").hidden = false;
+        $("aspire-show-sensors").setAttribute("aria-expanded", "true");
+      }
+      if (!snap?.image_url || snap.has_rgb === false) {
+        realStatus.textContent = "本次未收到头部快照，请检查关节与传感器信息。";
+        return;
+      }
+      if (snap.has_sensors === false || !Array.isArray(snap.motor_faults)) {
+        realStatus.textContent = "本次反馈不完整，无法核实电机状态。";
+        return;
+      }
+      if (!snap.camera_timing || snap.has_depth === false) {
+        realStatus.textContent = "本次缺少完整的深度或时序证据，画面仅供查看。";
+        return;
+      }
+      if (table.rejected || table.sensorError) {
+        realStatus.textContent = table.rejected ? "本次桌高未确认，请查看现场监控提示。" : "传感器反馈异常，请查看现场监控提示。";
+        return;
+      }
+      if (snap.calibration && snap.ok && snap.camera_timing.ok && !snap.motor_faults.length) {
         renderCalibrationKpi(snap.calibration);
       }
       if (!snap.ok || (snap.motor_faults || []).length) {
@@ -1121,7 +1428,8 @@
     } catch (err) {
       realStatus.textContent = "只读体检失败：" + err.message;
     } finally {
-      btnSnapshot.disabled = false;
+      reading = false;
+      updateLaunch();
     }
   };
 
@@ -1298,26 +1606,37 @@
       promptInput.focus();
       return;
     }
+    updateLaunch();
+    if (dryRun ? btnDryRun.disabled : btnLive.disabled || !confirmed) return;
+    const collecting = canCollect() && collectFoam.checked;
+    const maxRounds = collecting ? 1 : Number(roundsSelect.value);
+    starting = true;
+    updateLaunch();
     try {
       const job = await api("/api/aspire/real/start", {
         task_prompt: taskPrompt,
         engine: engineSelect ? engineSelect.value : "l2",
         arm: armSelect.value,
-        max_rounds: Number(roundsSelect.value),
+        max_rounds: maxRounds,
         dry_run: dryRun,
         confirmed,
+        ...(collecting ? {collect_foam: true} : {}),
       });
       recordHistory("task", taskPrompt, {
         engine: engineSelect ? engineSelect.value : "l2",
         arm: armSelect.value,
-        max_rounds: Number(roundsSelect.value),
+        max_rounds: maxRounds,
         dry_run: dryRun,
         from_run: null,
       });
       renderRealJob(job);
+      if (!dryRun) collectFoam.checked = false;
       pollRealJob();
     } catch (err) {
       realStatus.textContent = "启动失败：" + err.message;
+    } finally {
+      starting = false;
+      updateLaunch();
     }
   }
 
@@ -1394,13 +1713,14 @@
   }
 
   function applyHistoryItem(item) {
+    keepDraft(item.text);
     promptInput.value = item.text;
     if (item.engine && engineSelect && [...engineSelect.options].some(o => o.value === item.engine)) engineSelect.value = item.engine;
     if (item.arm && [...armSelect.options].some(o => o.value === item.arm)) armSelect.value = item.arm;
     if (item.max_rounds && [...roundsSelect.options].some(o => Number(o.value) === Number(item.max_rounds))) {
       roundsSelect.value = String(item.max_rounds);
     }
-    [...presetsWrap.children].forEach(c => c.setAttribute("aria-pressed", "false"));
+    editDraft(true);
     promptInput.classList.remove("is-flash");
     void promptInput.offsetWidth;
     promptInput.classList.add("is-flash");
@@ -1513,20 +1833,25 @@
     histCursor = ev.key === "ArrowUp" ? Math.min(tasks.length - 1, histCursor + 1) : Math.max(0, histCursor - 1);
     applyHistoryItem(tasks[histCursor]);
   });
-  promptInput.addEventListener("input", () => { histCursor = -1; });
+  promptInput.addEventListener("input", () => { histCursor = -1; editDraft(); });
 
   btnDryRun.onclick = () => launchRealLoop(true, false);
   btnLive.onclick = () => {
-    const promptPreview = promptInput.value.trim().slice(0, 80);
+    const promptPreview = promptInput.value.trim();
+    const collection = canCollect() && collectFoam.checked;
+    const recording = collection ? singleAttempt : "本次未选择自动录制入盒。";
+    const armLabel = armSelect.selectedOptions[0].textContent;
+    const name = realOverviewData?.model?.model || "当前模型";
     openConfirm(
-      "真机 ASPIRE 自主执行 · 人工安全确认",
-      `即将由 DeepSeek-V4.1-Flash 在真实 Kuavo 4 Pro 上执行最多 ${roundsSelect.value} 轮闭环（手臂策略：${armSelect.value}）。任务：「${promptPreview}」`,
+      "确认真机执行",
+      `Kuavo 4 Pro · ${armLabel} · ${collection ? "单次采集" : "最多 " + roundsSelect.value + " 轮"} · ${name}\n${promptPreview}\n${recording}`,
       () => launchRealLoop(false, true),
     );
   };
 
   if (btnAbortThink) {
     btnAbortThink.onclick = async () => {
+      if (btnAbortThink.disabled || isCollection(currentJob)) return;
       try {
         renderRealJob(await api("/api/aspire/real/stop", {abort_thinking: true}));
       } catch (err) {
@@ -1546,6 +1871,7 @@
   if (guidanceForm) {
     guidanceForm.onsubmit = async ev => {
       ev.preventDefault();
+      if (guidanceInput?.disabled || isCollection(currentJob)) return;
       const text = (guidanceInput?.value || "").trim();
       if (!text) return;
       if (guidanceSend) guidanceSend.disabled = true;
@@ -1661,7 +1987,11 @@
   function setAspireView(view) {
     const v = view === "prompts" ? "prompts" : (view === "caltool" ? "caltool" : "bench");
     panel.dataset.view = v;
-    viewTabs.forEach(b => b.setAttribute("aria-selected", String(b.dataset.aspireView === v)));
+    viewTabs.forEach(b => {
+      b.setAttribute("aria-selected", String(b.dataset.aspireView === v));
+      b.tabIndex = b.dataset.aspireView === v ? 0 : -1;
+    });
+    $("aspire-bench-view").hidden = v !== "bench";
     const pv = $("aspire-prompts-view");
     if (pv) pv.hidden = v !== "prompts";
     const cv = $("aspire-caltool-view");
@@ -1670,7 +2000,17 @@
     if (v === "prompts" && (!peLoaded || !peDirty())) loadPrompts();
     if (v === "caltool") loadCalToolState();
   }
-  viewTabs.forEach(b => { b.onclick = () => setAspireView(b.dataset.aspireView); });
+  viewTabs.forEach((b, i) => {
+    b.onclick = () => setAspireView(b.dataset.aspireView);
+    b.onkeydown = ev => {
+      const n = viewTabs.length;
+      const next = {ArrowRight:(i+1)%n, ArrowLeft:(i+n-1)%n, Home:0, End:n-1}[ev.key];
+      if (next == null) return;
+      ev.preventDefault();
+      viewTabs[next].focus();
+      viewTabs[next].click();
+    };
+  });
   const openCalToolBtn = $("aspire-open-caltool");
   if (openCalToolBtn) openCalToolBtn.onclick = () => setAspireView("caltool");
 
@@ -2012,7 +2352,6 @@
         ctRenderResult(state);
         if (state.calibration) {
           renderCalibration(state.calibration);
-          renderCalibrationKpi(state.calibration);
         }
         await loadCalToolState(true);
         ctMsg.textContent = "已启用候选外参并自动备份旧外参！标定卡片与顶部 KPI 已同步刷新。";
@@ -2034,7 +2373,6 @@
         ctRenderResult(state);
         if (state.calibration) {
           renderCalibration(state.calibration);
-          renderCalibrationKpi(state.calibration);
         }
         await loadCalToolState(true);
         ctMsg.textContent = `已成功回滚到 ${name}（原生效文件已自动备份）。`;
@@ -2306,11 +2644,39 @@
   let liveStreamRunning = false;
   let liveStreamTimer = null;
   const liveCamState = new Map();
+  function wristNames() {
+    return $("live-wrist-labels")?.value === "raw" ? ["ROS 右路", "ROS 左路"] : ["物理左腕", "物理右腕"];
+  }
+  document.addEventListener("kuavo-wrist-labels", () => {
+    liveCamState.clear();
+    for (const box of [snapWristLeft, snapWristRight]) box.replaceChildren("等待画面");
+  });
+  for (const box of [snapFrame,snapWristLeft,snapWristRight]) {
+    box.setAttribute("role","button");
+    box.tabIndex = 0;
+    box.setAttribute("aria-description","按回车或空格放大画面");
+    box.onkeydown = event => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      box.querySelector("img")?.click();
+    };
+  }
+  function markPreviewStale(label) {
+    liveCamState.clear();
+    for (const box of [snapFrame,snapWristLeft,snapWristRight]) {
+      const age = box.querySelector(".aspire-snap-age");
+      if (age) {
+        age.textContent = label;
+        age.dataset.stale = "true";
+      }
+    }
+  }
 
   function updateLiveCamBox(box, camKey, item, tagText, rot180) {
     if (!box) return;
-    if (!item || item.age > 4) {
-      if (!box.querySelector("img")) {
+    if (!item || !Number.isFinite(item.age) || item.age < 0 || item.age > 4) {
+      liveCamState.delete(camKey);
+      if (!box.querySelector("img") || box.querySelector(".aspire-snap-age")) {
         const tag = document.createElement("span");
         tag.className = "aspire-snap-tag";
         tag.textContent = tagText;
@@ -2321,7 +2687,7 @@
       return;
     }
     const prev = liveCamState.get(camKey);
-    if (prev && prev.serial === item.serial) {
+    if (prev && prev.serial === item.serial && (prev.img.isConnected || !prev.img.complete)) {
       const ageEl = box.querySelector(".aspire-snap-age");
       if (ageEl) ageEl.textContent = `LIVE · ${item.age.toFixed(1)}s`;
       return;
@@ -2342,6 +2708,13 @@
       age.textContent = `LIVE · ${item.age.toFixed(1)}s`;
       box.replaceChildren(img, tag, age);
     };
+    img.onerror = () => {
+      if (liveCamState.get(camKey)?.img !== img) return;
+      liveCamState.delete(camKey);
+      const msg = document.createElement("span");
+      msg.textContent = tagText + "图像不可用";
+      box.replaceChildren(msg);
+    };
     img.src = src;
   }
 
@@ -2360,20 +2733,22 @@
     try {
       const res = await api("/api/live?" + new URLSearchParams({cameras: "head_cam_h,wrist_cam_l,wrist_cam_r"}));
       if (!liveStreamEnabled || panel.hidden) return;
-      const cams = res.cameras || {};
+      const cams = res.state === "connected" ? (res.cameras || {}) : {};
+      renderConnection(res.state || "offline");
       // Kuavo 4 Pro 实机 swapped_wrists: ROS wrist_cam_r = 物理左腕, wrist_cam_l = 物理右腕
       updateLiveCamBox(snapFrame, "head_cam_h", cams.head_cam_h, "头部主视角", true);
-      updateLiveCamBox(snapWristLeft, "wrist_cam_r", cams.wrist_cam_r, "物理左腕", false);
-      updateLiveCamBox(snapWristRight, "wrist_cam_l", cams.wrist_cam_l, "物理右腕", false);
+      const [leftLabel, rightLabel] = wristNames();
+      updateLiveCamBox(snapWristLeft, "wrist_cam_r", cams.wrist_cam_r, leftLabel, false);
+      updateLiveCamBox(snapWristRight, "wrist_cam_l", cams.wrist_cam_l, rightLabel, false);
 
       const motor = res.data?.motor_errors?.age <= 5 ? res.data.motor_errors.value : null;
-      const faults = Array.isArray(motor) ? motor.flatMap((c, i) => Math.abs(Number(c || 0)) > 0.5 ? [`${i}号=${c}`] : []) : null;
+      const faults = Array.isArray(motor) && motor.length && motor.every(Number.isFinite)
+        ? motor.flatMap((c, i) => Math.abs(c) > 0.5 ? [`${i}号=${c}`] : []) : null;
       const joints = res.data?.joints?.age <= 5 ? res.data.joints.value : null;
 
       if (res.state === "connected") {
-        const ok = !faults || faults.length === 0;
-        snapBadge.textContent = ok ? "LIVE 实时 · 0 故障" : `LIVE 告警 · ${faults.length} 项故障`;
-        snapBadge.dataset.tone = ok ? "ok" : "bad";
+        snapBadge.textContent = !faults ? "电机反馈待确认" : faults.length ? `${faults.length} 项电机告警` : "电机未报故障";
+        snapBadge.dataset.tone = !faults ? "warn" : faults.length ? "bad" : "ok";
       } else if (res.state === "connecting") {
         snapBadge.textContent = "正在连接实时流…";
         snapBadge.dataset.tone = "warn";
@@ -2390,10 +2765,12 @@
         snapTelemetry.textContent =
           `实时遥测 · 电机故障：${!faults ? "等待中" : (faults.length ? faults.join("、") : "无（0 故障）")} · ` +
           `左臂(rad)：${fmt(joints.slice(12, 19))} · 右臂(rad)：${fmt(joints.slice(19, 26))}`;
-      } else if (res.error) {
-        snapTelemetry.textContent = "实时视频流提示：" + res.error;
+      } else {
+        snapTelemetry.textContent = res.error || "尚未收到完整的关节数据。";
       }
     } catch (err) {
+      renderConnection("error");
+      markPreviewStale("画面中断");
       snapBadge.textContent = "视频流异常";
       snapBadge.dataset.tone = "bad";
       snapTelemetry.textContent = "实时视频流异常：" + err.message;
@@ -2415,12 +2792,14 @@
     streamToggle.onclick = () => {
       liveStreamEnabled = !liveStreamEnabled;
       streamToggle.setAttribute("aria-pressed", String(liveStreamEnabled));
-      streamToggle.textContent = liveStreamEnabled ? "实时视频：开" : "实时视频：暂停";
+      streamToggle.textContent = liveStreamEnabled ? "暂停画面" : "恢复画面";
       if (liveStreamEnabled) {
         startLiveStreamIfActive();
       } else {
         stopLiveStream();
-        snapBadge.textContent = "实时视频已暂停";
+        renderConnection("paused");
+        markPreviewStale("已暂停");
+        snapBadge.textContent = "已暂停";
         snapBadge.dataset.tone = "";
       }
     };
@@ -2556,7 +2935,7 @@
     const activeId = data.active_id;
     const st = data.status || {};
     modelSummaryBadge.textContent = st.ready
-      ? `${st.active_name} · ${st.model} · 思考:${effortLabel(st.reasoning_effort)}`
+      ? [st.active_name, st.model || "模型已配置", effortLabel(st.reasoning_effort)].filter(Boolean).join(" · ")
       : "未配置模型";
     modelSummaryBadge.dataset.tone = st.ready ? "ok" : "warn";
 
@@ -2656,8 +3035,10 @@
   }
 
   openModelsBtn.onclick = () => {
+    setAspireView("bench");
     modelPanel.open = true;
-    modelPanel.scrollIntoView({behavior: "smooth", block: "nearest"});
+    modelPanel.querySelector("summary").focus({preventScroll:true});
+    modelPanel.scrollIntoView({block:"start"});
   };
   modelNewBtn.onclick = () => { resetModelForm(); modelNameInput.focus(); };
   modelResetFormBtn.onclick = resetModelForm;
