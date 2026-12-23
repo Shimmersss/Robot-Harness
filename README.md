@@ -13,7 +13,7 @@
 | **采集与数据** | 遥操作录制、质检、切片、导出 LeRobot v3 / GR00T v2.1 全部走通。方块入盒有 15 条示范，约 5 分钟 | 示范太少，手臂起始姿态也不统一 |
 | **GR00T N1.7** | 用 13 条示范微调出 V0，已部署到上位机 Orin，单次推理约 0.4 秒。真机做过几轮仅手臂的短测 | 手臂没有明显靠近方块；手指和完整抓放未测 |
 | **Kuavo-VLA-1.0** | RTX 3090 上离线推理约 0.42 秒。在官方训练过的 4 个任务上能复现示范 | 没学过方块入盒，误差比手臂不动还大，不能直接上真机；微调未做 |
-| **ASPIRE**（大模型写策略代码） | 12-10、12-11 真机自主完成方块入盒，有记录的 3 次：左臂 1 次，右臂 2 次 | 12-19 重新标定手臂零点后，手眼标定和抓取都还没重做；没有连续多次的成功率 |
+| **ASPIRE**（大模型写策略代码） | 12-10、12-11 真机自主完成方块入盒，有记录的 3 次：左臂 1 次，右臂 2 次 | 12-21 重新做完手眼标定并通过验收，但之后还没有重新验证抓取；12-21 放宽的动作限制只做过仿真；没有连续多次的成功率 |
 
 每次实验的条件、数字和未验证项都在 [工作记录](WORKLOG.md)，最新的在最上面。
 
@@ -37,7 +37,7 @@ uv pip install --python .venv/bin/python -r web/requirements.txt
 | --- | --- | --- |
 | 1. 录制 | 机器人现场，Quest 遥操作；H12 遥控器采集仍在联调 | 每次示范一个 ROS1 Bag。[现场手册](docs/kuavo-basic/Quest一键启动与录制.md) · [H12 采集](docs/H12集中联调.md) |
 | 2. 复核 | 训练台「录制与回放」 | 同一时刻对照三路画面、关节姿态和指令曲线，标记抓取是否成功 |
-| 3. 导出 | 训练台「导出」「数据集」 | LeRobot v3（SmolVLA）、GR00T v2.1，或手压成 1 维的 16 维版本（Kuavo-VLA）。同步到训练机时逐文件校验 |
+| 3. 导出 | 训练台「导出数据」「数据集」 | LeRobot v3（SmolVLA）、GR00T v2.1，或手压成 1 维的 16 维版本（Kuavo-VLA）。同步到训练机时逐文件校验 |
 | 4. 训练 | 训练台「新建训练」或训练机命令行 | 检查点、loss 曲线和离线推理检查。[管线模块](pipeline/README.md) |
 | 5. 部署 | 上位机 Orin 和下位机 | 先只读联调，再经现场确认限速发步。[部署顺序](pipeline/README.md#gr00t-上机部署deploygroot) |
 
@@ -50,6 +50,7 @@ uv pip install --python .venv/bin/python -r web/requirements.txt
 | 下位机 NUC | ROS 主节点、运动控制器、录制脚本 |
 | 上位机 Jetson Orin | 相机数据、GR00T 推理服务 |
 | Mac | 训练台网页、数据处理、离线分析 |
+| Linux 工作站 | 也可运行训练台，另在 TITAN X 上跑 SAM2 物体分割服务 |
 | 共享训练机 | RTX 4090 / 5090 训练，RTX 3090 离线推理测试。占用显卡前先问用户 |
 
 ## 目录
@@ -57,7 +58,7 @@ uv pip install --python .venv/bin/python -r web/requirements.txt
 | 目录 | 内容 |
 | --- | --- |
 | [`web/`](web/README.md) | 训练台网页和本地服务 |
-| [`pipeline/`](pipeline/README.md) | 录制、转换、训练、评测、部署的全部代码。子目录包括 `record/`、`convert/`、`operate/`、`gr00t/`、`deploy/`、`kuavo_vla/`、`aspire/` |
+| [`pipeline/`](pipeline/README.md) | 录制、转换、训练、评测、部署的全部代码。子目录包括 `record/`、`convert/`、`operate/`、`gr00t/`、`deploy/`、`kuavo_vla/`、`aspire/`、`workflow/` |
 | [`docs/`](docs/README.md) | 全部文档，按用途分组 |
 | `reference/` | 历史部署脚本，仅供参考，不要用于部署 |
 | `datasets/`、`runs/` | 数据集和实验输出，只存在本机，不进 git |
@@ -72,7 +73,7 @@ uv pip install --python .venv/bin/python -r web/requirements.txt
 ## 安全规则
 
 - 未经用户当场同意，不得让机器人运动。动作前确认吊挂、净空和落点，操作者手持急停。读取数据不受此限制。
-- 手臂断电后可能丢失零点，左臂第 3 关节已出现过 40° 的偏差。每次开机后先核对零点，再采集或部署。
+- 手臂断电后可能丢失零点，左臂第 3 关节已出现过 40° 的偏差。下位机装有开机自动复零服务，会在站稳后轻动左臂并可能重启控制器，开机时人不要靠近。采集或部署前仍要核对零点。
 - 训练机多人共用，占用显卡前先确认使用情况并征得同意，只写入指定目录。
 - 项目按开源维护。密码、`.env`、真实机器地址、数据集和训练输出都不提交。自己的机器地址按 [machines.example.md](machines.example.md) 填写。
 
@@ -80,7 +81,7 @@ uv pip install --python .venv/bin/python -r web/requirements.txt
 
 ## 界面截图
 
-截图为各页面在拍摄时的状态，部分界面之后有更新。
+以下截图和页首的概览图拍摄于旧版界面。12-21 起训练台换了新导航，并新增「工作流编排」页，页面名称以实际为准。
 
 <details>
 <summary>实时机器人 · SSH 与 ROS 诊断、三维姿态、分步控制和独立相机预览</summary>

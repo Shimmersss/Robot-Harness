@@ -8,6 +8,9 @@
 # 乐聚官方手册副本，未注明再分发许可
 /docs/kuavo-basic/official/
 
+# 乐聚 App 逆向材料，不得公开
+/kuavo/
+
 # 数据、训练产物
 datasets/
 kuravo_bags/
@@ -26,6 +29,7 @@ runs/
 __pycache__/
 *.pyc
 .venv/
+.venv-sam2/
 /web/storage.local.json
 /web/robot.local.json
 /web/training.local.json

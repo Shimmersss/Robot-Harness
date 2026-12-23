@@ -13,6 +13,7 @@
 | `smolvla/` | SmolVLA 短训入口，复用训练机已有的 lerobot 环境和基座权重 | 训练机 | 5 | 200 步短训在 RTX 4090 上跑通，可从 Mac 训练台网页启动，结束后自动做离线推理检查 |
 | `eval/` | 开环评测和真机试验记录 | 训练机 | 5、9、10 | SmolVLA 离线推理检查已接入任务页；GR00T 开环评测（四组误差和 26 维对比图）和推理服务连通检查已在 5090 上跑通，未接入训练台 |
 | `aspire/` | 纯 ASPIRE Code-as-Policies 仿真、双臂 6 点手眼标定、直腕原语与多模态 DeepSeek 真机自诊断闭环；`optimize_vla_pose.py`、`search_h.py` 用 MuJoCo 离线筛选 GR00T 举臂准备位 | 本机 + 训练机 + 下位机 | ASPIRE | 已在 Kuavo 4 Pro 实机跑通双臂零侧展入盒与多模态 DeepSeek 3 轮闭环，单测 25/25 通过 |
+| `workflow/` | 可视化工作流的后端：13 类节点、4 套模板、人工确认和单节点试跑，由训练台「工作流编排」页调用 | 运行训练台的电脑 | ASPIRE | 离线感知流程已跑通，未在真机执行 |
 | `kuavo_vla/` | 乐聚 Kuavo-VLA-1.0 离线测试：`make_samples.py` 从 grip1 数据集抽测试样本，`bench_infer.py` 测加载、显存、耗时和开环误差，`run_bench.sh` 是它在 3090 上的运行入口，`analyze_bench.py` 与保持不动基线对比 | 本机 + 训练机 | — | 3090 上离线推理跑通，峰值显存 12.2 GB，加 `--linear-patch --compile` 后单次约 0.42 s；官方训练过的 4 个任务能复现示范，方块入盒零样本误差大于保持不动，不上真机 |
 
 ## 约定

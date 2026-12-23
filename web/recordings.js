@@ -20,6 +20,82 @@
   let cameraSlots = [];
   let replay;
   let committed = false;
+  let filter = "all";
+  let primary = "head_cam_h";
+  let pendingEpisodeId = null;
+  const filters = [...document.querySelectorAll("[data-review-filter]")];
+  const tools = $("recording-tools");
+
+  function showQueueStatus(message = "") {
+    $("queue-status").textContent = message;
+    $("queue-status").hidden = !message;
+  }
+
+  function searched() {
+    const word = $("recording-search").value.trim().toLowerCase();
+    return recordings.filter(item => !word || [item.task, item.file, item.id]
+      .some(value => String(value || "").toLowerCase().includes(word)));
+  }
+
+  function matches(item, key) {
+    if (key === "issue") return item.quality !== "passed" || Boolean(item.quality_errors?.length);
+    return key === "all" || key === item.outcome;
+  }
+
+  function queue() {
+    return searched().filter(item => matches(item, filter));
+  }
+
+  function clearSelection() {
+    stopPlayback();
+    selection += 1;
+    episode = replay = requestedFrame = null;
+    committed = false;
+    frames = [];
+    current = 0;
+    showPose();
+    $("recording-player").hidden = true;
+  }
+
+  function reconcile(preferred) {
+    const candidates = queue();
+    const item = candidates.find(row => row.id === preferred)
+      || candidates.find(row => row.id === episode?.id) || candidates[0];
+    if (item && item.id !== episode?.id && !$("recordings").hidden) {
+      openEpisode(item);
+    } else {
+      if (!item || item.id !== episode?.id) clearSelection();
+      renderList();
+    }
+  }
+
+  function nextPending(id) {
+    const all = searched();
+    const after = all.findIndex(item => item.id === id) + 1;
+    return [...all.slice(after), ...all.slice(0, after)]
+      .find(item => item.id !== id && item.outcome === "unreviewed");
+  }
+
+  function setFilter(key, clearSearch = false) {
+    filter = key;
+    if (clearSearch) $("recording-search").value = "";
+    showQueueStatus();
+    reconcile();
+  }
+
+  for (const button of filters) button.onclick = () => setFilter(button.dataset.reviewFilter);
+  $("recording-search").oninput = () => setFilter(filter);
+  $("review-reset").onclick = () => setFilter("all", true);
+  $("recording-import").onclick = () => { tools.open = !tools.open; };
+  tools.ontoggle = () => $("recording-import").setAttribute("aria-expanded", String(tools.open));
+  $("review-remaining").onclick = () => {
+    const next = nextPending(episode?.id);
+    if (!next) return;
+    showQueueStatus();
+    filter = "unreviewed";
+    reconcile(next.id);
+    revealSelected();
+  };
 
   function showPose() {
     const joints = committed ? replay?.poses[current] : null;
@@ -32,6 +108,7 @@
     const markers = $("replay-markers");
     const events = $("replay-events");
     const status = $("replay-diagnostic-status");
+    $("replay-count").textContent = "";
     markers.hidden = true;
     markers.replaceChildren();
     events.replaceChildren();
@@ -40,6 +117,7 @@
       const result = await api("/api/episode/replay?" + episodeQuery(item));
       if (request !== selection) return;
       replay = result;
+      $("replay-count").textContent = result.events.length ? result.events.length + " 项异常" : "";
       showPose();
       const labels = {camera_gap: "相机帧间隔过长", joint_gap: "关节反馈中断", alignment: "对齐跳帧", motor: "电机故障"};
       const mapped = item.camera_topics || {};
@@ -99,12 +177,27 @@
   function renderList() {
     const list = $("recording-list");
     const scroll = list.scrollTop;
-    $("recording-empty").hidden = Boolean(recordings.length);
-    $("recording-count").textContent = recordings.length ? "（" + recordings.length + "）" : "";
-    if (!recordings.length) $("recording-tools").open = true;
+    const all = searched();
+    const items = all.filter(item => matches(item, filter));
+    for (const button of filters) {
+      const key = button.dataset.reviewFilter;
+      button.setAttribute("aria-pressed", String(key === filter));
+      button.querySelector("span").textContent = all.filter(item => matches(item, key)).length;
+    }
+    const checked = items.filter(item => item.outcome !== "unreviewed").length;
+    $("review-progress").max = Math.max(items.length, 1);
+    $("review-progress").value = checked;
+    $("review-progress-label").textContent = "已复核 " + checked + " / " + items.length;
+    $("review-remaining").hidden = !nextPending(episode?.id);
+    $("recording-empty").hidden = Boolean(items.length);
+    $("recording-empty").textContent = recordings.length ? "没有符合条件的录制。" : "暂无录制，请先导入 Bag 文件。";
+    $("review-reset").hidden = Boolean(items.length || !recordings.length);
+    $("recording-count").textContent = items.length ? items.length : "";
+    if (!recordings.length) tools.open = true;
     const rows = [];
+    const left = list.scrollLeft;
     let day = null;
-    for (const item of recordings) {
+    for (const item of items) {
       const started = new Date(Number(item.start_ns) / 1e6);
       const itemDay = started.toLocaleDateString("zh-CN");
       if (itemDay !== day) {
@@ -121,15 +214,22 @@
       button.type = "button";
       button.className = "ghost";
       button.title = item.task + "\n" + item.file;
-      button.textContent = clipName(item);
+      button.setAttribute("aria-label", itemDay + " " + item.file + " " + outcomes[item.outcome] + (matches(item, "issue") ? " 数据异常" : ""));
+      const filename = document.createElement("span");
+      filename.className = "recording-filename";
+      filename.textContent = clipName(item);
+      button.append(filename);
       outcome.className = "outcome";
       outcome.dataset.outcome = item.outcome;
       outcome.textContent = outcomes[item.outcome];
-      detail.append([
-        started.toLocaleTimeString("zh-CN", {hour12: false}), item.duration_s.toFixed(1) + " 秒",
-        ...(item.quality === "passed" ? [] : ["数据检查异常"]), "",
-      ].join(" · "), outcome);
-      button.append(detail);
+      detail.textContent = started.toLocaleTimeString("zh-CN", {hour12: false}) + " · " + item.duration_s.toFixed(1) + " 秒";
+      if (matches(item, "issue")) {
+        const flag = document.createElement("span");
+        flag.className = "queue-issue";
+        flag.textContent = "数据异常";
+        detail.append(flag);
+      }
+      button.append(outcome, detail);
       button.setAttribute("aria-pressed", item.id === episode?.id);
       button.onclick = () => openEpisode(item);
       row.append(button);
@@ -137,23 +237,32 @@
     }
     list.replaceChildren(...rows);
     list.scrollTop = scroll;
+    list.scrollLeft = left;
     renderNav();
   }
 
   function revealSelected() {
-    $("recording-list").querySelector("[aria-pressed=true]")?.scrollIntoView({block: "nearest"});
+    const list = $("recording-list"), button = list.querySelector("[aria-pressed=true]");
+    if (!button) return;
+    const row = button.getBoundingClientRect(), box = list.getBoundingClientRect();
+    if (row.top < box.top) list.scrollTop -= box.top - row.top + 4;
+    if (row.bottom > box.bottom) list.scrollTop += row.bottom - box.bottom + 4;
+    if (row.left < box.left) list.scrollLeft -= box.left - row.left + 4;
+    if (row.right > box.right) list.scrollLeft += row.right - box.right + 4;
   }
 
   function renderNav() {
-    const index = recordings.findIndex(item => item.id === episode?.id);
-    $("recording-index").textContent = index < 0 ? "" : (index + 1) + " / " + recordings.length;
+    const items = queue();
+    const index = items.findIndex(item => item.id === episode?.id);
+    $("recording-index").textContent = index < 0 ? "" : (index + 1) + " / " + items.length;
     $("recording-prev").disabled = index <= 0;
-    $("recording-next").disabled = index < 0 || index >= recordings.length - 1;
+    $("recording-next").disabled = index < 0 || index >= items.length - 1;
   }
 
   function step(offset) {
-    const index = recordings.findIndex(item => item.id === episode?.id);
-    const next = index < 0 ? null : recordings[index + offset];
+    const items = queue();
+    const index = items.findIndex(item => item.id === episode?.id);
+    const next = index < 0 ? null : items[index + offset];
     if (!next) return;
     openEpisode(next);
     revealSelected();
@@ -175,16 +284,21 @@
       updateImportButton();
       $("bag-empty").hidden = Boolean(bags.length);
       recordings = episodes;
-      if (episode && !recordings.some(item => item.id === episode.id)) {
-        stopPlayback();
-        selection += 1;
-        episode = null;
-        replay = null;
-        showPose();
-        $("recording-player").hidden = true;
+      const preferredId = pendingEpisodeId;
+      pendingEpisodeId = null;
+      if (preferredId) {
+        filter = "all";
+        $("recording-search").value = "";
       }
-      renderList();
-      if (!episode && recordings.length && !$("recordings").hidden) openEpisode(recordings[0]);
+      const updated = recordings.find(row => row.id === episode?.id);
+      if (updated) {
+        if ($("recording-outcome").value === episode.outcome) $("recording-outcome").value = updated.outcome;
+        episode = updated;
+        summarize(updated);
+        renderTopics(updated);
+      }
+      reconcile(preferredId);
+      if (preferredId && !recordings.some(row => row.id === preferredId)) showQueueStatus("原录制已不在当前列表中。");
     } catch (e) {
       if (request === listRequest) error("读取录制失败：" + e.message);
     }
@@ -241,6 +355,27 @@
         (stat.count < 2 ? "—" : stat.max_gap_s.toFixed(3) + " 秒") + "</td></tr>").join("") + "</tbody></table>";
   }
 
+  function summarize(item) {
+    $("recording-title").textContent = clipName(item);
+    $("recording-title").title = item.file;
+    $("recording-source").textContent = [item.task, item.duration_s.toFixed(1) + " 秒", item.frame_count + " 帧"].join(" · ");
+    const issue = matches(item, "issue");
+    $("recording-quality").textContent = issue ? "数据异常" : "检查通过";
+    $("recording-quality").dataset.tone = issue ? "bad" : "good";
+    $("recording-issue-note").hidden = !issue;
+    $("recording-issue-note").textContent = (item.quality_errors || []).join(" · ") || "请核对话题与映射检查结果。";
+    $("export-recording").hidden = item.quality !== "passed" || !item.frame_count;
+  }
+
+  function changePrimary(camera) {
+    primary = camera;
+    for (const slot of cameraSlots) {
+      const active = slot.camera === primary;
+      slot.figure.classList.toggle("primary-view", active);
+      slot.button.setAttribute("aria-pressed", String(active));
+    }
+  }
+
   async function openEpisode(item) {
     if (episode?.id === item.id && frames.length) return;
     stopPlayback();
@@ -254,12 +389,13 @@
     current = 0;
     error();
     renderList();
+    revealSelected();
     $("recording-player").hidden = false;
     $("recording-media").hidden = true;
     $("replay-diagnostics").hidden = true;
-    $("recording-title").textContent = clipName(item);
-    $("recording-source").textContent = item.task + " · " + item.file;
-    $("export-recording").hidden = item.quality !== "passed" || !item.frame_count;
+    $("recording-analysis").hidden = true;
+    $("recording-time").textContent = "";
+    summarize(item);
     $("recording-outcome").value = item.outcome;
     $("review-status").textContent = "";
     renderTopics(item);
@@ -289,14 +425,24 @@
         const caption = document.createElement("figcaption");
         figure.dataset.camera = camera;
         imageBox.className = "camera-image";
-        caption.textContent = cameraNames[camera] || camera;
+        const button = document.createElement("button");
+        button.type = "button";
+        const label = cameraNames[camera] || camera;
+        button.title = "设为主画面 · " + label;
+        button.setAttribute("aria-label", button.title);
+        button.textContent = label;
+        button.dataset.cameraLabel = label;
+        button.onclick = () => changePrimary(camera);
+        caption.append(button);
         figure.append(imageBox, caption);
-        return {camera, figure, imageBox};
+        return {camera, figure, imageBox, button};
       });
       $("recording-cameras").replaceChildren(...cameraSlots.map(slot => slot.figure));
+      changePrimary(item.cameras.includes(primary) ? primary : item.cameras[0]);
       position.max = frames.length - 1;
       position.value = 0;
       $("recording-media").hidden = false;
+      $("recording-analysis").hidden = false;
       status.hidden = true;
       showFrame(0);
       drawChart();
@@ -335,7 +481,10 @@
         showPose();
         status.hidden = true;
         position.value = index;
-        $("recording-time").textContent = frames[index].time_s.toFixed(2) + " / " + frames.at(-1).time_s.toFixed(2) + " 秒";
+        const first = frames[0].time_s;
+        $("recording-time").textContent = (frames[index].time_s - first).toFixed(2) + " / " + (frames.at(-1).time_s - first).toFixed(2) + " s";
+        position.setAttribute("aria-valuetext", "第 " + (index + 1) + " 帧，共 " + frames.length + " 帧");
+        position.title = position.getAttribute("aria-valuetext");
         drawChart();
       } catch (e) {
         if (version !== selection || requestedFrame !== null) continue;
@@ -350,7 +499,8 @@
   function stopPlayback() {
     if (playback) cancelAnimationFrame(playback.request);
     playback = null;
-    $("play-recording").textContent = "播放";
+    $("play-recording").querySelector("span").textContent = "播放";
+    $("play-recording").querySelector("use").setAttribute("href", "/icons.svg#play");
   }
 
   function frameAtTime(time) {
@@ -365,7 +515,7 @@
 
   function tick(now) {
     if (!playback) return;
-    const elapsed = playback.time + (now - playback.start) / 1000;
+    const elapsed = playback.time + (now - playback.start) * playback.speed / 1000;
     if (!imageLoading) {
       const target = frameAtTime(elapsed);
       if (target !== current) showFrame(target);
@@ -385,8 +535,15 @@
     if (!frames.length) return;
     const start = current === frames.length - 1 ? 0 : current;
     if (start !== current) showFrame(start);
-    playback = {start: performance.now(), time: frames[start].time_s, request: requestAnimationFrame(tick)};
-    $("play-recording").textContent = "暂停";
+    playback = {start: performance.now(), time: frames[start].time_s, speed: Number($("recording-speed").value), request: requestAnimationFrame(tick)};
+    $("play-recording").querySelector("span").textContent = "暂停";
+    $("play-recording").querySelector("use").setAttribute("href", "/icons.svg#pause");
+  };
+  $("recording-speed").onchange = () => {
+    if (!playback) return;
+    playback.time = frames[current].time_s;
+    playback.speed = Number($("recording-speed").value);
+    playback.start = performance.now();
   };
 
   position.oninput = () => {
@@ -460,6 +617,9 @@
   $("recording-joint").onchange = drawChart;
   new ResizeObserver(drawChart).observe(canvas);
   $("recording-refresh").onclick = refreshRecordings;
+  document.addEventListener("kuavo-manual-refresh", () => {
+    if (!$("recordings").hidden) refreshRecordings();
+  });
   document.addEventListener("kuavo-bag-downloaded", event => refreshRecordings(event.detail));
 
   $("export-recording").onclick = () => {
@@ -496,6 +656,10 @@
     const button = $("bag-submit");
     const status = $("bag-status");
     let file = $("bag-file").value;
+    if (document.documentElement.dataset.preview === "true") {
+      status.textContent = "隔离预览不上传或导入文件。";
+      return;
+    }
     const upload = $("bag-upload").files[0];
     const task = $("bag-task").value.trim();
     const cameraProfile = $("bag-camera-profile") ? $("bag-camera-profile").value : "standard";
@@ -516,6 +680,10 @@
       try { localStorage.setItem("bag-task", task); } catch (e) {}
       $("bag-upload").value = "";
       status.textContent = "导入完成。";
+      tools.open = false;
+      filter = "all";
+      $("recording-search").value = "";
+      showQueueStatus("已导入 " + imported.file);
       await openEpisode(imported);
       await refreshRecordings();
     } catch (e) {
@@ -531,20 +699,37 @@
     const item = episode;
     const status = $("review-status");
     const button = $("save-review");
+    if (!item || button.disabled) return;
+    const follow = $("review-follow").checked;
+    const selectedOutcome = $("recording-outcome").value;
+    const version = selection;
     button.disabled = true;
+    $("recording-outcome").disabled = true;
     status.textContent = "正在保存…";
     try {
-      const saved = await api("/api/episodes/review", {id: item.id, outcome: $("recording-outcome").value});
+      const saved = await api("/api/episodes/review", {id: item.id, outcome: selectedOutcome});
+      if (saved.id !== item.id) throw new Error("复核结果与所选录制不一致");
       recordings = recordings.map(entry => entry.id === saved.id ? saved : entry);
-      if (episode.id === saved.id) {
+      if (version === selection && episode?.id === saved.id) {
         episode = saved;
         status.textContent = "已保存。";
-      }
-      renderList();
+        const next = follow && saved.outcome !== "unreviewed" ? nextPending(saved.id) : null;
+        if (next && !matches(next, filter)) filter = "unreviewed";
+        if (next || !matches(saved, filter)) {
+          const finished = !next && !nextPending(saved.id) && saved.outcome !== "unreviewed";
+          showQueueStatus(clipName(saved) + " 已标记为" + outcomes[saved.outcome] + (finished ? "。当前搜索范围已全部复核。" : "。"));
+          reconcile(next?.id);
+          revealSelected();
+        } else {
+          if (follow && !next && saved.outcome !== "unreviewed") status.textContent = "已保存，当前搜索范围已全部复核。";
+          renderList();
+        }
+      } else reconcile();
     } catch (e) {
-      if (episode.id === item.id) status.textContent = "保存失败：" + e.message;
+      if (episode?.id === item.id) status.textContent = "保存失败：" + e.message;
     } finally {
       button.disabled = false;
+      $("recording-outcome").disabled = false;
     }
   };
 
@@ -554,6 +739,10 @@
 
   document.addEventListener("keydown", event => {
     if ($("recordings").hidden || event.metaKey || event.ctrlKey || event.altKey || typing(event.target)) return;
+    if (document.querySelector("dialog[open]") || document.body.classList.contains("menu-open")) return;
+    if (event.target !== document.body && !event.target.closest("#recordings")) return;
+    if (event.key === " " && event.target.closest("button, summary")) return;
+    if (event.repeat && ["1", "2", " "].includes(event.key)) return;
     if (event.key === "ArrowUp" || event.key === "ArrowDown") {
       event.preventDefault();
       step(event.key === "ArrowUp" ? -1 : 1);
@@ -573,6 +762,10 @@
     }
   });
 
+  document.addEventListener("kuavo-review-episode", event => {
+    pendingEpisodeId = event.detail;
+    showTab("recordings");
+  });
   document.addEventListener("kuavo-tab", event => {
     if (event.detail === "recordings") refreshRecordings();
     else stopPlayback();

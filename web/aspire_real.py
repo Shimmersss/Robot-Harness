@@ -30,6 +30,7 @@ from pipeline.aspire.camera_timing import CAMERA_TIMING_SOURCE
 from pipeline.aspire.capture_checks import SENSOR_SOURCE
 from pipeline.aspire.table_height import TABLE_HEIGHT_SOURCE
 from pipeline.aspire.grasp_feedback import diagnose_hand_grasp_feedback
+from pipeline.aspire import sam_perception_service
 from pipeline.aspire.memory_store import ReflectionMemoryStore
 from web import robot_ssh
 
@@ -38,6 +39,7 @@ DEFAULT_CANDIDATE_CAL_PATH = Path("runs/aspire/calibration/candidate_camera_to_b
 DEFAULT_HAND_CAL_PATH = Path("runs/aspire/calibration/hand_tcp_calibrated.json")
 DEFAULT_LIVE_TABLE_PATH = Path("runs/aspire/calibration/live_table_z.json")
 DEFAULT_MEMORY_PATH = Path("runs/aspire/reflection_memory.json")
+DEFAULT_MESH_STORE_DIR = Path("runs/aspire/meshes")
 SHOULDER_Z_IN_BASE_M = 0.4245
 CAPTURE_ID_RE = re.compile(r"^[A-Za-z0-9_.-]+/round_[0-9]{2}$")
 CAL_FILE_RE = re.compile(r"^[A-Za-z0-9_.-]+[.](?:jpg|jpeg|png)$")
@@ -509,6 +511,74 @@ def delete_reflection_memory(root: Path, lesson_id: str) -> list[dict[str, Any]]
     return store.delete_lesson(lid, actor="human", reason="人工删除")
 
 
+def list_meshes(root: Path) -> list[dict[str, Any]]:
+    idx_path = root / DEFAULT_MESH_STORE_DIR / "meshes_index.json"
+    items = _read_json_safe(idx_path)
+    if isinstance(items, list) and items:
+        return [x for x in items if isinstance(x, dict) and x.get("id")]
+    try:
+        from pipeline.aspire.mesh_objects import MeshAssetStore
+        return MeshAssetStore(root / DEFAULT_MESH_STORE_DIR).list_meshes()
+    except Exception:
+        return []
+
+
+def upload_mesh_asset(root: Path, body: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(body, dict):
+        raise ValueError("请求体无效")
+    filename = str(body.get("filename") or "").strip()
+    content_b64 = str(body.get("content_b64") or "").strip()
+    if not filename or not content_b64:
+        raise ValueError("请选择 .obj / .stl / .ply 格式的 3D Mesh 文件")
+    try:
+        raw_bytes = base64.b64decode(content_b64)
+    except Exception:
+        raise ValueError("Mesh 文件 base64 解码失败") from None
+    unit_raw = str(body.get("unit_scale") or "auto").strip().lower()
+    unit_scale: float | str = "auto" if unit_raw == "auto" else float(unit_raw)
+    gz_raw = body.get("grasp_z_above_bottom_m")
+    gz_val = float(gz_raw) if gz_raw not in (None, "") else None
+    from pipeline.aspire.mesh_objects import MeshAssetStore
+
+    store = MeshAssetStore(root / DEFAULT_MESH_STORE_DIR)
+    rec = store.import_mesh(
+        name=str(body.get("name") or Path(filename).stem),
+        display_name=str(body.get("display_name") or body.get("name") or Path(filename).stem),
+        raw_bytes=raw_bytes,
+        filename=filename,
+        unit_scale=unit_scale,
+        grasp_z_above_bottom_m=gz_val,
+        description=str(body.get("description") or ""),
+    )
+    return {"mesh": rec, "meshes": store.list_meshes()}
+
+
+def delete_mesh_asset(root: Path, mesh_id: str) -> dict[str, Any]:
+    from pipeline.aspire.mesh_objects import MeshAssetStore
+
+    store = MeshAssetStore(root / DEFAULT_MESH_STORE_DIR)
+    return {"meshes": store.delete_mesh(str(mesh_id or "").strip())}
+
+
+def sam_overview() -> dict[str, Any]:
+    cfg = sam_perception_service.load_sam_config()
+    health = sam_perception_service.check_sam_health(cfg["base_url"], timeout_s=1.2) if cfg["enabled"] else {"ok": False, "error": "已禁用"}
+    return {"config": cfg, "health": health}
+
+
+def save_sam_settings(body: dict[str, Any]) -> dict[str, Any]:
+    cfg = sam_perception_service.save_sam_config(body)
+    health = sam_perception_service.check_sam_health(cfg["base_url"], timeout_s=3.5) if cfg["enabled"] else {"ok": False, "error": "已禁用"}
+    return {"config": cfg, "health": health}
+
+
+def test_sam_settings(body: dict[str, Any] | None = None) -> dict[str, Any]:
+    cfg = sam_perception_service.load_sam_config()
+    url = str((body or {}).get("base_url") or cfg["base_url"]).strip()
+    health = sam_perception_service.check_sam_health(url, timeout_s=4.0)
+    return {"config": cfg, "health": health}
+
+
 def overview(root: Path, selected_robot: dict[str, Any] | None) -> dict[str, Any]:
     profile = _resolve_robot_profile(selected_robot)
     snap = dict(LATEST_SNAPSHOT) if LATEST_SNAPSHOT else None
@@ -517,7 +587,7 @@ def overview(root: Path, selected_robot: dict[str, Any] | None) -> dict[str, Any
         if snap_meta:
             snap = snap_meta
     return {
-        "capabilities": {"foam_collection": True},
+        "capabilities": {"foam_collection": True, "mesh_icp": True, "local_sam2": True},
         "model": model_status(),
         "robot": {
             "configured": profile is not None,
@@ -532,6 +602,8 @@ def overview(root: Path, selected_robot: dict[str, Any] | None) -> dict[str, Any
         "runs": list_real_runs(root),
         "memory": list_reflection_memory(root),
         "memory_changelog": list_reflection_changelog(root),
+        "meshes": list_meshes(root),
+        "sam": sam_overview(),
     }
 
 
@@ -780,6 +852,7 @@ def start_real_loop(root: Path, selected_robot: dict[str, Any] | None, body: dic
                         stop_check=lambda: bool(JOB_STATE["stop_requested"]),
                         on_event=_record_event,
                         guidance_file=guidance_file,
+                        mesh_store_dir=root / DEFAULT_MESH_STORE_DIR,
                     )
                 else:
                     from pipeline.aspire.real_agent_loop import run_general_multimodal_aspire_loop
@@ -797,6 +870,7 @@ def start_real_loop(root: Path, selected_robot: dict[str, Any] | None, body: dic
                         stop_check=lambda: bool(JOB_STATE["stop_requested"]),
                         on_event=_record_event,
                         guidance_file=guidance_file,
+                        mesh_store_dir=root / DEFAULT_MESH_STORE_DIR,
                     )
             else:
                 assert uv_bin is not None

@@ -1,5 +1,13 @@
 # WORKLOG
 
+## 2026-12-23 · 合并 12-21 的 ASPIRE、工作流与新版训练台
+
+- 合并 `feat/aspire-l2-cal-stream-20261218` 剩余 13 个提交：新版训练台界面、工作流编排、SAM2 与网格定位、7 自由度逆解和双臂同步、左臂自动复零服务误杀控制器的修复。冲突只有 WORKLOG、`web/README.md`、`web/index.html`，两边工作记录共 357 条全部保留。
+- README 改正手眼标定状态：12-21 已重做并通过验收，之后未重测抓取。补充工作流目录、Linux 工作站和开机自动复零提示。`/kuavo/`（App 逆向材料）加入 `.gitignore`，该目录从未提交过。
+- `codex/quest-usb-teleop-console` 的 3 个提交逐行核对过，代码、工作记录和按键文档均已在 main，不再合并。
+- 验证：在只含跟踪文件的干净目录中，ASPIRE 真机逻辑、工作流、界面预览、举臂脚本和 GR00T 部署等 8 组测试通过。H12 测试 7 项仍因本机缺 ROS 失败。用离线预览打开了工作台、工作流、自主任务和录制页；正式服务的工作流目录接口可用。
+- 未验证：未连接机器人。12-21 放宽的动作限制（腕部离桌下限 2 mm、速度上限 0.35 rad/s、取消跨中线限制）只有仿真结果，首次真机运行需低速并手持急停。
+
 ## 2026-12-23 · 项目规则改为开源
 
 - 按用户要求，AGENTS.md 和计划书中的"私有仓库"规则改为按开源维护，写明密码、真实机器地址、数据、截图和第三方材料的处理要求。同步修改 README、`machines.example.md`、`.gitignore` 等处的说法。
@@ -56,6 +64,116 @@
 - 权重：固态两个分区均为 NTFS，macOS 只读挂载，未使用也未改动。改为从 Mac 直传，单连接约 1.3 MB/s，8 路分块并行约 5.8 MB/s，12.75 GB 约 37 分钟，无重试。三个分片在 Mac 上与 HuggingFace 记录的官方 SHA-256 一致，在 3090 上复核一致；代码、配置、样本等 351 个小文件同样一致。
 - 新增 [run_bench.sh](pipeline/kuavo_vla/run_bench.sh)，放在 3090 项目目录根部运行，缓存和结果只写该目录。只做过语法检查，未运行。
 - 未验证：模型加载、显存占用、推理耗时、开环误差、24 GB 显存能否微调。12:04 复查时 `zxc` 有 3 个任务共占约 1.6 GB、利用率 91%，空闲显存 22.1 GB。
+
+## 2026-12-21 · 21:11 解除 Harness 人为任务限制：开放全 7-DoF 末端姿态、双臂同步运动与关节空间控制
+
+- **核心升级（仅保留真实物理防撞护栏，移除全部任务特定硬限制）**：
+  - [real_code_policy.py](pipeline/aspire/real_code_policy.py)：
+    1. **升级为完整 7 自由度位姿逆解**：解除 `j6=j7=0` 锁死、`j5` 单侧区间限制与强制横掌朝下（`curl_nz=-0.98`）；`robot.move_to` 新增 `palm_mode`（`down` / `inward` 竖掌相对 / `up` 掌心朝上 / `outward` / `forward` / `free`）、任意 3D `palm_normal`、`finger_dir` 与 `use_wrist=True`；
+    2. **新增双臂同步控制与直接关节控制**：`robot.move_both(...)`、`robot.set_hands(...)`、`robot.move_joints(arm, q7_rad)`、`robot.get_arm_q(arm)`、`robot.get_ee_pose(arm)`；
+    3. **移除人为门限**：删除跨中线 `y=±0.06` 禁令、低位 Z 压实硬拦截、低空横向平推 `horiz_sweep > 8 cm` 拦截；工作区包络放宽至物理可达范围 `x∈[0.10, 0.80], y∈[-0.55, 0.55]`，步数上限提升至 `240`，速度范围放宽至 `0.06..0.35 rad/s`；仅保留真实 URDF 机械限位、右臂靠墙 `max|y|<=0.368 m` 与防穿桌底 `wrist_z >= guard_table_z + 2 mm`；
+    4. 同步精简并更新 `CODE_AS_POLICIES_SYSTEM_PROMPT` API 说明（移除“下降必须全张”等单任务教条）。
+  - [real_robot_runner.py](pipeline/aspire/real_robot_runner.py)：在 `REMOTE_EXECUTE_PROGRAM_SCRIPT` 与 `_estimate_exec_timeout_s` 中接入双臂同步插值 `move_both` 与双手同步 `hand_both`，速度上限同步放宽至 `0.35 rad/s`。
+- **验证结果（离线 MuJoCo 验证，未中断用户正在运行的 8765 服务，零动机器人）**：
+  - MuJoCo 实测验证双手竖掌抱盒（`left palm_n=[0,-1,0]`、`right palm_n=[0,+1,0]`）、同步抬起（`move_both`）、掌心朝上托举（`palm_n=[0,0,+1]`）、45° 自定义法向、直接手腕 `j6` 旋转（`move_joints`）及 16 cm 低空平推全部一次通过编译，**`max_ik_err = 0.00 mm`**；
+  - 新增单测 `test_l2_full_7dof_bimanual_hug_and_wrist_control`，全量回归 `pytest` 验证通过；
+  - **未验证项**：按用户要求暂未重启正在执行任务的 8765 工作台（待当前任务结束后重启即可生效），尚未上真机实跑 `move_both` / `palm_mode="inward"` 双手抱盒动作。
+
+## 2026-12-21 · 20:54 修复开机左臂自动复零服务退出时 systemd 误杀控制器问题 + 清理僵尸 ROS 节点
+
+- **根因定位（20:46–20:47 真机冷开机实录）**：
+  - 本次冷开机自动复零本身精准工作：站稳后自动测得 `L3` 跳偏 `+3` 圈（实测 `-61.29°` vs `-90.0°`）、`L5` 正常（`0` 圈），自动将 `arms_zero[1]` 更新为 `+0.07602558 rad`（残差 `-1.29°`）并平滑重启控制器站立成功（`20:47:41` 进入 `stance`）；
+  - 但由于 `kuavo-left-arm-auto-zero.service` 未声明 `KillMode=process`（默认 `KillMode=control-group`），脚本 `20:47:44` 正常退出时 systemd 顺手杀掉了同 cgroup 下新拉起的 `tmux` / `load_kuavo_real.launch`，在 `rosmaster` 留下 8 个僵尸节点导致遥控器无法再次拉起。
+- **修复与清理（全程零动机器人）**：
+  - 在 [install_left_arm_auto_zero.sh](pipeline/operate/install_left_arm_auto_zero.sh) 为服务增加 `KillMode=process`，并在 [kuavo_left_arm_auto_zero_daemon.py](pipeline/operate/kuavo_left_arm_auto_zero_daemon.py) 改用 `systemd-run --property=KillMode=process` 在独立 transient unit 中拉起重启后的控制器，已重新部署至下位机（`systemctl show` 核实 `KillMode=process`，保留 `/run/kuavo_left_arm_auto_zero.done` 本次不重复触发）；
+  - 下位机执行 `rosnode cleanup` 清空全部 8 个僵尸节点，核实 `/joy_node/capture_state` 返回 `initial`；
+  - 顺手修复 [web/workflow_api.py](web/workflow_api.py) 中 `robot_ssh.ssh_args` 调用名并完成 `py_compile`；
+  - **未验证项**：尚未再做一次完整断电冷开机以实测修复后的 `KillMode=process` 自动重启保活效果。
+
+## 2026-12-21 · 18:06 落地 Dify 风格具身工作流编排器（Embodied Workflow Studio Phase 1 + 2）
+
+- **Phase 1：后端工作流引擎、13 类原子节点库与 4 套内置模板（[pipeline/workflow/](pipeline/workflow/)）**：
+  - [schema.py](pipeline/workflow/schema.py)：实现 `workflow_v1` IR 静态校验、保留类型的 `{{node_id.field}}` / `{{sys.*}}` 变量插值解析，以及无 `eval` 的安全条件求值器；
+  - [nodes.py](pipeline/workflow/nodes.py)：封装 13 类具身原子节点（`start`、`capture_rgbd`、`sam2_segment`、`mesh_icp`、`vlm_plan`、`vlm_judge`、`code_compile`、`human_gate`、`robot_execute`、`recalibrate`、`memory_reflect`、`if_else`、`loop_control`），支持大模型节点独立选择 API Profile / 模型 ID / Thinking Effort，以及任意真机执行节点共享 `dry_run` 与物理安全不变量；
+  - [engine.py](pipeline/workflow/engine.py) & [store.py](pipeline/workflow/store.py)：实现 DAG + 受控回边调度、全局步数熔断器、`human_gate` 异步暂停/审批唤醒、单节点试跑（复用历史上下文）与每步实时落盘 `trace.json`；
+  - [templates.py](pipeline/workflow/templates.py)：内置 4 套开箱模板（`标准 L2 自主抓放闭环`、`SAM2 + Mesh 精定位 → 人工确认 → 真机执行`、`双模型异构协作`、`纯离线感知调试流`）；
+  - [web/workflow_api.py](web/workflow_api.py) & [web/server.py](web/server.py)：挂载 `/api/workflow/{catalog,get,save,delete,validate,run,test_node,run_status,resume_gate,stop,image}` REST 路由，并在 [web/preview_ui.py](web/preview_ui.py) 注册新前端静态资源。
+- **Phase 2：零构建 Dify 风格可视化画布前端（[web/workflow.js](web/workflow.js)、[web/workflow-panel.css](web/workflow-panel.css)、[web/index.html](web/index.html)）**：
+  - 在侧边栏新增独立「工作流编排」Tab，实现三栏 Studio 布局（左栏节点库与历史运行回放、中栏支持平移/缩放/拖放/SVG 贝塞尔连线/自动排版/实时节点状态高亮与人工审批浮窗的无限画布、右栏节点表单 + Dify 风格上游变量插入器 + 图文输出预览 +「仅试跑此节点」按钮）。
+- **验证结果（零真机动作，全部实测通过）**：
+  - **语法与全量回归单测**：`node --check web/workflow.js web/aspire.js`、`py_compile`、`pytest pipeline/workflow/test_workflow_engine.py web/test_preview_ui.py web/test_aspire_snapshot.py pipeline/aspire/test_real_agent_loop.py` 共 **`54 passed in 12.88s`**（涵盖 4 套模板校验、变量解析、回环重写、人工闸门暂停唤醒、无守卫死循环熔断、单节点试跑与预览页 HTML/SVG 完整性检查）；
+  - **真实 RGB-D + 本机 TITAN X SAM2 端到端联调（8765 + 9102 在线）**：通过 `POST /api/workflow/run` 完整跑通内置模板 `tpl_offline_perception_debug`（读取今日 `web_20261221_172732_live/round_02` 真实 RGB-D）：
+    - 5 个节点全部 `ok`：`start_1` → `cap_1`（`table_z=0.1364 m`）→ `sam_1`（本机 `sam2.1-hiera-base-plus`，`score=0.9509`，`1446 px`）→ `mesh_1`（`foam_cube_55mm`，`yaw=-84.3°`，`rmse=4.09 mm`，`inlier=0.995`，`360.5 ms`）→ `check_rmse`（`4.09 < 6.0 → true`）；
+    - 验证 `POST /api/workflow/test_node` 复用 `seed_run_id` 单节点试跑通过，`/api/workflow/image` 返回 SAM2 掩码叠加图（`49985 bytes`）与 Mesh ICP 预览图（`54619 bytes`）均 `HTTP 200`；
+  - **未验证项**：Phase 3 尚未在真机上以 `dry_run=false` 跑通「SAM2 + Mesh → 人工确认闸门 → 真机执行」闭环，也尚未在真实浏览器人工拖拽连线交互体验。
+
+## 2026-12-21 · 17:52 升级 3D Mesh ICP（SE(2)+z + 多起点防局部极小）、修复中文网格乱码与补齐前端面板
+
+- **1. 升级 [mesh_objects.py](pipeline/aspire/mesh_objects.py) ICP 与 [real_code_policy.py](pipeline/aspire/real_code_policy.py) 日志**：
+  - 将支撑面高度由写死 `table_z_m` 升级为自适应 **`SE(2)+z`**：当观测顶面反推支撑高度与 `table_z_m` 偏差 `≤ 18 mm` 时贴合桌面 `table_z_m`，若物体放置在垫高盒/托盘上方（`> table_z_m + 18 mm`）则自动取实测支撑高度 `est_support_z = obs_top_z - mesh_h`，并在配准结果与 `locate_mesh` 日志中显式输出 `support_z_m`、`top_z_m`、`above_table_m`；
+  - 将偏航粗搜由每 `30°` 单起点升级为 **`0..360°` 每 `15°`（24 候补）+ Top-4 多起点 Trimmed SE(2) ICP 精修**，消除对称立方体在 `45°` 附近的局部极小跳变。
+- **2. 修复执行网格图中文方块乱码（`□□□□`）**：
+  - 在 [real_robot_runner.py](pipeline/aspire/real_robot_runner.py) 新增 `_load_grid_font(size)`，优先加载系统已安装中文字体（`NotoSansCJK-Bold.ttc` / `NotoSansCJK-Regular.ttc` / `DroidSansFallbackFull.ttf` / `MiSans-Medium.ttf`），并加宽标签底条至 `440 px`。
+- **3. 补齐新版前端 3D Mesh 资产库 & SAM2 状态面板**：
+  - 在 [web/index.html](web/index.html) 的 `.task-advanced` 中新增折叠卡片「3D Mesh 资产库与 SAM2 分割服务」（`#aspire-mesh-sam-panel`），并在 [web/aspire.js](web/aspire.js) 接入 `renderMeshesAndSam` / `renderSamHealth`、`.obj/.stl/.ply` 导入/删除及本机/远端 SAM2 URL 配置与 `/healthz` 测活。
+- **验证结果（全部实测通过，零动机器人）**：
+  - **真机实图 `web_20261221_172732_live` 复测（本机 TITAN X `sam2.1-hiera-base-plus` + `foam_cube_55mm`）**：
+    - Round 1：`yaw = -84.5°`，`rmse = 3.49 mm`，`inlier = 99.5%`，`grasp = [0.50695, 0.20748, 0.1567]`；
+    - Round 2：`yaw = -84.2°`，`rmse = 3.41 mm`（原 `4.13 mm`），`inlier = 99.3%`，`grasp = [0.50611, 0.20679, 0.1567]`；Round 1/2 偏航跳变由 **`44.7°`** 降至 **`0.3°`**，抓取 XY 重复性 `< 0.9 mm`；
+    - Round 3：`yaw = 8.3°`，`rmse = 4.49 mm`（原 `5.99 mm`），`inlier = 100.0%`（原 `97.8%`）；
+  - **抬高托盘 `SE(2)+z` 仿真测试（`+102 mm` 垫高、`yaw = 127°`）**：解算 `support_z = 0.2367 m`（误差 `0.0 mm`）、`above_table_m = 0.102 m`、`yaw = 127.0°`（`mod 90°` 误差 `0.00°`）、`rmse = 0.02 mm`；
+  - **中文网格渲染**：`_load_grid_font(14)` 命中 `NotoSansCJK-Bold.ttc`，合成测试图确认中文标签清晰无 `□□□□`；
+  - **语法、单测与服务**：`node --check web/aspire.js`、`py_compile`、`pytest pipeline/aspire/test_real_agent_loop.py web/test_aspire_snapshot.py web/test_preview_ui.py` 共 **`48 passed in 14.62s`**；已重启 8765 训练台，`/`、`aspire.js` 返回 `HTTP 200`，`/api/aspire/real/overview` 返回 `meshes=['foam_cube_55mm']` 且 `sam.health.ok=True`（`354.2 MiB` VRAM）；
+  - **未验证项**：尚未在真实浏览器人工点击上传新 Mesh 文件，也尚未在真机垫高托盘场景下实跑一轮抓放。
+
+## 2026-12-21 · 17:12 本机 TITAN X 部署 SAM2.1-base-plus + 移植 3D Mesh ICP 感知与修复 top_z 日志歧义
+
+- **本机 GPU 环境与 SAM2.1 部署**：
+  - 新建独立环境 `.venv-sam2`（已加入 `.gitignore`），安装兼容 NVIDIA TITAN X（Pascal `sm_61`）的 `torch==2.5.1+cu124` + `transformers==4.57.6`，在 [sam_perception_service.py](pipeline/aspire/sam_perception_service.py) 中按显卡计算能力自动选最优精度（`sm_61` 自动用全速 FP32，Volta/Turing 用 FP16，Ampere+ 用 BF16），默认地址切为本机 `http://127.0.0.1:9102`，默认模型为 `facebook/sam2.1-hiera-base-plus`；
+  - 已在本机 TITAN X 启动后台常驻服务 `http://127.0.0.1:9102`（`/healthz` 返回 `ok: true, vram_mb: 354.2`，整卡仍空闲 `9.47 GB` 显存，系统可用内存 `3.5 GiB`）。
+- **移植 3D Mesh ICP 与 L2/Web 接入（零多余门限）**：
+  - 从 `feat/aspire-mesh-sam-5090-2` 干净移植 [mesh_objects.py](pipeline/aspire/mesh_objects.py) 与 [sam_perception_service.py](pipeline/aspire/sam_perception_service.py)，并在 [real_code_policy.py](pipeline/aspire/real_code_policy.py) 新增 `robot.locate_mesh(mesh_id, u_1000, v_1000)` 与 `robot.segment_3d(u_1000, v_1000)` API；
+  - 同时修复刚才 `web_20261221_164305_live` 暴露的大模型误读 `top_z` 问题：`snap_object` 日志改写为同时明确标注 `top_z_base`、`高于桌面 table_z +Δz` 与 `bottom_z_base`，并在 L2 系统提示词中明确说明画面中大纸箱顶面本身即为 `scene["table_z"]`；
+  - 在 [web/aspire_real.py](web/aspire_real.py) 与 [web/server.py](web/server.py) 接入 Mesh 上传/删除与 SAM2 配置/测活接口，已重启本地 8765 工作台加载新后端。
+- **真机实图实测与单测验证**：
+  - 用今日 `web_20261221_164305_live/round_01/head_rgb.jpg` + `head_depth.npy`（左侧橙色泡棉方块）端到端实测本机 `sam2.1-hiera-base-plus` + `foam_cube_55mm` Mesh ICP：
+    - SAM2 掩码置信度 **`0.9465`**，面积 **`1405 px`**，热推理耗时 **`220.9 ms`**；
+    - 3D Mesh ICP 配准 **`fit_rmse = 3.42 mm`**、**`inlier_ratio = 1.0`（400/400 点贴合）**，输出抓取中心 **`[0.5268, 0.2346, 0.1567]`**（`table_z + 22 mm`）及精确偏航 **`yaw = 172.2°`**；
+  - `pytest pipeline/aspire/test_real_agent_loop.py web/test_aspire_snapshot.py web/test_preview_ui.py` 共 **`48 passed in 13.44s`**；
+  - **未验证项**：尚未基于新接入的本机 SAM2 + Mesh ICP 与修复后的 `top_z` 日志重新上真机跑完一轮左手抓取接力。
+
+## 2026-12-21 · 16:30 合并 Codex 前端重构（`feat/workbench-ui-review-20261219`）并重启工作台
+
+- 将独立前端分支 `feat/workbench-ui-review-20261219`（`b126867`，20 个纯 `web/` 文件：重构训练台导航、SVG 图标、`workbench.css` / `data-panel.css` / `live-panel.css` / `task-panel.css`、静态快照时序与桌高来源区分展示、采集复核队列）干净合并进当前主分支 `feat/aspire-l2-cal-stream-20261218`；代码文件零冲突，完全不引入旧的 `foam_collection` 或多余运动门限（界面已自动按 `capabilities.foam_collection` 降级隐藏）。
+- **验证项**：全部 7 个前端 JS 文件 `node --check` 通过，`web/` Python 文件 `py_compile` 通过，`web.test_preview_ui` 与 `web.test_aspire_snapshot` 回归通过；重启本地 8765 工作台后验证 `/`、`/workbench.css`、`/workbench.js`、`/icons.svg`、`/api/aspire/real/overview` 均返回 `HTTP 200`。
+- **未验证项**：尚未在真实浏览器人工点遍全部新版页面交互。
+
+## 2026-12-21 · 16:23 修复 L2 沙盒互相矛盾的腕部离桌硬门限（解决抓方块 3 连退回）
+
+- **问题根因（复盘 `runs/aspire/real_loop/web_20261221_160744_live`）**：
+  - 本轮大模型编写的抓取策略本身完全合理（`GRASP_ABOVE=0.015~0.025`、纯垂直两段慢速下探、高空横移投放），却被 [real_code_policy.py](pipeline/aspire/real_code_policy.py) 内两处过死且自相矛盾的腕部离桌门限连续退回 3 次：
+    1. `move_to` 硬拦 `wrist_z < guard_table_z + 18 mm`；
+    2. `_validate_segment` 对包括纯垂直下探终点在内的整段轨迹都硬拦 `clearance < 30 mm`。
+  - MuJoCo 实算显示：水平侧抓姿态下拇指在上、腕底在下，抓取 `z_abv=15 mm` 时 `wrist_z - table_z = +8.2 mm`，抓 5 cm 方块中心 `z_abv=25 mm` 时 `wrist_z - table_z = +13.0 mm`（甚至到方块顶面 `50 mm` 时也仅 `+25.5 mm`），原 `18 mm / 30 mm` 门限从几何上彻底封死了抓取 5 cm 方块的可能。
+- **修复落点**：
+  - 将 [real_code_policy.py](pipeline/aspire/real_code_policy.py) 中 `move_to` 腕部硬底线改为 `guard_table_z + 2 mm`（防止压穿桌面，同时放行 `15~25 mm` 正常抓取）；
+  - 将 `_validate_segment` 拆分为「任意轨迹点腕部硬底线 `≥ 2 mm`」+「横向大跨度扫移（`horiz_sweep > 8 cm`）才要求腕部离桌 `≥ 22 mm`」，不再误杀纯垂直下探与垂直抬升。
+- **验证结果**：
+  - 离线复放 `web_20261221_160744_live/round_01` 原失败策略（`GRASP_ABOVE=0.025`）与 `GRASP_ABOVE=0.015` 均一次通过沙盒编译；
+  - `pytest pipeline/aspire/test_real_agent_loop.py` 全部 `31 passed`；已重启本地 8765 工作台加载新代码。尚未再次上真机跑完抓放。
+
+## 2026-12-21 · 16:06 双臂 6 点 3+3 手眼标定验收并启用（精度大幅提升）
+
+- 经用户现场同意，通过本地工作台（`uv run` 完整 `mujoco/scipy/cv2` 运行时，`http://127.0.0.1:8765/#aspire`）完成新一轮双臂 6 点直腕高空手眼标定采图（`cal_20261221_160115/round_01`），左/右臂共 6 姿态全程零跟踪滞后、零故障一次通过。
+- **3+3 解耦双臂联合解算质量报告（9/9 项全部 PASS，0 warning，0 failure）**：
+  - 头部外参：`pos_in_base = [0.1286, -0.0211, 0.6787] m`，`pitch_down = 52.087°`，`yaw = 5.419°`，`roll = 0.631°`，`depth_scale = 1.0000`；
+  - 手臂 2D 轮廓贴合度：**`0.04 px`**（较 12-18 的 `0.55 px` 提升 13×）；
+  - 前臂深度一致性：**`5.4 mm`（`n=47`）**（较 12-18 的 `19.3 mm` 提升 3.6×）；
+  - 留一姿态稳定性 (LOO)：**中位 `3.2 mm`（max `17.1 mm`）**（较 12-18 的 `22.6 mm` 提升 7×）；
+  - 左/右臂独立解算一致性：**`25.9 mm`**（其中 `y` 向差仅 `1.1 mm`）；
+  - 目视核验 `runs/aspire/calibration/candidate_proof.jpg` 与 `candidate_compare.jpg`：全部 6 帧的绿色前臂线、红腕点与青色掌心线均精准贴合实体双臂中心线。
+- **启用后只读实测桌高复核**：`table_z_base_m = 0.1347 m`，实时实测 `live_table_z_m = 0.13508 m`，**桌高差由 `+14.4 mm` 收敛至 `+0.38 mm`（`inliers=41957`, `std=2.71 mm`）**。
+- **未验证项**：尚未基于本次新外参启动新一轮 ASPIRE L2 真机抓取入盒实测。
 
 ## 2026-12-21 · 15:52 升级 H12 原厂状态机自动同步（解决站立后仍显示 initial）
 
@@ -538,6 +656,34 @@
   - 已验证 `REMOTE_BIMANUAL_CAL_SCRIPT` AST 语法、`test_real_bridge.py` + `test_real_agent_loop.py` **44/44 通过**，并重启本机 8765 工作台（`pid=26333`，HTTP 200）。
 - **尚未验证**：
   - 标零后的居中 6 姿双臂联合相机外参重采与 7/7 门禁验证（`< 35 mm` 左右臂一致性）。
+
+## 2026-12-19 · 参数化入盒预演与导出证据
+
+- 仅当后端声明支持、使用 L2 且勾选单块泡棉自动采集时，预演不要求模型。仍要求设备配置、非空指令且没有进行中的操作。真机采集保留终验模型与三项现场确认，普通 L1、L2 条件不变。提交前再次核对按钮条件。未新增运动门限。
+- 验收卡按后端实际返回的非负整数字段显示阶段图、末段头图匹配数和导出帧数，不填充缺失值。仅在采集完成且四项验收布尔值均通过时显示合规数据集名称，过滤路径。
+- 使用本机隔离预览和浏览器内存替身复测模型缺失、设备缺失、空指令、能力缺失、任务忙碌、模式切换、确认后模型失效、取消和单次请求参数。复测 16 与 2 张、部分结果及异常类型，复核运行和终态显示。无实际 POST，未接入真实服务或机器人，未实际采图、录制或导出。
+
+## 2026-12-19 · 只读体检中的桌高来源
+
+- 「现场监控」和「关节与传感器」区分本次实测、上次有效、标定参考及暂无测量。仅当本次体检明确返回已测得、未拒绝、数值有效且未声明缺少头部彩深时才标为本次实测。拒绝时只在警告中列出本次未采用的测量、偏差、原因和传感器错误，保留可用图像。缺少判定的旧接口不再把缓存显示为本次结果。
+- 仅修改显示。旧缓存和参考值使用警示色，不改变后端判定、数值门限、预演或执行条件。标准库 5 项、JS 语法和基于 `185a4dd` 的三方文件兼容检查通过。隔离浏览器用模拟响应复核有效测量、零值、漂移拒绝、缓存、参考、缺测、传感器错误、旧字段缺失及恢复，另复测时钟证据、缺图清除、只读记录。桌面及手机模拟视口无实际 POST，未连接设备或验证真实桌高。
+
+## 2026-12-19 · 独立界面分支的快照与主树兼容性复核
+
+- 静态快照的上位机钟差、原始帧龄、替代时间源和关节配对信息与实时状态分开显示。缺少快照或图像字段时清除对应旧图，证据不齐时不显示体检通过。工作面静态复核显示为只读，保留腕图标注切换与单次采集阶段。
+- 以 `185a4dd` 为共同基线，用 `git merge-file -p` 仅在内存中检查当前主树与本分支的 `web/aspire.js`，无冲突、无同名顶层函数，两个版本均通过 `node --check`。隔离浏览器以模拟帧复测两个版本的时间源、缺图清除、腕部标注与只读记录。合成脚本另验主树的分手阶段证据与采集停止条件。无实际 POST，未连接设备，未执行分支合并。
+
+## 2026-12-19 · 独立训练台界面及离线验收
+
+- 工作仅在 `feat/workbench-ui-review-20261219` 的独立工作树内进行。生产服务只增加新界面静态资源的白名单路由。未合并主分支，未连接设备、调用真机、提交训练或访问真实凭据。
+- 工作台可从一句任务描述进入自主任务页，默认自动选臂，进入时不发动作。任务草稿在当前标签页保留，覆盖自主任务中的原稿时可恢复。流程入口用现有 `/api/pipeline` 九步状态生成五组摘要，优先展示首个未完成环节。支持浏览器前进后退、键盘切换、手机菜单、深色模式和减少动画。
+- 设备现场保留 SSH、相机按需加载、模型视角、控制顺序、日志与原有确认条件。反馈按原通道编号展示。工作台、设备现场和自主任务的实时腕图按此机已核实的左右互换布线标注，左腕对应 ROS 右路。切换目标或端口时退回话题名，显示偏好仅在当前标签页保存。历史回放沿用导入配置，动作映射未改。网页停止请求无法替代现场急停。
+- 自主任务分工作台、相机标定和系统提示词。保留运行中断、停止、采图与人工确认。泡棉录制选项只在后端报告能力时出现，默认不选，L1 取消并禁用。规划预演不录制。此分支沿用现有后端能力，模拟显示不证明真机采集已验收。
+- 录制与回放支持筛选队列、切换主画面、调速、连续复核和带入导出。导出页增加预检与回看入口。数据集可按格式配置训练或转换，训练按位置和模板保存参数草稿。数据同步和正式训练增加操作前的确认，停止任务核对来源与编号。新增确认不涉及运动参数或标定门限。
+- 隔离预览见 `web/preview_ui.py` 与 `web/README.md`。只监听本机，使用虚构数据并标识预览，拒绝 POST。标准库回归 `python3 -m unittest web.test_preview_ui` 5 项通过。脚本语法、两个预览文件的 Ruff 检查与 `git diff --check` 通过。
+- 用 agent-browser 和 Playwright 在隔离 Chrome 测试首页任务带入、原稿恢复、刷新保焦点、菜单和键盘、设备确认弹窗取消、相机加载与清除、左右腕物理侧和仅 ROS 显示切换。检查了无数据、离线、缺失反馈和故障码。8 个页面在 1440、390、1280、320 像素宽组合中未见页面级横向溢出，浅色桌面与手机、深色桌面共 24 个默认视图的 axe 指定 WCAG 规则扫描未报告违规。自动扫描不覆盖完整无障碍体验。
+- 对齐自动采集状态约定。勾选后单次参数化执行，录制前复拍与重算关节，失败不重抓，模型用于终验。采集期间禁用模型引导和强制中断，仅保留普通停止请求。浏览器内存替身验证 13 种运行阶段和 6 种收尾状态，核对预演与确认后的单次请求参数、停止请求及普通任务引导恢复，无实际 POST。
+- 其他页面使用同一隔离预览和浏览器内存替身核对 L2/L1 参数、真机确认条件、任务停止可见性、复核队列、导出回跳、同步和训练取消确认、参数保留及任务筛选。未验证真实模型调用、现场布线、相机时序、控制器、真实录制写盘、导出数据正确性、服务器同步和训练。未在真实手机或 Safari 上测试。
 
 ## 2026-12-18 · 只读排查左臂 `zarm_l3_joint` 零点偏移根因（确认非软件配置改动，定位至瑞沃 `0x02` 硬件/编码器零位）
 
