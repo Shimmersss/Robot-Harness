@@ -1,6 +1,6 @@
 """GR00T 推理服务（训练机上运行，需要 torch 和 gr00t）。
 
-协议与 reference/kuavo-groot-deploy/policy_server_lite.py 兼容（ZMQ REP + pickle，端点 ping / get_action / kill），
+协议与机器人上原有的 policy_server_lite.py 兼容（ZMQ REP + pickle，端点 ping / get_action / kill），
 另外：
 - get_action 的观测里可以不给 "video"，改给 "video_jpeg": {话题名: JPEG 字节}。服务端按 profile 取三路话题，
   用与训练导出相同的方式（PIL 解码、头部旋转）处理成模型图像。上位机不必解码，单次请求约 0.2 MB。

@@ -26,7 +26,7 @@
 
 ## GR00T 命令行训练与评测（RTX 5090）
 
-训练机工作目录记为 `$GROOT_WORKDIR`，里面约定这些子目录：`GR00T/`（代码和 `.venv`、`models/`）、`kuavo/`（本仓库的 `pipeline/` 和 `reference/kuavo-groot-deploy/` 的同步副本）、`datasets/`、`runs/`、`evals/`、`logs/`、`ffmpeg7/lib`（torchcodec 用的 FFmpeg 7.1 库）、`cache/`。
+训练机工作目录记为 `$GROOT_WORKDIR`，里面约定这些子目录：`GR00T/`（代码和 `.venv`、`models/`）、`kuavo/`（本仓库 `pipeline/` 的同步副本）、`datasets/`、`runs/`、`evals/`、`logs/`、`ffmpeg7/lib`（torchcodec 用的 FFmpeg 7.1 库）、`cache/`。
 
 ```bash
 # 去掉指定示范，生成训练子集（统计量由 GR00T 训练时按子集重算）
@@ -41,11 +41,11 @@ eval/eval_groot.sh <检查点目录（绝对路径）> <输出目录> <标签> [
 
 `eval/groot_open_loop.py` 沿用 GR00T 仓库 `open_loop_eval.py` 的取帧和推理流程，每 16 帧推理一次，输出每段示范的 26 维对比图、`summary.json` 和 `summary.md`（左臂、左手、右臂、右手四组平均绝对误差）。
 
-`eval/groot_server_check.py` 不依赖 torch。它用 `reference/kuavo-groot-deploy/policy_client_lite.py` 连接 `policy_server_lite.py`，拿数据集里的真实帧请求动作，检查返回的四组键、形状、有没有 NaN，并判断手臂输出是绝对角还是增量。加 `--hand-events` 会在每次抓、放前取帧；结果里另有手臂误差与“原地不动”的对比。单元测试：`python -m unittest pipeline.eval.test_groot_server_check`。推理服务只监听训练机本机，从 Mac 用 SSH 端口转发访问。
+`eval/groot_server_check.py` 不依赖 torch。它用 `deploy/groot/client.py` 连接推理服务，拿数据集里的真实帧请求动作，检查返回的四组键、形状、有没有 NaN，并判断手臂输出是绝对角还是增量。加 `--hand-events` 会在每次抓、放前取帧；结果里另有手臂误差与“原地不动”的对比。单元测试：`python -m unittest pipeline.eval.test_groot_server_check`。推理服务只监听训练机本机，从 Mac 用 SSH 端口转发访问。
 
 ## GR00T 上机部署（deploy/groot）
 
-不要用 `reference/kuavo-groot-deploy/` 部署本项目训练的模型，它和本项目数据有 5 处不一致，其中最危险的是手臂会被加两次当前角（见 WORKLOG 12-09）。本目录按训练数据的规则重写了部署链路。
+不要用机器人上原有的 GR00T 部署脚本（下位机 `~/kuavo-ros-opensource/GROOT/`）部署本项目训练的模型，它和本项目数据有 5 处不一致，其中最危险的是手臂会被加两次当前角（见 WORKLOG 12-09）。本目录按训练数据的规则重写了部署链路。
 
 | 文件 | 跑在哪 | 作用 |
 | --- | --- | --- |

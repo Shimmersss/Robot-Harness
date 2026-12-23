@@ -18,7 +18,6 @@
 
 | 内容 | 来源 |
 | --- | --- |
-| [`reference/kuavo-groot-deploy/`](reference/kuavo-groot-deploy/) | 从机器人下位机复制的 GR00T 部署脚本，原作者和许可未注明，仅作历史参考 |
 | [`pipeline/operate/quest_usb_video/quest_apk/proto/`](pipeline/operate/quest_usb_video/quest_apk/proto/) | Quest 与乐聚 App 通信的消息定义，其中 `hand_pose.proto` 按乐聚 App 还原 |
 
 机器人、相机和头显的产品名、商标及截图中的产品图片归各自权利人所有。模型权重、数据集和运行时另行安装的依赖不在仓库内，使用时遵守各自的许可。

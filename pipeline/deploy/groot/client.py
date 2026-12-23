@@ -1,6 +1,6 @@
 """推理服务客户端：ZMQ REQ + pickle，只依赖 pyzmq。兼容 Python 3.8。
 
-协议与 reference/kuavo-groot-deploy/policy_client_lite.py 相同：
+协议（与机器人上原有的 policy_client_lite.py 相同）：
   {"endpoint": "ping"}                     -> {"status": "ok"}
   {"endpoint": "get_action", "data": obs}  -> 动作字典，出错时为 {"error": "..."}
   {"endpoint": "info"}                     -> 服务端的检查点、profile 等信息（本项目的 policy_server.py 才有）

@@ -90,15 +90,12 @@ def stage_times(policy, run, n: int) -> dict:
 
 def soak(args):
     """经 ZMQ 连续请求真实推理服务，计客户端看到的完整往返时间，逐分钟记录。"""
-    import sys
-
-    sys.path.insert(0, "reference/kuavo-groot-deploy")
-    from policy_client_lite import PolicyClientLite
+    from pipeline.deploy.groot.client import PolicyClient
 
     profile = M.DeployProfile.load("pipeline/deploy/groot/profiles/foam-box-20261207.json")
     samples = [s for d, e in zip(args.dataset, args.episode) for s in load_frames(Path(d), e, args.frames)]
     requests = [jpeg_request(s, profile) for s in samples]
-    client = PolicyClientLite(port=args.port)
+    client = PolicyClient(port=args.port, timeout_ms=15000)
     deadline = time.time() + 180   # 等模型加载和编译
     while True:
         try:
@@ -116,7 +113,7 @@ def soak(args):
         while time.time() - t_min < 60:
             t = time.perf_counter()
             try:
-                out = client.get_action(requests[count % len(requests)])
+                out = client.call("get_action", requests[count % len(requests)])
                 errors += not all(np.isfinite(out[g]).all() for g in M.GROUPS)
             except RuntimeError as e:
                 errors += 1

@@ -11,6 +11,9 @@
 # 乐聚 App 逆向材料，不得公开
 /kuavo/
 
+# 机器人上原有的部署脚本，作者和许可未注明
+/reference/
+
 # 数据、训练产物
 datasets/
 kuravo_bags/
