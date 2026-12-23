@@ -1,7 +1,10 @@
-"""隔离检查举臂采集的故障处理，不加载 ROS，不连接设备。"""
+"""举臂脚本的离线检查：故障处理、姿态选项与放回规划。不加载 ROS，不连接设备。"""
 
+import json
 import math
 import sys
+import unittest
+from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
@@ -118,3 +121,95 @@ def test_unconfirmed_restore_cannot_be_success(monkeypatch, capsys):
     code, _, modes, _ = run(monkeypatch, "restore")
     assert code == 1 and modes == [2, 1]
     assert "[DONE]" not in capsys.readouterr().out
+
+
+POSE_JSON = Path(
+    "runs/foam-box/FB-OBS-20261214-02/FB-OBS-20261214-02-175958/"
+    "B-1797245276623/pose-offline.json"
+)
+
+# 修改前的左臂关键帧，右臂由镜像得到。
+OLD_LEFT = {
+    "rest": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    "tuck_back": [1.0, 0.12, 0.0, -2.4, 0.0, 0.0, 0.0],
+    "lift_behind": [-0.7, 0.2, 0.0, -2.4, 0.0, 0.0, 0.0],
+    "reach_high": [-0.65, 0.15, -0.1, -1.7, 0.0, 0.0, 0.0],
+    "pre_grasp": [-0.2644, 0.24, -0.1993, -1.6531, -0.5074, 0.0, 0.0],
+}
+
+
+class RaiseArmsTest(unittest.TestCase):
+    def assert_lowers_from_above(self, side, q):
+        """放回须先到 reach_high，不得从准备位直接后收或下落。"""
+        self.assertFalse(guide.is_low_below_table(q))
+        names = [name for name, _ in guide.plan_safe_lower_from_any_waypoints(side, q)]
+        self.assertEqual(names[-4:], ["reach_high", "lift_behind", "tuck_back", "rest"])
+        self.assertIn(names[:-4], ([], ["clear_above"]))
+
+    def test_return_actions_reject_vla_poses(self):
+        for action in ("return-ready", "return-and-lower"):
+            for pose in ("vla-ready", "h02"):
+                with self.assertRaises(SystemExit):
+                    guide.parse_args(["--action", action, "--pose", pose])
+            self.assertEqual(guide.parse_args(["--action", action]).pose, "pre-grasp")
+
+    def test_original_poses_unchanged(self):
+        mirror = [1, -1, -1, 1, -1, 1, -1]
+        for name, q in OLD_LEFT.items():
+            self.assertEqual(guide.get_arm_pose("left", name), q)
+            self.assertEqual(
+                guide.get_arm_pose("right", name), [round(v * s, 4) for v, s in zip(q, mirror)]
+            )
+        self.assertEqual(
+            guide.build_raise_sequence("pre-grasp"),
+            ["tuck_back", "lift_behind", "reach_high", "pre_grasp"],
+        )
+        self.assertEqual(guide.build_raise_sequence("high"), ["tuck_back", "lift_behind", "reach_high"])
+        self.assertEqual(guide.parse_args([]).pose, "pre-grasp")
+
+    def test_h02(self):
+        self.assertEqual(guide.parse_args(["--pose", "h02"]).pose, "h02")
+        self.assertEqual(guide.build_raise_sequence("h02"), guide.build_raise_sequence("high") + ["h02"])
+        self.assertEqual(guide.get_arm_pose("left", "h02"), guide.get_arm_pose("left", "vla_ready"))
+        right = guide.get_arm_pose("right", "h02")
+        self.assertEqual(right, [-0.1292, -0.1603, 0.087, -1.9318, 0.2928, 0., 0.])
+        self.assert_lowers_from_above("right", right)
+        report = Path("runs/foam-box/H-offline-20261214/poses.json")
+        if report.exists():
+            self.assertEqual(right, json.loads(report.read_text())["poses"][2]["q"])
+
+    def test_vla_ready_option(self):
+        self.assertEqual(guide.parse_args(["--pose", "vla-ready"]).pose, "vla-ready")
+        seq = guide.build_raise_sequence("vla-ready")
+        self.assertEqual(seq, ["tuck_back", "lift_behind", "reach_high", "vla_ready"])
+        # 放回走同一组过渡点的逆序，与离线检查的往返路径一致。
+        self.assertEqual(guide.build_lower_sequence(), seq[-2::-1] + ["rest"])
+        for side in ("left", "right"):
+            q = guide.get_arm_pose(side, "vla_ready")
+            self.assertEqual(q[5:], [0.0, 0.0])
+            self.assert_lowers_from_above(side, q)
+            self.assertFalse(guide.is_near_rest(q))
+
+    def test_matches_offline_result(self):
+        if not POSE_JSON.exists():
+            self.skipTest("本地没有离线结果文件")
+        report = json.loads(POSE_JSON.read_text())
+        for side in ("left", "right"):
+            self.assertEqual(guide.get_arm_pose(side, "vla_ready"), report[side]["candidate"]["rad"])
+            self.assertEqual(guide.get_arm_pose(side, "pre_grasp"), report[side]["old"]["rad"])
+
+    def test_within_deploy_limits(self):
+        try:
+            from pipeline.deploy.groot.lower_node import LowerCore, M
+        except ImportError as exc:
+            self.skipTest(f"缺少部署依赖：{exc}")
+        prof = M.DeployProfile.load("pipeline/deploy/groot/profiles/foam-box-20261207.json")
+        core = LowerCore(prof, 0.3, 0.25, 0.5, 1.5, 0.1)
+        for side, sl in (("left", slice(0, 7)), ("right", slice(7, 14))):
+            lo, hi = core.lo[sl], core.hi[sl]
+            q = guide.get_arm_pose(side, "vla_ready")
+            margin = min(min(v - a, b - v) for v, a, b in zip(q, lo, hi))
+            self.assertGreaterEqual(margin, 0.10, side)
+        # 原右臂准备位第 5 轴越过 V0 上限，这是新增选项的原因。
+        self.assertGreater(guide.get_arm_pose("right", "pre_grasp")[4], core.hi[11])
+

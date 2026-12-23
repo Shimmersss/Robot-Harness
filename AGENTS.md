@@ -16,6 +16,7 @@
 - 项目总览和目录说明见 [README.md](README.md)，代码模块说明见 [pipeline/README.md](pipeline/README.md)。
 - Mac 本地训练台入口为根目录的 `启动训练台.command`，双击会复用或启动服务并打开网页，详见 [web/README.md](web/README.md)。
 - 根目录的 `关闭训练台.command` 用于结束当前项目的本地网页服务。
+- GR00T 方块入盒现场只读检查走[只读联调手册](docs/GR00T-方块入盒只读联调.md)。常规 `upper_node.py` 会发布 `/groot/cmd/*`，不能用于只读检查。
 
 控制台「进入 VR」默认使用下位机 USB 直连 Quest 3，乐聚 MR App 显示头部主视图和左右腕画中画；显式填写 Quest IPv4 时使用 Wi-Fi。维护入口见 [Quest 操作手册](docs/kuavo-basic/Quest一键启动与录制.md)。
 

@@ -93,7 +93,9 @@ def main() -> None:
     ap.add_argument("--bags", required=True)
     ap.add_argument("--profile", required=True)
     ap.add_argument("--episodes", type=int, nargs="*", default=None)
-    ap.add_argument("--frames-per-episode", type=int, default=5)
+    selection = ap.add_mutually_exclusive_group()
+    selection.add_argument("--frames-per-episode", type=int, default=5)
+    selection.add_argument("--frames", type=int, nargs="+", help="各段指定帧号，从 0 开始")
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
 
@@ -109,6 +111,10 @@ def main() -> None:
     if src.get("task") != profile.task:
         sys.exit(f"profile 任务 {profile.task!r} 与数据集 {src.get('task')!r} 不同")
     eps = src["episodes"] if args.episodes is None else [e for e in src["episodes"] if e["episode_index"] in args.episodes]
+    if not eps or (args.episodes and set(args.episodes) != {e["episode_index"] for e in eps}):
+        ap.error("未找到全部指定示范")
+    if args.frames_per_episode < 1:
+        ap.error("每段至少检查一帧")
     report = []
     worst = {"head": 0.0, "wrist": 0.0, "state": 0.0, "action": 0.0, "arm_cmd_deg": 0.0, "hand_cmd": 0.0}
     for ep in eps:
@@ -116,7 +122,12 @@ def main() -> None:
         chunk = ei // info.get("chunks_size", 1000)
         df = pd.read_parquet(ds / info["data_path"].format(episode_chunk=chunk, episode_index=ei))
         n = len(df)
-        picks = sorted({round(i * (n - 1) / max(1, args.frames_per_episode - 1)) for i in range(args.frames_per_episode)})
+        if args.frames:
+            picks = sorted(set(args.frames))
+        else:
+            picks = sorted({round(i * (n - 1) / max(1, args.frames_per_episode - 1)) for i in range(args.frames_per_episode)})
+        if not n or picks[0] < 0 or picks[-1] >= n:
+            ap.error(f"示范 {ei} 帧号越界，共 {n} 帧")
         vids = {k: video_frames(ds / info["video_path"].format(episode_chunk=chunk, video_key=f"observation.images.{k}", episode_index=ei), set(picks))
                 for k in M.CAMERA_KEYS}
         cams, raw_wrists, sig = load_bag(Path(args.bags) / ep["clean_bag"], profile)

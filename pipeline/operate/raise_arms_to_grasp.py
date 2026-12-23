@@ -10,6 +10,9 @@
 3. `--action return-and-lower`：先从**任意位置**安全回到举起准备态并短暂停稳，再从举起准备态按逆序
    （`reach_high -> lift_behind -> tuck_back -> rest`）平稳放回最开始的双手自然下垂，并自动恢复 `arm_ctrl_mode = 1`；
 4. `--action lower`：从当前抬起态或任意位置安全放回自然垂臂并自动恢复 `arm_ctrl_mode = 1`。
+5. `--pose vla-ready` / `h02` 过渡点相同，只把 raise 的最后一段终点换成 ASPIRE 离线筛选的 VLA 准备位（左右不镜像），
+   须现场确认；`return-ready` 与 `return-and-lower` 只支持 `pre-grasp` 和 `high`；
+6. 单文件零第三方依赖（除下位机 ROS1 标准消息外），也支持离线 `--print-poses` 查看关键帧角度。
 
 安全红线（不可绕过）：
 1. 启动前强制检查 `/sensors_data_raw`、`/sensor_data_motor/motor_error_code`（必须 0 故障）；
@@ -56,6 +59,21 @@ RIGHT_POSES_RAD: dict[str, list[float]] = {
     for name, q in LEFT_POSES_RAD.items()
 }
 
+# 实验 B 后用 ASPIRE + MuJoCo 离线筛选的 GR00T/VLA 准备位，只替换最后一段终点，左右各自搜索、不镜像。
+# 数值逐位取自 runs/foam-box/FB-OBS-20261214-02/FB-OBS-20261214-02-175958/B-1797245276623/pose-offline.json
+# 的 candidate.rad；往返 rest->tuck_back->lift_behind->reach_high->vla_ready 已离线检查关节范围、
+# 桌沿和 |y| <= 0.3563 m。右臂第 5 轴 0.2603 rad，低于 V0 部署上限 0.413 rad。尚未真机举臂验证。
+VLA_READY_RAD: dict[str, list[float]] = {
+    "left": [-0.4115, 0.1843, 0.0287, -1.6228, -0.2669, 0.0, 0.0],
+    "right": [-0.3806, -0.2195, 0.0968, -1.6563, 0.2603, 0.0, 0.0],
+}
+LEFT_POSES_RAD["vla_ready"] = list(VLA_READY_RAD["left"])
+RIGHT_POSES_RAD["vla_ready"] = list(VLA_READY_RAD["right"])
+
+# 实验 H 的 H02。左臂沿用 vla-ready，右臂仅替换最后一段终点。
+LEFT_POSES_RAD["h02"] = list(VLA_READY_RAD["left"])
+RIGHT_POSES_RAD["h02"] = [-0.1292, -0.1603, 0.0870, -1.9318, 0.2928, 0.0, 0.0]
+
 # 自然垂臂起点允许偏差上限（弧度）
 START_REST_TOL_RAD = [0.40, 0.35, 0.35, 0.65, 0.40, 0.35, 0.35]
 
@@ -74,6 +92,10 @@ def build_raise_sequence(pose: str) -> list[str]:
         return ["tuck_back", "lift_behind", "reach_high"]
     if pose == "pre-grasp":
         return ["tuck_back", "lift_behind", "reach_high", "pre_grasp"]
+    if pose == "vla-ready":
+        return ["tuck_back", "lift_behind", "reach_high", "vla_ready"]
+    if pose == "h02":
+        return ["tuck_back", "lift_behind", "reach_high", "h02"]
     raise ValueError(f"未知目标姿态：{pose}")
 
 
@@ -184,7 +206,7 @@ def plan_return_and_lower_waypoints(
 
 def print_poses_table() -> None:
     print("=== Kuavo 4 Pro 零侧展举臂关键帧（单位：弧度 / 角度）===")
-    for name in ("rest", "tuck_back", "lift_behind", "reach_high", "pre_grasp"):
+    for name in ("rest", "tuck_back", "lift_behind", "reach_high", "pre_grasp", "vla_ready", "h02"):
         ql = LEFT_POSES_RAD[name]
         qr = RIGHT_POSES_RAD[name]
         print(f"\n[{name}]")
@@ -218,9 +240,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--pose",
-        choices=("pre-grasp", "high"),
+        choices=("pre-grasp", "high", "vla-ready", "h02"),
         default="pre-grasp",
-        help="目标举起准备态：pre-grasp=桌面上方约 15 cm 掌心朝下抓取准备位（默认）；high=高空前伸约 38 cm",
+        help=(
+            "目标姿态：pre-grasp=桌面上方约 15 cm 掌心朝下准备抓取位（默认）；high=高空前伸约 38 cm；"
+            "vla-ready=VLA 准备位；h02=实验 H 候选，须现场确认"
+        ),
     )
     parser.add_argument(
         "--speed",
@@ -254,7 +279,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="纯离线打印全部关键帧角度表后退出（无需连接 ROS）",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.action in ("return-ready", "return-and-lower") and args.pose not in ("pre-grasp", "high"):
+        parser.error(f"--action {args.action} 只支持 --pose pre-grasp 或 high，未提供 {args.pose} 的回位规划")
+    return args
 
 
 def _sync_dual_waypoints(
