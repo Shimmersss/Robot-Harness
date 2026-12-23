@@ -17,12 +17,13 @@
 
 | 文档 | 内容 |
 | --- | --- |
-| [Kuavo 基础调用](kuavo-basic/README.md) | 官方手册离线副本、Python 示例索引 |
+| [Kuavo 基础调用](kuavo-basic/README.md) | 官方手册索引、Python 示例 |
 | [控制方法速查](kuavo-basic/控制方法.md) | 首次站立、H12、Quest 3、键盘、ROS1、Python 和 5-W 控制 |
 | [Quest 一键启动与录制](kuavo-basic/Quest一键启动与录制.md) | 现场启动、进入 VR、录制和停止的操作手册 |
 | [Quest 手柄震动接口](kuavo-basic/Quest手柄震动接口.md) · [APK 构建](kuavo-basic/Quest手柄震动APK.md) | 震动桥接口契约和测试 APK 的构建部署 |
 | [手臂举起至抓取准备态](手臂举起至抓取准备态使用说明.md) | `raise_arms_to_grasp.py` 的零侧展举臂与放回，含 vla-ready 准备位 |
 | [方块入盒采集方案 2026-12-07](方块入盒采集方案-2026-12-07.md) | 历史。当天右手方块入盒的采集安排 |
+| [相机时序与采集验收](相机时序与采集验收.md) | 只读体检里相机时差的含义，以及录制后怎样验收 |
 | [泡棉方块下一轮采集清单](泡棉方块下一轮采集清单.md) | 下一轮右手抓取的采集单，尚未执行 |
 
 ## H12 无 Mac 采集

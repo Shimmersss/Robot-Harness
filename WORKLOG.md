@@ -1,5 +1,16 @@
 # WORKLOG
 
+## 2026-12-23 · 项目规则改为开源
+
+- 按用户要求，AGENTS.md 和计划书中的"私有仓库"规则改为按开源维护，写明密码、真实机器地址、数据、截图和第三方材料的处理要求。同步修改 README、`machines.example.md`、`.gitignore` 等处的说法。
+- 只读清点：按常见密钥格式检索提交历史，未命中；历史文件名中没有 `.env`、私钥或录制包。检索不能证明完全没有敏感内容。
+- 清点时未符合新规则的内容：`machines.md` 被跟踪，十余个文件含机器地址，根目录没有 LICENSE，官方手册副本未找到再分发许可且 `debugging.html` 疑似写有登录密码，Release `bag` 的录制包未检查画面。前两类和手册副本的处理见下一段。
+- 清理：`machines.md` 和 `docs/kuavo-basic/official/`（20 个文件）停止跟踪并加入 `.gitignore`，本机文件保留。文档和工作记录中的现场地址、公网入口、端口、主机名和设备序列号换成占位说明，原值补记到本机 `machines.md`。58 处手册链接改为官方在线页面，15 页均返回 200，引用的锚点都存在。
+- 代码：H12 示例配置的预览地址改为 `127.0.0.1`，新装后需手动填写才能在 H12 上打开；下位机现有配置不受影响。概览页在没有官方产品图时返回 404 并移除图片。测试数据改用保留地址和虚构端口。
+- 保留：机器人内部网段 `192.168.26.x`、Quest USB 隧道地址 `10.0.0.2`，以及代码中含 `/home/c518`、`/home/chase` 的默认路径，改动会影响运行。
+- 验证：按清理后的跟踪文件建立干净目录，网页首页和接口返回 200。ASPIRE 真机逻辑测试 30 项通过，`test_save_model_profile_copies_key_from_source` 单独重跑 5 次失败 2 次，原因是 `agent_api.py` 用毫秒时间戳生成配置 ID，同一毫秒会重复，与本次改动无关，未修；H12 测试 7 项仍因本机缺 ROS 失败，与清理前相同。未连接机器人，未在 H12 上验证。
+- 未处理：提交历史仍含旧地址和手册副本，LICENSE 和 Release 录制包待用户决定。
+
 ## 2026-12-23 · 方块入盒分支合并到本地 main
 
 - 合并 `feat/groot-n17-foam-box-20261211` 与远端 main（含 12-14 至 12-21 的 ASPIRE、H12 和左臂复零改动）。WORKLOG 按条目归并，两边新增 77 条和 40 条全部保留。`machines.md` 保留双方说明。
@@ -40,7 +51,7 @@
 ## 2026-12-23 · Kuavo-VLA-1.0 改用 3090 测试，环境和权重就绪，未加载模型
 
 - 选机：上午只读检查，4090（.167）空闲显存 7.2 GB、5090 空闲 9.4 GB，不够；另一台 4090（.220）空闲 21.4 GB，但他人任务利用率 99%。用户提供 3090（登录见 [machines.md](machines.md)），检查时空闲 24.2 GB、无任务，内存可用 88 GB。主机指纹由用户在 3090 上核对一致，公钥由用户自行安装。
-- 环境：用户同意后在 3090 新建 `/home/nlp/LZX/kuavo_vla/`，uv 0.11.17、Python 3.12.13、138 个依赖和缓存都在该目录内，未用 sudo。版本照搬 5090 上已通过导入检查的环境（torch 2.9.0+cu128、transformers 4.57.3 等）。从中科大镜像下载，安装时用 `--require-hashes` 按 PyPI 官方 SHA-256 校验，清单为该目录的 `requirements.lock`。
+- 环境：用户同意后在 3090 新建 `~/LZX/kuavo_vla/`，uv 0.11.17、Python 3.12.13、138 个依赖和缓存都在该目录内，未用 sudo。版本照搬 5090 上已通过导入检查的环境（torch 2.9.0+cu128、transformers 4.57.3 等）。从中科大镜像下载，安装时用 `--require-hashes` 按 PyPI 官方 SHA-256 校验，清单为该目录的 `requirements.lock`。
 - 检查：驱动 535.230.02 下 torch 能识别 3090 并报告支持 bf16。屏蔽显卡并在测试进程内模拟显卡型号后，`bench_infer` 及推理代码全部导入成功，分词器可加载，左手 36 帧、右手 24 帧样本可读。
 - 权重：固态两个分区均为 NTFS，macOS 只读挂载，未使用也未改动。改为从 Mac 直传，单连接约 1.3 MB/s，8 路分块并行约 5.8 MB/s，12.75 GB 约 37 分钟，无重试。三个分片在 Mac 上与 HuggingFace 记录的官方 SHA-256 一致，在 3090 上复核一致；代码、配置、样本等 351 个小文件同样一致。
 - 新增 [run_bench.sh](pipeline/kuavo_vla/run_bench.sh)，放在 3090 项目目录根部运行，缓存和结果只写该目录。只做过语法检查，未运行。
@@ -630,7 +641,7 @@
   - `web/aspire.js`：`pollRealJob()` 遇到短暂断连自动重连（最多 30 次、每 2 s 一次），服务恢复后自动刷新状态解锁界面；新增 `interrupted` / `failed` 状态徽章并在轮次卡片显式展示 `r.error`；
   - `pipeline/aspire/test_real_agent_loop.py`：新增 3 项单元测试覆盖远端脚本语法/退出、动态双臂超时、孤儿 `running` 转 `interrupted` 与执行异常落盘 `failed`。
 - **已验证**：
-  - 下位机（`192.168.31.37`）只读状态核查确认：双臂处于安全自然垂臂、`0` 故障码、无残留执行脚本；
+  - 下位机（`<下位机无线地址>`）只读状态核查确认：双臂处于安全自然垂臂、`0` 故障码、无残留执行脚本；
   - `node --check web/aspire.js` 通过；全部 ASPIRE 单元测试（`test_real_bridge.py` + `test_real_aspire.py` + `test_real_agent_loop.py`）**48/48 通过**（13.49 s）；
   - 本机训练台已重启并在 `http://127.0.0.1:8765/#aspire` 验证就绪，`/api/aspire/real/run?id=web_20261217_150207_live` 已正确显示为 `interrupted`。
 - **尚未验证**：
@@ -662,9 +673,9 @@
 
 ## 2026-12-15 · 5090 清理与 Kuavo-VLA-1.0 测试准备，权重上传中，未加载
 
-- 经用户确认，删除 5090 `/home/c518/lzx/` 下的 `runs/foam-box-lr-8000-b16/`（15 条全量训练检查点，8.9 GB，无其他副本，部署与实验 F/G/H 未使用）和 `cache/uv`（240 MB）。删前确认无进程使用、`.venv` 无指向缓存的链接。V0 `foam-box-hold2-8000-b16`、GR00T 底座权重和环境保留。系统盘可用由 13 GB 增至 22 GB。
+- 经用户确认，删除 5090 `~/lzx/` 下的 `runs/foam-box-lr-8000-b16/`（15 条全量训练检查点，8.9 GB，无其他副本，部署与实验 F/G/H 未使用）和 `cache/uv`（240 MB）。删前确认无进程使用、`.venv` 无指向缓存的链接。V0 `foam-box-hold2-8000-b16`、GR00T 底座权重和环境保留。系统盘可用由 13 GB 增至 22 GB。
 - 当时 5090 显存约 20 GB 被他人进程占用，利用率 95–99%；内存 60 GB 中可用约 3–4 GB。权重 bf16 需 12.75 GB 显存，当时无法加载。
-- Mac 克隆乐聚 `LeTools-Learning`（提交 `8647bc58`）到 `.venv/letools-learning`，其中 `kuavo_model/external_models/lingbot-vla-v2` 已传到 5090 `/home/c518/lzx/kuavo-vla/`。复用 GR00T `.venv`（Python 3.12.14、torch 2.9.0+cu128、transformers 4.57.3），只把缺的 torchdata 0.11.0、qwen-vl-utils 0.0.11、websockets 15.0.1、av 15.0.0、lerobot 0.4.2 以 `--no-deps` 装到 `kuavo-vla/pydeps`（约 120 MB），未建 conda 环境。屏蔽显卡后导入部署模块，依赖全部解析，停在需要 CUDA 处。推理代码对 flash-attn 为可选；视觉编码器默认 flash_attention_2，测试用 `weights/lingbotvla_cli.yaml`（复制发布 yaml，仅改 `vit_attn_implementation: sdpa`）。Qwen3-VL-4B-Instruct 只下 9 个配置和分词器文件到 `kuavo-vla/qwen3-vl-4b-config`，分词内容与权重包一致。
+- Mac 克隆乐聚 `LeTools-Learning`（提交 `8647bc58`）到 `.venv/letools-learning`，其中 `kuavo_model/external_models/lingbot-vla-v2` 已传到 5090 `~/lzx/kuavo-vla/`。复用 GR00T `.venv`（Python 3.12.14、torch 2.9.0+cu128、transformers 4.57.3），只把缺的 torchdata 0.11.0、qwen-vl-utils 0.0.11、websockets 15.0.1、av 15.0.0、lerobot 0.4.2 以 `--no-deps` 装到 `kuavo-vla/pydeps`（约 120 MB），未建 conda 环境。屏蔽显卡后导入部署模块，依赖全部解析，停在需要 CUDA 处。推理代码对 flash-attn 为可选；视觉编码器默认 flash_attention_2，测试用 `weights/lingbotvla_cli.yaml`（复制发布 yaml，仅改 `vit_attn_implementation: sdpa`）。Qwen3-VL-4B-Instruct 只下 9 个配置和分词器文件到 `kuavo-vla/qwen3-vl-4b-config`，分词内容与权重包一致。
 - 发布权重自带的归一化统计 `LET-KUAVO-VLA-1.0.json` 与代码仓库 `assets/norm_stats/kuavo.json` 不同，测试以前者为准。夹爪统计范围 0–1，与 `-grip1` 一致。
 - 新增 [make_samples.py](pipeline/kuavo_vla/make_samples.py)：从 grip1 数据集每条示范取 4 帧，存三路原图、16 维状态和按 10 Hz 重采样的未来 50 步动作。左手集 36 帧、右手集 24 帧已生成在会话草稿目录。新增 [bench_infer.py](pipeline/kuavo_vla/bench_infer.py)：显卡上按 bf16 建模、逐分片加载（避开官方先在内存建 fp32 整模、整读权重），空闲显存低于 18 GB 时拒绝加载；记录加载耗时、显存、推理耗时和零样本开环误差。两脚本通过 py_compile 与 Ruff，bench 未运行。
 - 权重上传：Mac 当前不在实验室网络，经 easytier 到 5090 实测约 0.21 MB/s，12.75 GB 估计十几小时，rsync `--partial` 后台上传，按用户要求暂停，5090 上只留下第一个分片的部分内容，可续传。5090 可访问 ModelScope、不能访问 HuggingFace；ModelScope `lejurobot/LET-KUAVO-VLA-1.0-models` 存在但未公开，文件取不到。
@@ -810,7 +821,7 @@ is_ready 1
 ## 2026-12-14 · 19:16–19:24 实验 C，vla-ready 准备位 GR00T 只读推理 10/10，未越界
 
 - 用户确认开始只读推理。Orin 重启后专用 Docker 未运行，在新运行目录 `FB-OBS-20261214-02-C` 按实验 B 参数启动。核对 NVMe、包内文件、15 个检查点文件与镜像通过，`SHA256SUMS` 为 `4e885070…`，与 B 相同。服务预热 6 次，第一次 36.3 s，之后稳定在约 405 ms，仅在 127.0.0.1:5555 监听。常驻服务 foundation_stack、传感器预览和 kuavo_bridge 均在运行，未改动。
-- 第一次观测失败，没有发出预测请求。下位机经非交互 SSH 启动时未加载 `ROS_HOSTNAME=kuavo_master`，转发节点登记为 `NUC11TNKi7`，上位机将其解析到 192.168.2.129，收不到 `/groot/observe/arm`。失败日志为 `predictC01.jsonl`。停掉该进程，设置 `ROS_HOSTNAME=kuavo_master` 后重启，话题单一发布者约 49 Hz。[只读联调手册](docs/GR00T-方块入盒只读联调.md) 已补充此项。
+- 第一次观测失败，没有发出预测请求。下位机经非交互 SSH 启动时未加载 `ROS_HOSTNAME=kuavo_master`，转发节点登记为 `NUC11TNKi7`，上位机将其解析到 <其他网段地址>，收不到 `/groot/observe/arm`。失败日志为 `predictC01.jsonl`。停掉该进程，设置 `ROS_HOSTNAME=kuavo_master` 后重启，话题单一发布者约 49 Hz。[只读联调手册](docs/GR00T-方块入盒只读联调.md) 已补充此项。
 - `predictC02.jsonl` 10/10 完成，每块 16×26 且均为有限值，回传哈希 `9450a85a…` 一致。往返中位 414.3 ms，最大 424.5 ms。三路相机同组时间戳最大跨度 56.8 ms。前 1、4、16 步相对实测的最大臂角差分别为 0.078、0.096、0.171 rad，最大差在左肩第 1 轴，16 步平均约 -0.13 rad。**160 步全部在 V0 部署范围内**，右臂第 5 轴预测 0.236–0.277 rad，上限 0.413。实验 B 同一指标为 160/160 越界。用项目 LowerCore 离线逐组推演，10 组都能连续通过 16 步闸门，B 的 10 组都在第 0 步被拒绝。[对照](runs/foam-box/FB-OBS-20261214-02/FB-OBS-20261214-02-175958/C-vla-ready/comparison.txt)
 - 左手闭合预测在静止观测下组间波动很大，首步第 1 维为 0.01–0.96，B 也有类似现象。右手预测除第 2 维为 1 外均为 0，手反馈仍全零。若执行，左手可能在空中闭合。通过离线闸门不代表可以安全执行，未验证碰撞、跟踪、手部通道、闭环或任务成功。
 - 收尾：停止转发与推理容器，确认没有残留容器、5555 已释放，结束专用 dockerd，删除运行目录和 socket，系统 Docker 保持运行。19:23 下位机复查：模式 2，站立为 1，故障码为零，硬件就绪为 1，无 GR00T 话题，双臂仍在 vla_ready，最大误差 0.023 rad，未放回。没有运行执行节点，也没有发出预测动作。[服务日志](runs/foam-box/FB-OBS-20261214-02/FB-OBS-20261214-02-175958/C-vla-ready/serviceC.txt) · [收尾](runs/foam-box/FB-OBS-20261214-02/FB-OBS-20261214-02-175958/C-vla-ready/C-stop.txt) · [复查](runs/foam-box/FB-OBS-20261214-02/FB-OBS-20261214-02-175958/C-vla-ready/after.txt)
@@ -824,7 +835,7 @@ is_ready 1
 
 ## 2026-12-14 · 19:10 vla-ready 新脚本上传下位机，只读预检通过
 
-- 经下位机无线地址 `.37` 登录。该地址在本机 known_hosts 中没有登记，用 `HostKeyAlias=192.168.27.1` 严格校验已登记的有线主机密钥。新脚本放入新目录 `~/kuavo_vla/FB-OBS-20261214-02-175958/C-vla-ready/`，SHA-256 `0a213c63…` 与本地一致。同批次目录中实验 B 使用的旧脚本 `97a24bb6…` 保留未动。
+- 经下位机无线地址登录。该地址在本机 known_hosts 中没有登记，用 `HostKeyAlias=<下位机有线地址>` 严格校验已登记的有线主机密钥。新脚本放入新目录 `~/kuavo_vla/FB-OBS-20261214-02-175958/C-vla-ready/`，SHA-256 `0a213c63…` 与本地一致。同批次目录中实验 B 使用的旧脚本 `97a24bb6…` 保留未动。
 - 19:09–19:10 下位机 Python 3.8.10 下 `--print-poses` 输出的 vla_ready 与本地一致。硬件就绪为 1，站立话题抽 1 帧为 1.0。`--pose vla-ready --arm both --dry-run` 返回 0，电机故障码为零，两臂均在自然垂臂起点，计划序列 tuck_back → lift_behind → reach_high → vla_ready。预检后没有残留节点或进程。[预检日志](runs/foam-box/FB-OBS-20261214-02/FB-OBS-20261214-02-175958/C-vla-ready/dry.txt)
 - 预检只订阅，注册了臂手发布者但没有发布消息，没有切换控制模式，也没有举臂、启动 VLA 或修改限值。墙面、纸箱和运动空间尚未现场复核，吊挂和急停未确认，新姿态尚未真机执行。
 
@@ -882,7 +893,7 @@ is_ready 1
 
 ## 2026-12-14 · 下位机 Wi-Fi 固定地址
 
-- 经有线连接配置用户确认的 C518_5G，启用自动连接，优先级 100。固定地址 192.168.31.37/24，网关和 DNS 为 192.168.31.1。已更新 machines.md。
+- 经有线连接配置用户确认的 <现场 Wi-Fi>，启用自动连接，优先级 100。固定地址 <下位机无线地址>，网关和 DNS 为 <网关地址>。已更新 machines.md。
 - 配置前 ARP 未发现占用，启用地址冲突检测。重新激活后确认静态路由、网关 3 次全通、域名解析成功，Mac 无线 SSH 核对有线主机密钥后登录成功。两条有线路由保留。
 - 未核实路由器 DHCP 地址池或设置预留，未重启验证，未操作运动控制服务。
 
@@ -1039,7 +1050,7 @@ is_ready 1
 
 ## 2026-12-14 · 修复下位机采集状态页旧 IP 绑定与 ASPIRE 连接同步
 
-- **下位机「Kuavo 采集状态」服务修复**：下位机无线 IP 变更为 `192.168.31.37` 后，`/home/lab/kuavo_vla/operate/h12_capture.json` 仍绑定旧地址 `192.168.31.235` 导致 `kuavo-h12-preview.service` 循环重启；已改为 `0.0.0.0` 并重启服务（以后 DHCP 换 IP 不再断连），实测 `GET http://192.168.31.37:8765/` 返回 200（`<title>Kuavo 采集状态</title>`）。
+- **下位机「Kuavo 采集状态」服务修复**：下位机无线 IP 变更为 `<下位机无线地址>` 后，`/home/lab/kuavo_vla/operate/h12_capture.json` 仍绑定旧地址 `<下位机无线地址>` 导致 `kuavo-h12-preview.service` 循环重启；已改为 `0.0.0.0` 并重启服务（以后 DHCP 换 IP 不再断连），实测 `GET http://<下位机无线地址>:8765/` 返回 200（`<title>Kuavo 采集状态</title>`）。
 - **本机 ASPIRE 页面连接同步**：`web/aspire.js` 监听 `kuavo-connection-changed` 时补上调用 `loadRealOverview()`，在「实时机器人」切换 IP 后 ASPIRE 顶部状态卡自动同步最新下位机地址。
 
 ## 2026-12-12 · 上线 L2 真机 Code-as-Policies 全自主反思进化引擎与持久化反思记忆库
@@ -1060,7 +1071,7 @@ is_ready 1
 
 ## 2026-12-11 · 下位机直连 NAS 与读取测速
 
-- 已验证：经 MeatShell 的 `leju xia` 会话，从下位机无线网卡 `wlo1` 访问 `192.168.2.145:445`，TCP 建连约 59.7 毫秒。复用下位机已有的 NAS 配置，以 `root` 成功认证并列出 `NAS` 共享，协商协议为 SMB 3.1.1，会话加密已启用。
+- 已验证：经 MeatShell 的 `leju xia` 会话，从下位机无线网卡 `wlo1` 访问 `<NAS 地址>:445`，TCP 建连约 59.7 毫秒。复用下位机已有的 NAS 配置，以 `root` 成功认证并列出 `NAS` 共享，协商协议为 SMB 3.1.1，会话加密已启用。
 - 已验证：原定每个样本读 64 MiB，首次测试在 70 秒内未完成，改用 256 KiB 分块从三个不同的现有演示 bag 开头限时顺序读取。实测分别为 0.057、0.131、0.135 MB/s，合计读取 2.75 MiB，用时 26.84 秒，综合 0.107 MB/s（约 0.86 Mbps）。
 - 未验证写入速度、有线网络速度及慢速原因。未落盘测试数据，未修改 NAS、机器人文件或服务，未触发机器人运动。
 
@@ -1119,11 +1130,11 @@ is_ready 1
 - `pipeline/eval/groot_server_check.py` 增加 `--hand-events`，自动在每次抓、放前取帧；增加手臂误差与“原地不动”的对比，以及有没有覆盖抓放的提示。PASS 的条件没变。
 - 发现原验收的 B2 第 16、64、128 帧都不含抓放（手只在第 153、322 帧附近动作）；第 128 帧的手臂误差 0.018 弧度，比原地不动的 0.011 还大。三帧逐值一致说明不了抓放受不受影响。`--hand-events` 给 B2 选出 141、149、310、318，给 C5 选出 42、50、197、205，已用桩客户端在本地两条录制上核对都覆盖了抓放。
 - 单元测试 38 个全部通过，`upper_node.py` 语法兼容 Python 3.8。
-- 未验证：没有连机器人和上位机，异步模式没有在 ROS 里运行过，没有用真实模型测过抓放帧。上位机直连 `192.168.2.244` 超时，经 6024 中继在主机密钥校验处失败，未绕过；代码没有同步到上位机。下位机自己暂停时上位机不知道，`skip` 会偏多，靠下位机的 `max_gap` 和限速兜底。
+- 未验证：没有连机器人和上位机，异步模式没有在 ROS 里运行过，没有用真实模型测过抓放帧。上位机直连 `<上位机无线地址>` 超时，经 <端口> 中继在主机密钥校验处失败，未绕过；代码没有同步到上位机。下位机自己暂停时上位机不知道，`skip` 会偏多，靠下位机的 `max_gap` 和限速兜底。
 
 ## 2026-12-11 · 交接上位机 N1.7 离线推理优化
 
-- 整理 [上位机 N1.7 离线推理交接](docs/GR00T-N1.7-上位机交接.md)，记录已验收镜像、检查点、断网复测步骤、性能基线和后续动作头优化方向。将实测过的 6024 中继路径补充到 [机器登录命令](machines.md)。对照了本地验收结果与分段计时；00:32 Mac mini 中继可连，上位机转接超时，未启动新实验或改动上位机配置。
+- 整理 [上位机 N1.7 离线推理交接](docs/GR00T-N1.7-上位机交接.md)，记录已验收镜像、检查点、断网复测步骤、性能基线和后续动作头优化方向。将实测过的 <端口> 中继路径补充到 [机器登录命令](machines.md)。对照了本地验收结果与分段计时；00:32 Mac mini 中继可连，上位机转接超时，未启动新实验或改动上位机配置。
 
 ## 2026-12-11 · 上位机 N1.7 图像块投影提速
 
@@ -1234,7 +1245,7 @@ is_ready 1
 
 ## 2026-12-10 · 登录上位机检查旧 GR00T 环境与 Docker
 
-- 刚开机时上位机 Wi-Fi 地址无 ARP 响应，先经下位机无线入口登录，两端均核对已登记的 SSH 主机密钥。NetworkManager 日志显示约在启动后第 51 秒，`wlan0` 才取得原地址 `192.168.2.244`。之后用该地址直连 SSH 成功，并复查 Docker 镜像数量。实测系统为 JetPack 5.1.4（L4T R35.6.0）、glibc 2.31、CUDA 11.4、TensorRT 8.5.2。根分区剩 17 GiB，`/media/data` 的独立 NVMe 剩 263 GiB。
+- 刚开机时上位机 Wi-Fi 地址无 ARP 响应，先经下位机无线入口登录，两端均核对已登记的 SSH 主机密钥。NetworkManager 日志显示约在启动后第 51 秒，`wlan0` 才取得原地址 `<上位机无线地址>`。之后用该地址直连 SSH 成功，并复查 Docker 镜像数量。实测系统为 JetPack 5.1.4（L4T R35.6.0）、glibc 2.31、CUDA 11.4、TensorRT 8.5.2。根分区剩 17 GiB，`/media/data` 的独立 NVMe 剩 263 GiB。
 - 用免密 `sudo` 只读查询 Docker。默认 daemon 的 NVIDIA 运行时已注册，镜像和容器均为 0。`/media/data/Isaac-GR00T` 仓库有 `n1.6-release` 和 `n1.6.1-release` 标签，当前 `main` 是 N1.7。检查了本地模型目录、模型缓存、相关 venv 和 Conda 环境，未找到独立 N1.6 权重或已验证的 N1.6 GPU 环境。本地有 N1.7 基座、Cosmos-Reason2-2B 和其他 N1.7 微调权重，未发现目前方块入盒的 `checkpoint-8000`。
 - 实测 `/media/data/Isaac-GR00T/.venv` 的 Python 3.10.18 能启动，已装的 PyTorch 2.10.0 为 CUDA 12.6 构建。导入 PyTorch 时缺 CUDA 12 库，`ldd` 也证实其二进制要求最高到 `GLIBC_2.35`，高于宿主的 2.31。Conda `vla` 中 PyTorch 2.1/CUDA 11.4 可识别 GPU，Python 3.8 和 Transformers 4.45.2 较旧。`c518` 与 `venv-reference` 的 PyTorch 实测为 CPU 构建。现有环境没有一套能直接加载当前 N1.7 检查点。
 - 核对 5090 源码副本的官方 Orin 容器基于 `l4t-jetpack:r36.4.0`、CUDA 12.6。[NVIDIA 的 CUDA 兼容表](https://docs.nvidia.com/cuda/cuda-for-tegra-appnote/index.html#use-the-right-upgrade-package)列出 JetPack 5.x 的官方升级包最高为 CUDA 12.2。未升级系统、安装依赖、修改 Docker、复制权重、加载模型或启动机器人节点。
@@ -1251,7 +1262,7 @@ is_ready 1
 
 ## 2026-12-10 · 上位机直连 5090；核对在上位机本地推理的条件
 
-- **直连**：按用户要求，把上位机的 `c518_car.pub` 追加到 5090 的 `authorized_keys`（28 行变 29 行，其余未动）。上位机新建 `~/kuavo_vla/deploy/ssh_5090.conf`，主机密钥单独固定，走自己的无线 `wlan0`；新增 `pipeline/deploy/groot/via_iface.py`。登录 3 次均成功。
+- **直连**：按用户要求，把上位机的 `<专用密钥>.pub` 追加到 5090 的 `authorized_keys`（28 行变 29 行，其余未动）。上位机新建 `~/kuavo_vla/deploy/ssh_5090.conf`，主机密钥单独固定，走自己的无线 `wlan0`；新增 `pipeline/deploy/groot/via_iface.py`。登录 3 次均成功。
 - **传输很慢，未解决**：模拟一次推理的数据量（上行 135 KB、下行 7 KB，不含推理），单次耗时：经下位机 0.7–2.9 秒，`wlan0` 限制 MSS 1300 时 0.6–2.4 秒，Mac 到 5090 0.3–2.1 秒。经下位机和不限 MSS 的 `wlan0` 在 15–18 秒内没测满 12 次。5090 有线口为千兆全双工。慢在哪一段没有查出。
 - **直连推理没有通过**：从上位机经默认路由（经下位机）跑 30 次推理，80 秒超时，没有得到延迟数据。推理服务和转发已关闭，未发任何机器人指令。
 - **本地推理**：上位机为 AGX Orin 64 GB、JetPack 5.1.4、Ubuntu 20.04、CUDA 11.4。GR00T N1.7 官方要求 Orin 用 JetPack 6.2、CUDA 12.6、Python 3.10；官方测得 Orin 单次推理 217–343 ms。没有在上位机实测。
@@ -1262,8 +1273,8 @@ is_ready 1
 - **急停锁**：`lower_node.py` 每个周期检查下位机的 `~/kuavo_vla/.h12-capture/estop`。上锁即停止下发并锁定故障，解锁后要重启节点；按键监听停止或处于只记录模式时暂停，恢复后自动继续。`--execute` 时不能跳过检查，只记日志时可用 `--ignore-h12-lock`。已同步到上下位机，SHA-256 与仓库一致。
   - 已验证：单元测试 23 项在 Python 3.12 和 3.8 下通过。下位机隔离 ROS（`127.0.0.1:11411`，不加 `--execute`）：读到真实的 12-07 锁后停止放行；在临时目录模拟上锁，约 16 ms 后停止，解锁后仍停止，重启节点后恢复。
   - 未验证：实际长按 D 触发、`--execute` 下的停止效果。真实的锁文件未改动。
-- **5090 换地址**：`192.168.31.214` → `172.19.128.169`，主机密钥与原登记一致。上下位机均能直连新地址的 22 端口。
-- **公网入口**：5090 换网后主路由表没有默认路由，隧道一直报网络不可达。`/home/c518/lzx/tunnel/run.sh` 改为没有默认路由时绑定 `enp14s0` 的地址（原文件备份为 `run.sh.bak-20261210`），并重启隧道；公网服务器上结束了占着 16016 端口的旧隧道会话，没有改配置。从 Mac 经 `shimmer.help:6016` 登录正常。没有改 5090 的系统网络。
+- **5090 换地址**：`<5090 旧地址>` → `<5090 地址>`，主机密钥与原登记一致。上下位机均能直连新地址的 22 端口。
+- **公网入口**：5090 换网后主路由表没有默认路由，隧道一直报网络不可达。`~/lzx/tunnel/run.sh` 改为没有默认路由时绑定 `enp14s0` 的地址（原文件备份为 `run.sh.bak-20261210`），并重启隧道；公网服务器上结束了占着 <端口> 端口的旧隧道会话，没有改配置。从 Mac 经 `<公网域名>:<端口>` 登录正常。没有改 5090 的系统网络。
 - 5090 上遗留的推理服务（PID 2922622）已关闭。
 
 ## 2026-12-10 · 清理下位机磁盘，修复桌面崩溃、重复登录和上位机隧道
@@ -1273,9 +1284,9 @@ is_ready 1
 - **清理下位机**：删除 VS Code C++ 索引缓存、`~/.ros/coredumps` 内容、废纸篓、pip 缓存，共释放约 81 GB，根分区由 187 GB 降到 111 GB。废纸篓里还有一份此前没清空完的 `kuavo-ros-control` 残留，一并删除。`~/kuavo_vla/bags`（22 个 bag，6.3 GB）和 `~/kuavo-ros-opensource` 未删。
 - **Xorg 崩溃（下位机）**：实时内核 5.15.158-rt76 的 i915 不支持本机核显（8086:a7a0），没有 `/dev/dri`，lightdm 每约 4 秒拉起 Xorg 失败一次；控制器启动时打开了核心转储，于是每次都写文件。新增 `/etc/systemd/system/lightdm.service.d/require-gpu.conf`，没有显卡设备时不启动桌面。验证：lightdm 保持未启动，两分多钟内 Xorg 未再启动、无新转储；VNC `:1`、NX、H12 各服务仍在运行。
 - **重复登录（下位机登上位机）**：原厂 `upper_computer_service.py` 只用于楼梯识别，`remote-config.json` 里的账号 `kuavo` 在上位机不存在，连不上就无限重试，实际失败约 4.6 万次（此前所说 9 万多次是同一次尝试被记了两行）。在 `load_kuavo_real.launch` 加参数 `upper_computer_service`，默认 `false`；需要时传 `upper_computer_service:=true`。原文件备份在下位机 `~/kuavo_vla/fix-20261210/load_kuavo_real.launch.orig`。验证：`roslaunch --nodes` 前后对比，默认只少这一个节点，传 `true` 与原来一致。楼梯识别服务此前因连不上也从未可用。
-- **隧道重连失败（上位机）**：开机约 23 秒无线上线，约 28 秒有线拿到地址并抢走默认路由，此前建好的 SSH 隧道作废；服务器 172.19.128.168 约 2 小时后才释放端口，其间一直报端口被占。历史日志中每段失败最长约 120 分钟，与此相符。受影响的是 `robot-foundation-tunnel` 和 `robot-sensor-tunnel` 两个，均加 `stable-route.conf`：路由稳定 20 秒后才连，重试间隔由 5 秒改为 40 秒；等待脚本为 `/usr/local/bin/wait-stable-route`。
-- **未验证**：隧道本次仍在等服务器释放端口，预计 18:15 前后自行恢复，未等到；开机时不再断线要下次开机确认；launch 改动要下次启动控制器确认。机器人突然断电或中途断网仍会占住端口约 2 小时，根治需在 172.19.128.168 的 sshd 设置 `ClientAliveInterval`，没有该机登录权限，未做。`robot-motion-tunnel` 有同样隐患，因涉及运动通道未改。
-- **停用运动隧道（上位机，同日 16:44，用户确认）**：`robot-motion-tunnel` 把上位机 8767 端口的动作接口开放给 172.19.128.168，其后的节点会注册 `/cmd_vel` 和步态切换，可能与遥操作或 GR00T 抢控制。确认控制器未运行后执行 `sudo systemctl disable --now robot-motion-tunnel`。8767 只监听本机回环地址，隧道断开后外部无法经它访问。`robot-motion-bridge`、`robot-motion-worker` 未停。恢复：`sudo systemctl enable --now robot-motion-tunnel`。
+- **隧道重连失败（上位机）**：开机约 23 秒无线上线，约 28 秒有线拿到地址并抢走默认路由，此前建好的 SSH 隧道作废；服务器 <中转服务器> 约 2 小时后才释放端口，其间一直报端口被占。历史日志中每段失败最长约 120 分钟，与此相符。受影响的是 `robot-foundation-tunnel` 和 `robot-sensor-tunnel` 两个，均加 `stable-route.conf`：路由稳定 20 秒后才连，重试间隔由 5 秒改为 40 秒；等待脚本为 `/usr/local/bin/wait-stable-route`。
+- **未验证**：隧道本次仍在等服务器释放端口，预计 18:15 前后自行恢复，未等到；开机时不再断线要下次开机确认；launch 改动要下次启动控制器确认。机器人突然断电或中途断网仍会占住端口约 2 小时，根治需在 <中转服务器> 的 sshd 设置 `ClientAliveInterval`，没有该机登录权限，未做。`robot-motion-tunnel` 有同样隐患，因涉及运动通道未改。
+- **停用运动隧道（上位机，同日 16:44，用户确认）**：`robot-motion-tunnel` 把上位机 8767 端口的动作接口开放给 <中转服务器>，其后的节点会注册 `/cmd_vel` 和步态切换，可能与遥操作或 GR00T 抢控制。确认控制器未运行后执行 `sudo systemctl disable --now robot-motion-tunnel`。8767 只监听本机回环地址，隧道断开后外部无法经它访问。`robot-motion-bridge`、`robot-motion-worker` 未停。恢复：`sudo systemctl enable --now robot-motion-tunnel`。
 
 ## 2026-12-10 · GR00T 部署适配拷到机器人，只读联调（部分完成）
 
@@ -1298,10 +1309,10 @@ is_ready 1
 
 ## 2026-12-10 · 下位机重跑 H12 采集隔离测试，15/15 通过
 
-- 经下位机无线地址 `192.168.31.235` 登录（`.237` 拒绝连接），用提交 `1da2568` 的代码在临时目录运行 `test_capture.py`，Python 3.8.10。14 项在独立网络与挂载空间内通过，真实 `~/kuavo_vla` 挂为只读。
+- 经下位机无线地址 `<下位机无线地址>` 登录（另一旧地址拒绝连接），用提交 `1da2568` 的代码在临时目录运行 `test_capture.py`，Python 3.8.10。14 项在独立网络与挂载空间内通过，真实 `~/kuavo_vla` 挂为只读。
 - `test_recover_copy` 在该隔离空间内报「无法确认原文件无人使用」：`fuser` 无权查看其他进程，恢复工具按设计拒绝。改以普通 `lab` 用户、ROS 主节点指向无效端口单独重跑后通过。
 - 部署核对：仓库 `pipeline/operate`、`pipeline/record` 的 54 个文件中 39 个与下位机一致，13 个未部署（`live_ros.py`、`pose_stream.go`、`replay_haptic.py` 与 `quest_apk/`），2 个 systemd 单元仅 `operate/h12/` 下的副本较旧，`/etc/systemd/system` 中生效的版本与仓库一致。三个服务均 `active`，预览状态页返回 200。
-- 只读发现：12-07 17:50 的急停锁定仍在（`estop`、`inhibit` 文件存在，`estop_status` 为 `confirmed`），当时最后一次 `fault-stop` 记录为「未确认实测锁臂反馈」。未改动。预览页现绑定 `192.168.31.235:8765`，H12 若仍存旧地址会打不开。
+- 只读发现：12-07 17:50 的急停锁定仍在（`estop`、`inhibit` 文件存在，`estop_status` 为 `confirmed`），当时最后一次 `fault-stop` 记录为「未确认实测锁臂反馈」。未改动。预览页现绑定 `<下位机无线地址>:8765`，H12 若仍存旧地址会打不开。
 - 测试前后急停标志的修改时间不变，临时目录已清理。未按键、未启动控制器、VR 或录制。记录中仍未见实测：纯离线冷启动、回退脚本演练。
 
 ## 2026-12-10 · Kuavo-VLA-1.0 权重到手，评估能否用在本机
@@ -1448,12 +1459,12 @@ is_ready 1
 
 ## 2026-12-09 · 5090 训练机首轮 GR00T N1.7 微调（方块入盒左右手合训）
 
-- 环境：在共用 5090 训练机（c518 账号，只写 `/home/c518/lzx/`）部署 GR00T 代码、项目的 `launch_finetune.py` 与 `leju_config.py`。GR00T-N1.7-3B、Cosmos-Reason2-2B 权重经 Mac 从 ModelScope `nv-community` 下载后传过去，逐文件 SHA 校验一致。服务器上 `uv sync` 下载超时，改在 Mac 上按 linux 平台 `uv pip install --target` 装好再同步到 `GR00T/.venv`：torch 2.9.0+cu128、transformers 4.57.3、bitsandbytes 0.49.2，没有装 tensorrt、deepspeed、flash-attn。服务器没有 FFmpeg 4–7，torchcodec 改用 PyAV 15.1 自带的 FFmpeg 7.1 库（`ffmpeg7/lib`，补 soname 软链接，训练脚本里设置 `LD_LIBRARY_PATH`），测试解码 359 帧 H.264 正常。
-- 数据：方块入盒左手 9 条 2,665 帧加右手 6 条 1,792 帧，用的是 26 维 GR00T v2.1 导出（`*-left-v3-groot-v21`、`*-right-v3-groot-v21`），74 个文件 SHA 一致。训练方式：冻结视觉与语言骨干，训练动作映射层和动作头，可训练参数 1.62B，占 51.5%。优化器为 8 位 AdamW，bf16，批量 16，数据加载进程 1 个，完全离线运行。启动脚本 `/home/c518/lzx/train_groot.sh`。
+- 环境：在共用 5090 训练机（共用账号，只写 `~/lzx/`）部署 GR00T 代码、项目的 `launch_finetune.py` 与 `leju_config.py`。GR00T-N1.7-3B、Cosmos-Reason2-2B 权重经 Mac 从 ModelScope `nv-community` 下载后传过去，逐文件 SHA 校验一致。服务器上 `uv sync` 下载超时，改在 Mac 上按 linux 平台 `uv pip install --target` 装好再同步到 `GR00T/.venv`：torch 2.9.0+cu128、transformers 4.57.3、bitsandbytes 0.49.2，没有装 tensorrt、deepspeed、flash-attn。服务器没有 FFmpeg 4–7，torchcodec 改用 PyAV 15.1 自带的 FFmpeg 7.1 库（`ffmpeg7/lib`，补 soname 软链接，训练脚本里设置 `LD_LIBRARY_PATH`），测试解码 359 帧 H.264 正常。
+- 数据：方块入盒左手 9 条 2,665 帧加右手 6 条 1,792 帧，用的是 26 维 GR00T v2.1 导出（`*-left-v3-groot-v21`、`*-right-v3-groot-v21`），74 个文件 SHA 一致。训练方式：冻结视觉与语言骨干，训练动作映射层和动作头，可训练参数 1.62B，占 51.5%。优化器为 8 位 AdamW，bf16，批量 16，数据加载进程 1 个，完全离线运行。启动脚本 `~/lzx/train_groot.sh`。
 - 冒烟测试：20 步，约 2.65 步/秒，显存峰值 21.7 GB，loss 1.45→1.08，checkpoint 能保存。目录已删除。
 - 正式训练 `foam-box-lr-8000-b16`：8000 步，18:17–19:08，用时 3,013 秒，2.66 步/秒，平均 loss 0.138。每 10 步记录的 loss 从 1.46 降到 0.1 附近，第 4000 步后在 0.035–0.065 之间，最后一次记录 0.043。显存约 21.7 GB；GPU 利用率约 94%，SM 忙碌 68–100%，显存带宽约 30%。数据加载进程约占 5 个 CPU 核。下次可试 2 个数据加载进程。
-- 产物：`/home/c518/lzx/runs/foam-box-lr-8000-b16/checkpoint-8000/`（8.9 GB，含 `statistics.json`、`embodiment_id.json`）。训练结束时顶层另存了一份相同的权重，后来逐字节核对一致后删除。日志在 `/home/c518/lzx/logs/`。
-- 公网入口：在 120.27.12.11 新建受限用户 `c518-tunnel`，只能做 `127.0.0.1:16016` 反向转发，不能执行命令。sshd 加了 Match 块，改前备份为 `sshd_config.bak-20261209-163733`。由 systemd socket 把公网 6016 转到 16016，ufw 放行 6016。5090 上 `/home/c518/lzx/tunnel/run.sh` 用独立密钥保持反向隧道。`ssh -p 6016 c518@shimmer.help` 已验证能登录。登录命令写入 `machines.md`。
+- 产物：`~/lzx/runs/foam-box-lr-8000-b16/checkpoint-8000/`（8.9 GB，含 `statistics.json`、`embodiment_id.json`）。训练结束时顶层另存了一份相同的权重，后来逐字节核对一致后删除。日志在 `~/lzx/logs/`。
+- 公网入口：在 <公网服务器> 新建受限用户 `<隧道账号>`，只能做 `127.0.0.1:<端口>` 反向转发，不能执行命令。sshd 加了 Match 块，改前备份为 `sshd_config.bak-20261209-163733`。由 systemd socket 把公网 <端口> 转到 <端口>，ufw 放行 <端口>。5090 上 `~/lzx/tunnel/run.sh` 用独立密钥保持反向隧道。`ssh -p <端口> <用户>@<公网入口>` 已验证能登录。登录命令写入 `machines.md`。
 - 未验证：没有划出验证集，loss 只是训练集上的数值，可能过拟合（15 条示范、8000 步约 29 轮）。没有做离线推理检查，也没有上机。反向隧道是 nohup 启动的，5090 重启后不会自动恢复。
 
 ## 2026-12-09 · 申请 Kuavo-VLA-1.0 权重
@@ -1482,7 +1493,7 @@ is_ready 1
   - 第 3 代定向进化（`run-20261209T144010.258865Z-a67a0c84`，扩展 6 场景 `hard_eval`）：模型在 `model_r2_1` 自主演化出**抓取后视觉复检 + 滑脱重定位多偏航重试（`yaw_retry`）**策略，扩展 `hard_eval` 由 `5/6` 升至 **`6/6`（100%，fitness `1.0391`）**，留出集 **`4/4`（100%）**，20 场景随机压测提升至 **`19/20`（95.0%，左 `9/10`、右 `10/10`，平均 fitness `1.0204`，最大盒倾角 `0.03°`，0 撞壁）**。
 - **开放词汇真机感知与统一真机 ASPIRE 适配层**：
   - 新增 `pipeline/aspire/real_perception.py`（RealSense RGB-D 掩码反投影、Kuavo 头部 FK/手眼外参、颜色/HTTP 开放词汇分割接口）和 `pipeline/aspire/vlm_perception_server.py`（基于 `Cosmos-Reason2-2B` 的 `/segment` 与 `/verify` HTTP 服务及批量评测脚本）。
-  - 在 `5090-2`（工作目录隔离在 `/data/ljy/kuavo_vla/`，只读复用 `/home/c518/lzx/GR00T/models/Cosmos-Reason2-2B`）对全部 **19 段真实 2026-12-07 Kuavo 头部相机帧（A1–C7）**实测：在红椅、瓦楞纸桌面及机械手半遮挡干扰下，泡棉方块与纸盒定位均为 **`19/19`（100%）**，推导的左右操作臂 **`19/19`（100%）** 与真实记录一致；同时记录 2B 零样本问答验收漏判了 `B5`/`C1`（17/19），真机闭环需以几何核验为主。
+  - 在 `5090-2`（工作目录隔离在 `/data/ljy/kuavo_vla/`，只读复用 `~/lzx/GR00T/models/Cosmos-Reason2-2B`）对全部 **19 段真实 2026-12-07 Kuavo 头部相机帧（A1–C7）**实测：在红椅、瓦楞纸桌面及机械手半遮挡干扰下，泡棉方块与纸盒定位均为 **`19/19`（100%）**，推导的左右操作臂 **`19/19`（100%）** 与真实记录一致；同时记录 2B 零样本问答验收漏判了 `B5`/`C1`（17/19），真机闭环需以几何核验为主。
   - 在 `pipeline/aspire/kuavo_real_bridge.py` 补齐默认只读互锁（`read_only=True`）的 `ROS1KuavoTransport`；新增 `pipeline/aspire/kuavo_real_aspire.py` 与单测 `pipeline/aspire/test_real_aspire.py`，支持将仿真进化出的 `selected_program.py` 不改代码接入真机感知、多初值有界 IK 与安全执行桥。
 - **已验证**：
   - 19 段真实 Kuavo 画面 + `Cosmos-Reason2-2B` 定位的端到端离线只读 Dry-Run：`selected_program.py` **`19/19` `program_ok=True`**、**`19/19` 选臂正确**、每段规划 `92–158` 步安全限幅航点，且 **`19/19` 被默认只读互锁拦截（`command_publish_count == 0`）**；Gen-3 `yaw_retry` 程序同样完成真实画面 Dry-Run 验证。
@@ -1507,20 +1518,20 @@ is_ready 1
 
 ## 2026-12-09 · 下位机部署 VR 三路相机新拼接布局并验证实机三路预览
 
-- **下位机部署（`192.168.31.235`，`~/kuavo_vla/operate/quest_usb_video/`）**：
+- **下位机部署（`<下位机无线地址>`，`~/kuavo_vla/operate/quest_usb_video/`）**：
   - 确认当前无 VR 会话和录制进程运行；原文件备份至 `/home/lab/kuavo_vla/operate/quest_usb_video-bak-20261209-154250`。
   - 经暂存目录原子同步 8 个文件（`composite.py`、`announce.py`、`preview_frame.py`、`test_composite.py`、`session.sh`、`haptic.py`、`haptic_node.py`、`test_haptic.py`，与仓库 `main` SHA-256 逐一核对一致）；未动 `~/kuavo-ros-opensource/` 与原厂控制器。
-  - 重启只读预览服务 `kuavo-h12-preview.service`（此前 2026-12-07 已将下位机 `~/kuavo_vla/operate/h12_capture.json` 的 `preview_address` 从 `192.168.31.237` 更新为 `192.168.31.235`，备份为 `h12_capture.json.bak-20261207-170042`）。
+  - 重启只读预览服务 `kuavo-h12-preview.service`（此前 2026-12-07 已将下位机 `~/kuavo_vla/operate/h12_capture.json` 的 `preview_address` 从 `<下位机无线地址>` 更新为 `<下位机无线地址>`，备份为 `h12_capture.json.bak-20261207-170042`）。
 - **已验证**：
   - 下位机 Python 3.8.10 运行 `test_composite.py` + `test_haptic.py` 共 **24/24 通过**，`py_compile` 与 `bash -n session.sh` 通过；系统 Python 3.8 与 `quest_video/env/bin/python` 均可导入新布局（`960×800`），`announce.camera_event(17988, 960, 800)` 正常生成 16 字节 protobuf 载荷。
-  - 实机三路 ROS 相机实时预览验证：`kuavo-h12-preview.service` 为 `active`，`GET http://192.168.31.235:8765/` 返回 HTTP 200，`GET /frame.jpg` 返回 HTTP 200、`X-Fresh-Cameras: head,right_wrist,left_wrist`，解码尺寸为 **`480×400`**（对应 `960×800` 新布局的 0.5× 等比缩放）。
+  - 实机三路 ROS 相机实时预览验证：`kuavo-h12-preview.service` 为 `active`，`GET http://<下位机无线地址>:8765/` 返回 HTTP 200，`GET /frame.jpg` 返回 HTTP 200、`X-Fresh-Cameras: head,right_wrist,left_wrist`，解码尺寸为 **`480×400`**（对应 `960×800` 新布局的 0.5× 等比缩放）。
 - **尚未验证**：
   - 尚未在连接下位机 USB 的 Quest 3 上走完整 `session.sh start` / 「进入 VR」并现场核对实机三路画面与手柄震动。
 
 ## 2026-12-09 · 方块入盒清洗片段上传 NAS
 
 - NAS 新建 `kuravo_bags/clean/20261207-put-foam-block-in-box/`，放入 19 段第二版清洗 bag（含复核失败的 B5、C1）、`清洗清单.json` 和 `质检与清洗.md`，共 21 个文件。原包目录 `kuravo_bags/demonstration/` 未改动。
-- 12-08 经外网入口 `nas.shimmer.help:6023` 传完 A1–A6 后暂停（约 0.2 MB/s）。今天改走局域网 `192.168.2.145` 续传，其余 15 个文件约 40 秒传完。脚本先写 `.part` 再改名，NAS 上无残留。
+- 12-08 经外网入口 `<NAS 外网地址>` 传完 A1–A6 后暂停（约 0.2 MB/s）。今天改走局域网 `<NAS 地址>` 续传，其余 15 个文件约 40 秒传完。脚本先写 `.part` 再改名，NAS 上无残留。
 - 21 个文件逐个算 SHA-256，与本地一致；19 段 bag 也与清单中的 `clip_sha256` 一致。LeRobot 数据集未上传。续传脚本在 `runs/demo-clean-2026-12-07/脚本/nas_upload.sh`。
 
 ## 2026-12-07 · 按复核结果重新导出方块入盒数据集
@@ -1561,14 +1572,14 @@ is_ready 1
 
 ## 2026-12-07 · 今日 5 个 bag 上传 NAS
 
-- 将下位机 `~/kuavo_vla/bags/demonstration/` 中 12 月 7 日 17:25–17:49 的 5 个 bag（共 3.25 GB）经有线拉取，写入 NAS `kuravo_bags/demonstration/`（Mac 挂载的 `smb://192.168.2.145/NAS`）。未覆盖已有文件，下位机原件保留。
+- 将下位机 `~/kuavo_vla/bags/demonstration/` 中 12 月 7 日 17:25–17:49 的 5 个 bag（共 3.25 GB）经有线拉取，写入 NAS `kuravo_bags/demonstration/`（Mac 挂载的 `smb://<NAS 地址>/NAS`）。未覆盖已有文件，下位机原件保留。
 - 5 个文件的 SHA-256 与下位机原件逐一核对一致，无 `.part` 残留。未做 `check_bag.py`、导入训练台或画面复核，任务内容和成败尚未确认。
 
 ## 2026-12-07 · 下位机有线直连改为固定地址
 
-- Mac 的 USB 网卡直插的是下位机备用 USB 网卡 `enxec1ac3115e07`，不是 `192.168.26.1` 所在的内网网卡。该口原为 DHCP，取不到地址时反复停用，只能间歇用 IPv6 链路本地地址登录。
-- 经用户同意，经 Wi‑Fi 登录下位机，将 NetworkManager 连接 `Wired connection 1` 改为固定 `192.168.27.1/24`、不设默认路由，并已写入配置文件。原配置为 `ipv4.method auto`，恢复命令为 `sudo nmcli con mod "Wired connection 1" ipv4.method auto ipv4.addresses ""`。Mac `USB 10/100 LAN` 改为手动 `192.168.27.2/255.255.255.0`。
-- 验证：ping 无丢包；`ssh lab@192.168.27.1` 带或不带 `-B en5` 都能登录，主机密钥与已登记的下位机一致；经下位机跳转登录上位机成功。下位机默认路由和 `192.168.26.0/24` 内网路由未变。未验证重启后配置是否保持，训练台实时页仍按 `192.168.26.1` 找有线下位机，未改。`machines.md` 已更新。
+- Mac 的 USB 网卡直插的是下位机备用 USB 网卡 `<USB 网卡>`，不是 `192.168.26.1` 所在的内网网卡。该口原为 DHCP，取不到地址时反复停用，只能间歇用 IPv6 链路本地地址登录。
+- 经用户同意，经 Wi‑Fi 登录下位机，将 NetworkManager 连接 `Wired connection 1` 改为固定 `<下位机有线地址>`、不设默认路由，并已写入配置文件。原配置为 `ipv4.method auto`，恢复命令为 `sudo nmcli con mod "Wired connection 1" ipv4.method auto ipv4.addresses ""`。Mac `USB 10/100 LAN` 改为手动 `<Mac 有线地址>/255.255.255.0`。
+- 验证：ping 无丢包；`ssh lab@<下位机有线地址>` 带或不带 `-B en5` 都能登录，主机密钥与已登记的下位机一致；经下位机跳转登录上位机成功。下位机默认路由和 `192.168.26.0/24` 内网路由未变。未验证重启后配置是否保持，训练台实时页仍按 `192.168.26.1` 找有线下位机，未改。`machines.md` 已更新。
 
 ## 2026-12-07 · 泡棉方块入盒采集方案
 
@@ -1587,7 +1598,7 @@ is_ready 1
   - 新增 `pipeline/operate/quest_usb_video/test_composite.py`：覆盖边界、16 像素对齐、4:3 比例、零遮挡、左右腕映射、右手腕 180° 旋转及 `PreviewFrame` 等比缩放。
 - **已验证**：
   - 单元测试：`test_composite.py` 6/6、`test_haptic.py`、`test_camera_mapping.py`、`test_real_bridge.py` 全部通过（基于最新 `main` 复测通过）；修改文件均通过 `py_compile`，`session.sh` 通过 `bash -n`，`git diff --check` 无告警。
-  - 本机 Quest 3（`2G97C5ZH4202N6`）USB 实时推流验证：通过 Gnirehtet + WebRTC 循环播放 `datasets/aspire/demonstration_20261202-151737-190199242.bag` 真实抓方块三路帧，头显日志确认收到对应 `CameraInfo` 与视频帧（0 丢包）；用户佩戴 Quest 3 现场对比了 `tiled`、`side_by_side`、`960×896` 与 `960×800`，确认定稿为 `tiled`（`960×800`，主 `616×462` + 双腕 `384×288` + 右手腕 180° 旋转）。测试完成后已清理本机临时推流与 `adb reverse`。
+  - 本机 Quest 3（`<头显序列号>`）USB 实时推流验证：通过 Gnirehtet + WebRTC 循环播放 `datasets/aspire/demonstration_20261202-151737-190199242.bag` 真实抓方块三路帧，头显日志确认收到对应 `CameraInfo` 与视频帧（0 丢包）；用户佩戴 Quest 3 现场对比了 `tiled`、`side_by_side`、`960×896` 与 `960×800`，确认定稿为 `tiled`（`960×800`，主 `616×462` + 双腕 `384×288` + 右手腕 180° 旋转）。测试完成后已清理本机临时推流与 `adb reverse`。
 - **尚未验证**：
   - 尚未将本次改动同步部署到下位机 `~/kuavo_vla/operate/quest_usb_video/`；
   - 尚未在真机上电后结合真实 ROS 相机话题、完整 `session.sh start` 流程及 H12 手机 Wi-Fi 预览页联调验证。
@@ -1657,7 +1668,7 @@ is_ready 1
 - 将 Quest APK 侧的必要改动放入 `pipeline/operate/quest_usb_video/quest_apk/`：`haptic_bridge.c`（TCP 18000 → `ovrp_SetControllerVibration`）、NDK 构建文件、`patch_apk.sh`、`haptic_send.py`、已编译的 `libs/arm64-v8a/libhapticbridge.so`，以及 `proto/` 下的 Quest 侧 schema。
 - 新增接口文档 [`docs/kuavo-basic/Quest手柄震动接口.md`](docs/kuavo-basic/Quest手柄震动接口.md) 和构建部署文档 [`docs/kuavo-basic/Quest手柄震动APK.md`](docs/kuavo-basic/Quest手柄震动APK.md)；`docs/kuavo-basic/README.md` 与《Quest一键启动与录制》已加入入口。
 - 修改版 APK 只动 `AndroidManifest.xml` 的 `VIBRATE` 权限、`UnityPlayerActivity.onCreate()` 的 `System.loadLibrary("hapticbridge")` 和 `lib/arm64-v8a/libhapticbridge.so`；`libil2cpp.so`、`global-metadata.dat` 与原有 UDP/WebRTC 链路保持原样。
-- 已在 Quest 3 `2G97C5ZH4202N6` 安装并启动验证：设备 APK SHA-256 `b50353e79ecca387992f80532c89d9d75c82a98f0547f5e0154e674e625ce893`；日志出现 `JNI_OnLoad`、`haptic TCP server listening on 127.0.0.1:18000`、`OVRPlugin vibration API resolved`；`adb -d forward tcp:18000 tcp:18000` 已建立。
+- 已在 Quest 3 `<头显序列号>` 安装并启动验证：设备 APK SHA-256 `b50353e79ecca387992f80532c89d9d75c82a98f0547f5e0154e674e625ce893`；日志出现 `JNI_OnLoad`、`haptic TCP server listening on 127.0.0.1:18000`、`OVRPlugin vibration API resolved`；`adb -d forward tcp:18000 tcp:18000` 已建立。
 - `session.sh` 现有的 `haptic_port=18000`、`adb forward` 和 `haptic_node.py` 后台启动逻辑与本接口一致；机器人侧继续使用 `haptic.py`/`haptic_node.py`，不改协议。
 
 ## 2026-12-03 · 灵巧手接触触发 Quest 手柄震动（已部署下位机，未在头显上验收）
@@ -1828,7 +1839,7 @@ is_ready 1
 
 ## 2026-11-28 · 人工关卡站立、H12 预览现场验收与无 Mac 启动 VR 链路排障
 
-- 现场确认 H12 浏览器打开 `http://192.168.31.237:8765` 正常显示三路相机画面与采集状态。按原厂流程屈腿准备后，只读核查 `/joy_node/capture_state=stance`、28 轴电机故障码全 `0.0`、`/humanoid_controller/real_initial_start` 就绪；经用户当场确认安全站立，22:06 调用一次 `/humanoid_controller/real_initial_start` 成功，复查 `/hardware/is_ready=1`、`/state_estimate/estimate/is_stance=1.0`、MPC 约 499 Hz、`/status` 显示 `eligible=true`。
+- 现场确认 H12 浏览器打开 `http://<下位机无线地址>:8765` 正常显示三路相机画面与采集状态。按原厂流程屈腿准备后，只读核查 `/joy_node/capture_state=stance`、28 轴电机故障码全 `0.0`、`/humanoid_controller/real_initial_start` 就绪；经用户当场确认安全站立，22:06 调用一次 `/humanoid_controller/real_initial_start` 成功，复查 `/hardware/is_ready=1`、`/state_estimate/estimate/is_stance=1.0`、MPC 约 499 Hz、`/status` 显示 `eligible=true`。
 - 经现场确认站稳与三路画面后，将下位机 `h12_capture.json` 设为 `enable_actions=true` 并仅重启 `kuavo-h12-capture.service`；随后在实机调试中定位并修复 4 项问题（代码已同步仓库与下位机，未改动原厂服务）：
   1. 冷启后 `adb` 对 Quest 3 (`2833`) 报 `no permissions`：在下位机新增 `/etc/udev/rules.d/51-meta-quest.rules`（`MODE="0666", GROUP="plugdev"`）并重载，实测 `adb devices` 立即识别为 `Quest_3 (device)`。
   2. H12 浏览器三路画面卡帧：`pipeline/operate/h12/preview.html` 去掉 `XHR blob + createObjectURL`，改为原生 `<img>` 单请求直接刷新（`node --check` 通过）。
@@ -1839,7 +1850,7 @@ is_ready 1
 
 ## 2026-11-28 · 修复 H12 预览页面旧浏览器兼容与冷启 `/dev/shm` 目录缺失
 
-- 整机冷重启后核查：原厂服务与两个项目 systemd 单元均正常自启，上位机三路相机话题恢复在线，`/joy_node/capture_state` 返回 `initial`。现场在 H12 浏览器打开 `http://192.168.31.237:8765` 持续停在静态“正在连接”，且实测 `/frame.jpg` 返回 204。
+- 整机冷重启后核查：原厂服务与两个项目 systemd 单元均正常自启，上位机三路相机话题恢复在线，`/joy_node/capture_state` 返回 `initial`。现场在 H12 浏览器打开 `http://<下位机无线地址>:8765` 持续停在静态“正在连接”，且实测 `/frame.jpg` 返回 204。
 - 定位三处原因并在仓库修复后同步下位机（保留最初备份 `/home/lab/kuavo_vla/h12-backup-tx5jFZpH`，未改动原厂服务）：
   1. `pipeline/operate/h12/preview.html` 使用 ES2019 无参数 `catch {}` 及 `AbortController`，H12 旧版安卓浏览器报语法错误导致脚本未运行；已改写为 ES5 + `XMLHttpRequest` 兼容实现，本地 `node --check` 通过。
   2. `pipeline/operate/h12/preview.py` 与 `pipeline/operate/quest_usb_video/preview_frame.py` 仅在启动时建 `/dev/shm/kuavo-h12-1000`，冷启后目录被清理导致 `local()` 报 `Errno 2`；已改为每次写入前 `mkdir(mode=0o700, parents=True, exist_ok=True)`。
@@ -1850,9 +1861,9 @@ is_ready 1
 ## 2026-11-28 · 下位机安装 H12 采集与预览服务并验证 9/9 隔离测试
 
 - 经现场确认停控（21:50:15 原厂日志 `Trigger: stop From stance to initial`，核对控制器、MPC、VR 与录制均已退出），将仓库 `pipeline/operate` 与 `pipeline/record` 打包校验 SHA-256（`8eb21884e708555049616ba89e5e7488da1d1c4bca67a1b156e40d13ca62a72c`）上传至下位机独立暂存目录 `~/kuavo_vla/h12-stage-20261128`，以 `lab` 执行 `operate/h12/install.sh` 完成安装。回退备份目录：`/home/lab/kuavo_vla/h12-backup-tx5jFZpH`。
-- 写入 `~/kuavo_vla/operate/h12_capture.json`：保持 `enable_actions=false`，填入 1b 核准的 `approved_joy_subscribers`（`["/humanoid_sqp_mpc", "/humanoid_joy_control_auto_gait_with_vel", "/nodelet_manager"]`）与 `approved_channel_subscribers`（`["/nodelet_manager"]`），确认无线地址 `192.168.31.237:8765`、USB 音频设备 `plughw:CARD=Device,DEV=0`、可用磁盘 251 GiB。
+- 写入 `~/kuavo_vla/operate/h12_capture.json`：保持 `enable_actions=false`，填入 1b 核准的 `approved_joy_subscribers`（`["/humanoid_sqp_mpc", "/humanoid_joy_control_auto_gait_with_vel", "/nodelet_manager"]`）与 `approved_channel_subscribers`（`["/nodelet_manager"]`），确认无线地址 `<下位机无线地址>:8765`、USB 音频设备 `plughw:CARD=Device,DEV=0`、可用磁盘 251 GiB。
 - 在维护窗口重启 `ocs2_h12pro_monitor.service` 后 3 秒就绪，实测 `/joy_node/capture_state` 返回 `success: True, message: "initial"`，`/h12pro_channel` 保持 `sbus_state=1`。启用并启动 `kuavo-h12-capture.service` 与 `kuavo-h12-preview.service`，三个服务均为 `active` 且两个项目服务为 `enabled`。
-- 实测预览服务 `http://192.168.31.237:8765/status` 返回 HTTP 200（`factory=initial`、`h12=true`、`route_approved=true`、`enabled=false`、`free_gib=250.7`）；只读边界检查 `POST /status` 返回 HTTP 501、`GET /api/start-vr` 返回 HTTP 404。在下位机运行 `python3 ~/kuavo_vla/operate/h12/test_capture.py`，9/9 项隔离回归全部通过（含只读 HTTP、锁臂近期反馈、相机过期与最新帧、中断 bag 副本恢复与连续性检查）。
+- 实测预览服务 `http://<下位机无线地址>:8765/status` 返回 HTTP 200（`factory=initial`、`h12=true`、`route_approved=true`、`enabled=false`、`free_gib=250.7`）；只读边界检查 `POST /status` 返回 HTTP 501、`GET /api/start-vr` 返回 HTTP 404。在下位机运行 `python3 ~/kuavo_vla/operate/h12/test_capture.py`，9/9 项隔离回归全部通过（含只读 HTTP、锁臂近期反馈、相机过期与最新帧、中断 bag 副本恢复与连续性检查）。
 - 注意事项：重启 `ocs2_h12pro_monitor.service` 重启了 ROS Master，目前上位机三路相机节点尚未重新注册至新 Master（`rostopic list` 无相机话题）；两个项目 systemd 单元中 `ROS_IP=kuavo_master` 会打印 `invalid ROS_IP` 告警但节点 URI 仍为 `http://kuavo_master:<port>/`。
 - 尚未验证：上位机相机恢复在线后的 H12 Wi-Fi 三路预览、重新站立后 `/joy_node/capture_state=stance`、启用 `enable_actions=true` 的无 Mac 功能联调、离线音频/Quest 提示、断流锁臂、负载采样及回退。
 
@@ -1902,7 +1913,7 @@ is_ready 1
 
 ## 2026-11-23 · 工作台播放 Isaac Sim 原生仿真录像
 
-- 获得本次共享显卡和许可确认后，在 4090-2 的 `/home/chase/LZX/kuavo_vla/aspire_isaac/bottle-grasp.VXaVXz/record-development-1.F9iALA/` 录制开发瓶位。Isaac Sim 侧视相机输出 47 帧，编码为 640×480、12 fps、3.92 秒的 H.264 MP4。运行耗时 108 秒、退出码 0，复查显卡 63 MiB、无计算进程。
+- 获得本次共享显卡和许可确认后，在 4090-2 的 `~/LZX/kuavo_vla/aspire_isaac/bottle-grasp.VXaVXz/record-development-1.F9iALA/` 录制开发瓶位。Isaac Sim 侧视相机输出 47 帧，编码为 640×480、12 fps、3.92 秒的 H.264 MP4。运行耗时 108 秒、退出码 0，复查显卡 63 MiB、无计算进程。
 - 校验归档以及记录清单的 SHA-256 后，将录像和 12 条追踪事件导入本地 ASPIRE 工作台。抽查首帧、接近、抬升和保持画面，画面可辨认 Kuavo 左手和红瓶。实测 Chrome 进入 ASPIRE 后可播放并拖动进度，视频分段读取响应为 206。
 - 录像对应 1925 个物理步，保持阶段净空约 0 厘米，红瓶留在桌上。本次仅验证单个开发瓶位的仿真录像、播放及抓取净空。未验收抓取接触、RGB-D 或真机。
 
@@ -1919,7 +1930,7 @@ is_ready 1
 
 ## 2026-11-23 · 4090-2 上的 ASPIRE Isaac Sim 抓瓶准备
 
-- 经 MeatShell 部署到 `/home/chase/LZX/kuavo_vla/aspire_isaac/bottle-grasp.VXaVXz/`，复用 `x2real` 现有 Isaac Sim 6.0.1 环境。在固定底座的 Kuavo v45 左腕装入 v49 灵巧手，打包桌面、45 克圆柱瓶、五个瓶位和探测轨迹，并复用 ASPIRE 上游 `fa00f0e` 的记录器。回放使用已知仿真瓶位。
+- 经 MeatShell 部署到 `~/LZX/kuavo_vla/aspire_isaac/bottle-grasp.VXaVXz/`，复用 `x2real` 现有 Isaac Sim 6.0.1 环境。在固定底座的 Kuavo v45 左腕装入 v49 灵巧手，打包桌面、45 克圆柱瓶、五个瓶位和探测轨迹，并复用 ASPIRE 上游 `fa00f0e` 的记录器。回放使用已知仿真瓶位。
 - 本地 MuJoCo 已知瓶位与 RGB-D 定位各复跑一遍，每遍 1 个开发、4 个留出瓶位全部通过接触和净空判定。在 4090-2 禁用 CUDA 的预检中，便携 MJCF 编译成功，17 个活动关节、42 个网格及五套轨迹核对通过。用 OpenUSD 25.11 生成并重开五份桌面与瓶子碰撞场景。预检结果位于远端 `preflight-final/`，本机工作台可读取 ASPIRE 追踪。
 - 已准备无界面 Isaac Sim 回放入口。检查时 4090 显存为 63 / 24564 MiB、利用率 0%，无计算进程。等待共享显卡使用确认。PhysX 机器人导入、动作回放、手指夹持接触、碰撞及 Isaac RGB-D 尚未验证。未操作真机。
 
@@ -2079,7 +2090,7 @@ is_ready 1
 
 ## 2026-11-19 · OK 恢复改用实测角和 IK 双零点
 
-- C518 恢复后确认下位机已重启，控制器及 VR 未运行。旧日志记录两次识别 OK，缺少现场逐项误差。在隔离网络、独立 ROS master、现场 IK 适配器及 S45 模型上，用姿势差约 46°、桥接目标匹配的输入复现旧版绝对 IK 对齐门槛阻塞。
+- <现场 Wi-Fi> 恢复后确认下位机已重启，控制器及 VR 未运行。旧日志记录两次识别 OK，缺少现场逐项误差。在隔离网络、独立 ROS master、现场 IK 适配器及 S45 模型上，用姿势差约 46°、桥接目标匹配的输入复现旧版绝对 IK 对齐门槛阻塞。
 - 改为确认桥接目标对齐实测角、IK 输入稳定、模式服务及 MPC 双确认后再锁存两个零点，按变化量输出。验证输入静止时指令保持、移动后限速、关节限位内输出、拒绝/延迟时不放行；指令验证未涉及实机负载和实际位移。隔离证据在 runs/arm-gesture-verification/ok-relative-check.log。
 - 备份后同步两个项目文件并校验摘要。仅执行 VR 启停入口，因缺少站立或电机反馈而未启动 VR。未启动控制器、未触发站立，现场验收待进行。
 
@@ -2399,7 +2410,7 @@ is_ready 1
 
 ## 2026-11-12 · RTX 4090 实跑 GR00T 短训
 
-- 使用 SSH 密钥连到当前训练机，按用户确认的 `/home/chase/LZX/kuavo_vla` 部署训练台和 v2.1 数据。同步后 11 个数据文件 SHA-256 一致，训练机现有 GR00T 环境通过 CLI 和双臂相对统计检查。训练台只监听回环地址，通过 SSH 转发查看。
+- 使用 SSH 密钥连到当前训练机，按用户确认的 `~/LZX/kuavo_vla` 部署训练台和 v2.1 数据。同步后 11 个数据文件 SHA-256 一致，训练机现有 GR00T 环境通过 CLI 和双臂相对统计检查。训练台只监听回环地址，通过 SSH 转发查看。
 - GPU 空闲后从训练台启动。首轮卡在共享环境的 DeepSpeed 缺 CUDA 工具包。项目内新建环境链接复用已有包并排除单卡无需的 DeepSpeed，未改共享环境。第二轮原版 AdamW 分配优化器状态时显存不足。
 - 增加可选 8 位 AdamW，独立环境内安装并核验 bitsandbytes。第三轮同一基座、数据和训练范围完成 1/20 步，随后其他任务占用显存，第二步反向传播 OOM。平台确认退出码 1、未写 loss、未生成检查点。此后连续观察未等到稳定空闲时段，未继续启动。三轮日志保存在 `runs/groot-4090-20step/`。
 

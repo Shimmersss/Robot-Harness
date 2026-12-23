@@ -228,7 +228,7 @@ export RIGHT_WRIST_CAMERA_SERIAL_NO=323622272860
 roslaunch dynamic_biped load_robot_head.launch use_orbbec:=true enable_wrist_camera:=true
 
 上位机：
-ssh -L 5555:127.0.0.1:5555 chase@223.80.101.21 -p 39011
+ssh -L 5555:127.0.0.1:5555 <用户>@<推理机地址> -p <端口>
 
 python 03_upper_machine_node.py \
   --policy-host 127.0.0.1 \

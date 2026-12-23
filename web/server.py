@@ -529,6 +529,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_data((WEB / "index.html").read_bytes(), "text/html; charset=utf-8")
             elif url.path == "/assets/kuavo-4-pro.png":
                 image = ROOT / "docs/kuavo-basic/official/assets/kuavo_4pro-cf84d43f1c370666c6e810d2807ae3e4.png"
+                if not image.is_file():  # 官方产品图不随仓库分发
+                    return self.send_error(404)
                 self.send_data(image.read_bytes(), "image/png")
             elif url.path in ("/recordings.js", "/exports.js", "/live.js", "/robot.js", "/pose.js", "/pipeline.js", "/aspire.js"):
                 self.send_data((WEB / url.path[1:]).read_bytes(), "text/javascript; charset=utf-8")

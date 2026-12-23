@@ -1,6 +1,12 @@
-# 密码。即使仓库是私有的也不提交
+# 密码。项目开源，任何时候都不提交
 .env
 .env.*
+
+# 真实机器地址，只留在本机
+/machines.md
+
+# 乐聚官方手册副本，未注明再分发许可
+/docs/kuavo-basic/official/
 
 # 数据、训练产物
 datasets/

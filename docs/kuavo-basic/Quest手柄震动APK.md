@@ -106,10 +106,10 @@ python3 pipeline/operate/quest_usb_video/quest_apk/haptic_send.py \
 
 ## 7. 2026-12-03 部署验证
 
-已在 Quest 3 `2G97C5ZH4202N6` 安装并启动修改包：
+已在 Quest 3 `<头显序列号>` 安装并启动修改包：
 
 - 设备 APK SHA-256：`b50353e79ecca387992f80532c89d9d75c82a98f0547f5e0154e674e625ce893`
-- `adb -d forward --list`：`2G97C5ZH4202N6 tcp:18000 tcp:18000`
+- `adb -d forward --list`：`<头显序列号> tcp:18000 tcp:18000`
 - `KuavoHapticBridge` 日志：`JNI_OnLoad`、`haptic TCP server listening on 127.0.0.1:18000`、`OVRPlugin vibration API resolved`
 - 停止帧与低强度脉冲测试通过；实际手柄体感需现场佩戴确认。
 

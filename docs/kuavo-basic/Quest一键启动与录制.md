@@ -16,13 +16,13 @@ USB 部署文件位于下位机的 `~/kuavo_vla/operate/quest_usb_video/`；同�
 
 ## 1. 上电和启动
 
-按机身上电步骤给机器人上电，保持吊挂，确认驱动供电和实体急停。然后以 `lab` 用户登录下位机。 [机身上电](控制方法.md#机身上电) · [机器登录说明](../../machines.md)
+按机身上电步骤给机器人上电，保持吊挂，确认驱动供电和实体急停。然后以 `lab` 用户登录下位机。 [机身上电](控制方法.md#机身上电) · [机器登录说明](../../machines.example.md)
 
 下列地址是本次试录所用的 Quest Wi-Fi IPv4。若地址变了，换成头显 Wi-Fi 设置中显示的当前地址。省略地址时使用自动发现。
 
 ```bash
 quest=~/kuavo_vla/operate/quest_session.sh
-"$quest" start 192.168.31.104
+"$quest" start QUEST_IP
 ```
 
 按提示在现场分别确认启动和站立。脚本会检查电机反馈、`stance` 步态和 MPC 观测，再启动带本机 Drake 环境的 Quest 接收端。控制器与 Quest 日志分别保存在下位机的 `humanoid_robot` 和 `vr_remote_control` 会话。已有且匹配的实例会复用。若电机报错或控制器退出，先保持吊架承重并查日志。
@@ -32,7 +32,7 @@ quest=~/kuavo_vla/operate/quest_session.sh
 ```bash
 "$quest" start-controller
 "$quest" stand
-"$quest" start-vr 192.168.31.104
+"$quest" start-vr QUEST_IP
 ```
 
 每一步成功后再运行下一步。关闭 VR 前先锁定手臂并结束录制。异常恢复前先用 `status` 检查现场状态。
@@ -164,7 +164,7 @@ read -r -p '粘贴 bag 路径：' bag
 
 也可以在本机训练台完成。打开「实时机器人」并设置下位机 SSH，再到「录制与回放」点「下载最新 Bag」，或先读取录制列表再选文件下载。文件默认保存在 Mac 的 `~/Downloads/kuavo-bags/robot/` 下，页面显示完整路径并选中该文件供导入。 [训练台操作说明](../../web/README.md)
 
-等录制终端返回提示符，确认文件后缀是 `.bag`。在 **Mac 自己的终端**运行下面的准备命令，输入机器登录说明里下位机的 `lab@IP`，例如从登录命令末尾复制。文件会存到 Mac 的「下载」文件夹。 [机器登录说明](../../machines.md)
+等录制终端返回提示符，确认文件后缀是 `.bag`。在 **Mac 自己的终端**运行下面的准备命令，输入机器登录说明里下位机的 `lab@IP`，例如从登录命令末尾复制。文件会存到 Mac 的「下载」文件夹。 [机器登录说明](../../machines.example.md)
 
 ```bash
 printf '粘贴下位机的 lab@IP：'

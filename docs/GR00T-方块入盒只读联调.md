@@ -7,7 +7,7 @@
 - Mac 已准备批次 `FB-OBS-20261214-02`。本机目录 `runs/foam-box/FB-OBS-20261214-02/` 有左右手映射报告和 `kit/`。换批次可从仓库根目录运行 `bash pipeline/deploy/groot/prepare_observe.sh 新批次编号`，依赖本机 12 月 7 日的清洗包、左右手 v2.1 数据集和检查点哈希清单。已有目录会拒绝覆盖。
 - 布置同一橙色泡棉、空纸盒，移除额外杂物，对照[以往画面](../runs/groot-5090/live-check/compare.png)核对头部视角、腕部画面和桌面。另存带批次编号的现场照片。旧照片不代表当前现场。
 - V0 为 `foam-box-hold2-8000-b16/checkpoint-8000`，四步去噪，26 维，预测 16 步，指令 `put the foam block in the box`。训练基线和结果判定见[实验方案](VLA自进化落地方案-方块入盒.md)。
-- 在场确认后按 [machines.md](../machines.md) 核对两机身份。只在各自 `~/kuavo_vla/` 下使用新的批次目录。上位机复制 kit，下位机只需其中的 `pipeline/deploy/groot/observe_arm.py`。对比 Mac 的 SHA256SUMS 和各机实测哈希。以下步骤各自等用户确认，不连成自动启动脚本。
+- 在场确认后按 [machines.md](../machines.example.md) 核对两机身份。只在各自 `~/kuavo_vla/` 下使用新的批次目录。上位机复制 kit，下位机只需其中的 `pipeline/deploy/groot/observe_arm.py`。对比 Mac 的 SHA256SUMS 和各机实测哈希。以下步骤各自等用户确认，不连成自动启动脚本。
 
 ## 1. 现场检查
 
