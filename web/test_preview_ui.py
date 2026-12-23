@@ -105,7 +105,7 @@ class PreviewTest(unittest.TestCase):
 
     def test_collection_is_idle_in_preview(self):
         state = json.loads(request("/api/aspire/real/overview")["data"])
-        self.assertTrue(state["capabilities"]["foam_collection"])
+        self.assertFalse(state["capabilities"]["foam_collection"])
         self.assertEqual(state["job"]["status"], "idle")
         self.assertEqual(
             json.loads(request("/api/aspire/real/job")["data"])["job"], state["job"]

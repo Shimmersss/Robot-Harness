@@ -587,7 +587,8 @@ def overview(root: Path, selected_robot: dict[str, Any] | None) -> dict[str, Any
         if snap_meta:
             snap = snap_meta
     return {
-        "capabilities": {"foam_collection": True, "mesh_icp": True, "local_sam2": True},
+        # 自动录制后端已在 12-20 删除。重新接上之前保持 False，网页不显示该开关。
+        "capabilities": {"foam_collection": False, "mesh_icp": True, "local_sam2": True},
         "model": model_status(),
         "robot": {
             "configured": profile is not None,
@@ -738,6 +739,9 @@ def _has_inprocess_runtime() -> bool:
 
 
 def start_real_loop(root: Path, selected_robot: dict[str, Any] | None, body: dict[str, Any]) -> dict[str, Any]:
+    if body.get("collect_foam"):
+        # 未刷新的旧页面仍可能带上该选项。静默忽略会变成只动不录。
+        raise ValueError("自动录制功能目前不可用，未启动任务。请刷新页面，录制需单独启动")
     task_prompt = str(body.get("task_prompt") or "").strip()
     if not task_prompt or len(task_prompt) > 1500:
         raise ValueError("请填写 1–1500 字的自然语言任务指令")
