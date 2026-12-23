@@ -1,5 +1,11 @@
 # WORKLOG
 
+## 2026-12-23 · 加入 Apache-2.0 许可证
+
+- 按用户要求，根目录加入 Apache-2.0 官方原文（取自 apache.org，与 GitHub 提供的版本除首尾空行外一致），新增 [THIRD_PARTY.md](THIRD_PARTY.md) 登记不适用的第三方内容，README 增加许可证一节，`kuavo_quest_head/package.xml` 的许可由 Proprietary 改为 Apache-2.0。
+- 许可未确认，已单独列出：`reference/kuavo-groot-deploy/`（从下位机复制，未注明作者）和 Quest 的 proto 定义（`hand_pose.proto` 按乐聚 App 还原）。
+- 用户于 2026-12-23 确认其他贡献者都同意以 Apache-2.0 发布。
+
 ## 2026-12-23 · 合并 12-21 的 ASPIRE、工作流与新版训练台
 
 - 合并 `feat/aspire-l2-cal-stream-20261218` 剩余 13 个提交：新版训练台界面、工作流编排、SAM2 与网格定位、7 自由度逆解和双臂同步、左臂自动复零服务误杀控制器的修复。冲突只有 WORKLOG、`web/README.md`、`web/index.html`，两边工作记录共 357 条全部保留。

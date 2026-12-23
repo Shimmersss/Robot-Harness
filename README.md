@@ -79,6 +79,10 @@ uv pip install --python .venv/bin/python -r web/requirements.txt
 
 完整规则见 [AGENTS.md](AGENTS.md) 和 [计划书](docs/计划书.md)。
 
+## 许可证
+
+本项目自己的代码和文档使用 [Apache-2.0](LICENSE)。第三方内容按各自的许可使用，其中有两处许可尚未确认，见 [第三方内容](THIRD_PARTY.md)。
+
 ## 界面截图
 
 以下截图和页首的概览图拍摄于旧版界面。12-21 起训练台换了新导航，并新增「工作流编排」页，页面名称以实际为准。

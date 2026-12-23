@@ -16,7 +16,7 @@
   - 密码、令牌、私钥和 `.env` 任何时候都不提交，不要用 `git add -f` 加进去，也不要写进别的文件。
   - 真实的机器地址、端口、用户名和主机指纹只写在本机的 `machines.md`，不提交。文档、代码和 `WORKLOG.md` 里用"上位机""下位机""训练机"或 `<用户>@<地址>` 代替，格式见 [machines.example.md](machines.example.md)。
   - `datasets/`、`runs/` 和录制包不进 git。对外发布数据或截图前，先检查有没有拍到人、门牌或屏幕信息，并得到用户同意。
-  - 加入第三方代码、模型、图片或手册前，先确认许可证允许再分发，并保留来源和许可证。许可不明的只放链接。
+  - 加入第三方代码、模型、图片或手册前，先确认许可证允许再分发，并保留来源和许可证，登记到 [THIRD_PARTY.md](THIRD_PARTY.md)。许可不明的只放链接。
 - 项目总览和目录说明见 [README.md](README.md)，代码模块说明见 [pipeline/README.md](pipeline/README.md)。
 - Mac 本地训练台入口为根目录的 `启动训练台.command`，双击会复用或启动服务并打开网页，详见 [web/README.md](web/README.md)。
 - 根目录的 `关闭训练台.command` 用于结束当前项目的本地网页服务。
