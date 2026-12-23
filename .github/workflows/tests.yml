@@ -1,0 +1,34 @@
+name: 离线测试
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy pytest
+      - name: 语法检查
+        run: |
+          python -m compileall -q pipeline web
+          node --check web/aspire.js
+      - name: 不连接机器人的测试
+        run: >
+          python -m pytest -q
+          pipeline/aspire/test_executor_commands.py
+          pipeline/convert/test_collection_time.py
+          pipeline/operate/test_check_start_pose.py
+          pipeline/operate/test_raise_arms_to_grasp.py
+          pipeline/operate/quest_usb_video/test_haptic.py
+          web/test_aspire_snapshot.py
+          web/test_preview_ui.py
