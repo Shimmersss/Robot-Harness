@@ -23,10 +23,24 @@ from pathlib import Path
 import numpy as np
 import torch
 from safetensors import safe_open
+from transformers import PreTrainedModel
 
 from deploy.lingbot_vla_v2_policy import LingbotVLAv2Server
 
 CAMERAS = ("head_cam_h", "wrist_cam_l", "wrist_cam_r")
+
+# 上游把语言模型和动作专家写死成 flash_attention_2，但推理时的联合注意力走它自己的 eager 实现，
+# 视觉编码器用 sdpa，都不调用 flash-attn。这里只跳过构造时“是否安装”的检查；真被调用仍会报错。
+_check_attn = PreTrainedModel._check_and_adjust_attn_implementation
+
+
+def _check_attn_skip_flash(self, attn_implementation, *args, **kwargs):
+    if attn_implementation == "flash_attention_2":
+        return attn_implementation
+    return _check_attn(self, attn_implementation, *args, **kwargs)
+
+
+PreTrainedModel._check_and_adjust_attn_implementation = _check_attn_skip_flash
 
 
 class LowMemServer(LingbotVLAv2Server):
@@ -56,6 +70,34 @@ class LowMemServer(LingbotVLAv2Server):
             raise RuntimeError(f"缺少 {len(missing)} 个权重，例如 {sorted(missing)[:5]}")
 
 
+class PatchEmbedAsLinear(torch.nn.Module):
+    """核与步长相同、每块只输出一个位置的 Conv3d，等价于把块拉平后做一次线性变换。"""
+
+    def __init__(self, conv: torch.nn.Conv3d):
+        super().__init__()
+        plain = conv.kernel_size == conv.stride and conv.groups == 1 and set(conv.dilation) == {1}
+        if not plain or any(conv.padding):
+            raise ValueError(f"不能等价替换：{conv}")
+        self.kernel_size = conv.kernel_size
+        self.weight, self.bias = conv.weight, conv.bias
+
+    def forward(self, x):
+        if tuple(x.shape[2:]) != tuple(self.kernel_size):
+            raise ValueError(f"输入块 {tuple(x.shape)} 与核 {self.kernel_size} 不符")
+        out = torch.nn.functional.linear(x.flatten(1), self.weight.flatten(1), self.bias)
+        return out[:, :, None, None, None]
+
+
+def replace_patch_conv(model: torch.nn.Module) -> int:
+    count = 0
+    for module in list(model.modules()):
+        for name, child in list(module.named_children()):
+            if isinstance(child, torch.nn.Conv3d):
+                setattr(module, name, PatchEmbedAsLinear(child))
+                count += 1
+    return count
+
+
 def to_observation(samples, i: int, task: str | None) -> dict:
     obs = {f"observation.images.{cam}": samples[cam][i] for cam in CAMERAS}
     obs["observation.state"] = torch.from_numpy(samples["state"][i].astype(np.float32))
@@ -64,10 +106,11 @@ def to_observation(samples, i: int, task: str | None) -> dict:
 
 
 def to16(pred: dict) -> np.ndarray:
-    """把 (chunk,14) 臂 + (chunk,2) 手还原成数据集的 [左臂7, 左手1, 右臂7, 右手1]。"""
-    arm = np.asarray(pred["action.arm.position"], dtype=np.float32)
-    eff = np.asarray(pred["action.effector.position"], dtype=np.float32)
-    return np.concatenate([arm[:, :7], eff[:, :1], arm[:, 7:], eff[:, 1:]], axis=-1)
+    """infer 已按 configs/robot_configs/kuavo.yaml 还原成数据集的 action：[左臂7, 左手1, 右臂7, 右手1]。"""
+    out = np.asarray(pred["action"], dtype=np.float32)
+    if out.shape != (50, 16):
+        raise RuntimeError(f"输出形状 {out.shape}，应为 (50, 16)")
+    return out
 
 
 def main() -> None:
@@ -79,6 +122,8 @@ def main() -> None:
     ap.add_argument("--task", default=None, help="覆盖样本里的任务文本")
     ap.add_argument("--warmup", type=int, default=2)
     ap.add_argument("--compile", action="store_true")
+    ap.add_argument("--linear-patch", action="store_true", help="用等价线性层替换图像切块的 Conv3d，torch 2.9 下 bf16 极慢")
+    ap.add_argument("--seed", type=int, default=0, help="去噪起始噪声的随机种子")
     ap.add_argument("--min-free-gb", type=float, default=18.0)
     args = ap.parse_args()
 
@@ -97,6 +142,8 @@ def main() -> None:
         use_compile=args.compile,
     )
     server.reset(robo_name="kuavo")
+    if args.linear_patch and replace_patch_conv(server.vla) != 1:
+        raise RuntimeError("应恰好替换一个 Conv3d")
     torch.cuda.synchronize()
     load_s = time.time() - t0
     mem_after_load = torch.cuda.memory_allocated() / 2**30
@@ -106,11 +153,19 @@ def main() -> None:
         "model": args.model,
         "norm": args.norm,
         "compile": args.compile,
+        "linear_patch": args.linear_patch,
+        "seed": args.seed,
         "load_seconds": round(load_s, 1),
         "gpu_alloc_after_load_gb": round(mem_after_load, 2),
         "params_b": round(sum(p.numel() for p in server.vla.parameters()) / 1e9, 3),
         "groups": {},
     }
+    if args.compile:
+        # 让编译后的 randn 与未编译时取同一串随机数，才能逐帧比较两者输出。
+        import torch._inductor.config as inductor_config
+
+        inductor_config.fallback_random = True
+    torch.manual_seed(args.seed)
     for path in args.samples:
         s = np.load(path, allow_pickle=False)
         n = len(s["state"])

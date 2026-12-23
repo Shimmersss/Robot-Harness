@@ -32,6 +32,7 @@ def future_actions(actions: np.ndarray, start: int, src_hz: float, dst_hz: float
 def decode_frames(video: Path, wanted: set[int]) -> dict[int, np.ndarray]:
     out: dict[int, np.ndarray] = {}
     with av.open(str(video)) as box:
+        box.streams.video[0].thread_type = "AUTO"
         for i, frame in enumerate(box.decode(video=0)):
             if i in wanted:
                 out[i] = frame.to_ndarray(format="rgb24")
@@ -48,6 +49,7 @@ def main() -> None:
     ap.add_argument("dataset", type=Path, help="lerobot-v3-grip 导出的数据集目录")
     ap.add_argument("out", type=Path)
     ap.add_argument("--fractions", default="0,0.25,0.5,0.75", help="每条示范取帧的相对位置")
+    ap.add_argument("--episodes", help="只取这些示范编号，逗号分隔；默认全部")
     ap.add_argument("--steps", type=int, default=50)
     ap.add_argument("--dst-hz", type=float, default=10.0)
     args = ap.parse_args()
@@ -65,22 +67,28 @@ def main() -> None:
         raise SystemExit(f"需要 16 维 grip1 数据集，实际 {state.shape[1]} 维")
 
     fractions = [float(x) for x in args.fractions.split(",")]
+    if args.episodes:
+        eps = eps[eps["episode_index"].isin([int(x) for x in args.episodes.split(",")])]
     picks = []
     for _, ep in eps.iterrows():
         a, b = int(ep["dataset_from_index"]), int(ep["dataset_to_index"])
         for f in fractions:
             picks.append((int(ep["episode_index"]), a, b, a + min(int(f * (b - a)), b - a - 1)))
+    # 每条示范在各路相机里可能落在不同的视频文件，帧号由该文件内的起始时间戳换算。
+    frames = {cam: {} for cam in CAMERAS}
     for cam in CAMERAS:
-        if eps[f"videos/observation.images.{cam}/file_index"].nunique() != 1:
-            raise SystemExit("脚本只支持每路相机一个视频文件")
-
-    wanted = {g for *_, g in picks}
-    frames = {cam: decode_frames(root / f"videos/observation.images.{cam}/chunk-000/file-000.mp4", wanted) for cam in CAMERAS}
-    # 单文件内各示范首尾相接，用时间戳核对帧号与全局 index 对齐。
-    for _, ep in eps.iterrows():
-        ts = float(ep["videos/observation.images.head_cam_h/from_timestamp"])
-        if abs(ts * src_hz - int(ep["dataset_from_index"])) > 0.01:
-            raise SystemExit("视频时间戳与帧号不对齐")
+        key = f"videos/observation.images.{cam}"
+        by_file: dict[tuple[int, int], dict[int, int]] = {}
+        for _, ep in eps.iterrows():
+            first = float(ep[f"{key}/from_timestamp"]) * src_hz
+            if abs(first - round(first)) > 0.01:
+                raise SystemExit("视频时间戳与帧号不对齐")
+            a, b = int(ep["dataset_from_index"]), int(ep["dataset_to_index"])
+            files = by_file.setdefault((int(ep[f"{key}/chunk_index"]), int(ep[f"{key}/file_index"])), {})
+            files.update({round(first) + g - a: g for *_, g in picks if a <= g < b})
+        for (chunk, file), local in by_file.items():
+            got = decode_frames(root / f"{key}/chunk-{chunk:03d}/file-{file:03d}.mp4", set(local))
+            frames[cam].update({local[i]: img for i, img in got.items()})
 
     gt = np.stack([future_actions(action[a:b], g - a, src_hz, args.dst_hz, args.steps) for _, a, b, g in picks])
     np.savez_compressed(
