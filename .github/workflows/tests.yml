@@ -17,7 +17,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install numpy pytest
+      - run: pip install -r web/requirements.txt pytest
       - name: 语法检查
         run: |
           python -m compileall -q pipeline web
@@ -32,3 +32,4 @@ jobs:
           pipeline/operate/quest_usb_video/test_haptic.py
           web/test_aspire_snapshot.py
           web/test_preview_ui.py
+          web/test_server_startup.py

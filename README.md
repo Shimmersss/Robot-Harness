@@ -84,6 +84,27 @@ uv pip install --python .venv/bin/python -r web/requirements.txt
 
 只查看已有录制不需要连接其他机器。导出数据另需 FFmpeg 和转换依赖，连接机器人和训练机使用 SSH 密钥，配置方法见 [训练台使用手册](web/README.md)。
 
+### ASPIRE 可选依赖
+
+以上安装已能启动训练台，也能查看和编辑工作流。要运行「自主任务」、手眼标定，或工作流里的感知、规划和执行节点，再装下面的依赖。上游代码和机器人模型都固定到本项目使用的提交，约占 210 MB。`.venv/` 里已有同名目录时跳过对应步骤。
+
+```bash
+uv pip install --python .venv/bin/python -r web/requirements-aspire.txt
+
+# NVIDIA ASPIRE 上游代码
+git clone https://github.com/NVlabs/ASPIRE.git .venv/aspire-upstream
+git -C .venv/aspire-upstream checkout --detach fa00f0ef2bc1d91d594b9aa502c22133c9f538f7
+
+# 乐聚 v45 本体和 v49 灵巧手模型，只下载这两个目录
+git clone --filter=blob:none --no-checkout https://github.com/LejuRobotics/kuavo-ros-opensource.git .venv/kuavo-models
+git -C .venv/kuavo-models sparse-checkout set --no-cone /src/kuavo_assets/models/biped_s45/ /src/kuavo_assets/models/biped_s49/
+git -C .venv/kuavo-models checkout --detach d488db0d20d2bc5f1d90118245adaf4033f07da4
+ln -s kuavo-models/src/kuavo_assets/models/biped_s45 .venv/kuavo-assets
+ln -s kuavo-models/src/kuavo_assets/models/biped_s49 .venv/kuavo-hand-s49
+```
+
+装完重启训练台。真机运行还需要自己的机器人连接、标定文件和模型密钥，见 [ASPIRE 落地方案](docs/ASPIRE落地方案.md)。
+
 ## 从示范到模型（VLA）
 
 | 步骤 | 在哪里做 | 得到什么 |

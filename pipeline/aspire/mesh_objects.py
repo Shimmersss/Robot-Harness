@@ -26,8 +26,6 @@ import struct
 from typing import Any
 
 import numpy as np
-from PIL import Image
-from scipy.spatial import cKDTree
 
 from pipeline.aspire.sam_perception_service import request_sam_mask
 
@@ -413,6 +411,8 @@ def _extract_masked_cloud_base(
     """将转正二值掩码旋回 180° 倒装深度坐标系，并反投影所有桌面上方有效点到 base_link。"""
     h, w = depth_m.shape[:2]
     if mask_upright.shape[:2] != (h, w):
+        from PIL import Image
+
         m_img = Image.fromarray((mask_upright.astype(np.uint8) * 255), mode="L").resize((w, h), Image.NEAREST)
         mask_upright = np.asarray(m_img) > 127
     # Kuavo 头部相机倒装 180°，转正图与原始深度图互为 180° 翻转
@@ -480,6 +480,8 @@ def align_mesh_to_point_cloud(
     unit_v = view_dir_xy / v_norm if v_norm > 1e-6 else np.array([1.0, 0.0])
     mesh_half_r = 0.25 * float(np.max(np.ptp(mesh_points[:, :2], axis=0)))
     init_xy = obs_med_xy + unit_v * mesh_half_r
+
+    from scipy.spatial import cKDTree
 
     def _visible_mesh_pts(tx: float, ty: float, yaw: float) -> np.ndarray:
         c, s = math.cos(yaw), math.sin(yaw)
@@ -669,6 +671,8 @@ def segment_3d_with_sam(
             depth_scale=depth_scale,
             table_z_m=table_z_m,
         )
+    from PIL import Image
+
     im_up = Image.open(raw_rgb_path).convert("RGB").rotate(180)
     buf = io.BytesIO()
     im_up.save(buf, format="JPEG", quality=92)

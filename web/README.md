@@ -27,9 +27,11 @@ Mac 上双击项目根目录的 [启动训练台.command](../启动训练台.com
 
 ```bash
 uv venv --python 3.12
-uv pip install -r web/requirements.txt
+uv pip install --python .venv/bin/python -r web/requirements.txt
 .venv/bin/python web/server.py
 ```
+
+以上依赖足够启动训练台。运行 ASPIRE 自主任务、标定和工作流的感知、规划、执行节点另需 [ASPIRE 可选依赖](../README.md#aspire-可选依赖)，缺少时页面会提示。
 
 ## 导入与回放
 

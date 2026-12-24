@@ -1,0 +1,10 @@
+# ASPIRE「自主任务」和「工作流编排」的可选依赖。基础训练台不需要。
+# 另需上游代码和机器人模型，步骤见 README 的「ASPIRE 可选依赖」。
+imageio==2.38.2
+mujoco==3.3.0
+numpy==2.2.6
+opencv-python-headless==5.1.0.95
+pillow==13.0.0
+PyYAML==6.0.3
+requests>=2.32
+scipy==1.18.1
