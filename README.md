@@ -4,7 +4,9 @@
 
 当前任务是把泡棉方块放进纸盒（`put the foam block in the box`），长期目标是叠衣服。除了用示范训练 VLA 模型，也在试验让大模型直接写策略代码控制机器人（ASPIRE）。
 
-![训练台概览，包含机器人模型、流程进度和本机环境](docs/screenshots/overview.jpg)
+![Kuavo 4 Pro 右手抓起橙色泡棉方块并放进纸盒，左为头部相机，右为右腕相机](docs/screenshots/grasp-teleop.gif)
+
+*真机实拍：2026-12-07 的一条示范，由人用 Quest 遥操作完成，不是模型自主抓取。左为头部相机，右为右腕相机，约 2 倍速。*
 
 ## 现在做到哪一步（2026-12-24）
 
@@ -24,6 +26,10 @@
 ## VLA 路线
 
 用 Quest 示范微调现成的机器人模型。输入是三路相机画面、当前关节角和一句任务描述，输出接下来一小段动作。
+
+下面是训练用的一条右手示范，上排为头部相机，下排为右腕相机：
+
+![一条遥操作示范的六个阶段：对准方块、合拢手指、抬起、移到盒口、松手、落入盒中](docs/screenshots/grasp-teleop-steps.jpg)
 
 | | GR00T N1.7（主线） | Kuavo-VLA-1.0（对照） |
 | --- | --- | --- |
@@ -131,54 +137,68 @@ uv pip install --python .venv/bin/python -r web/requirements.txt
 
 ## 界面截图
 
-以下截图和页首的概览图拍摄于旧版界面。12-21 起训练台换了新导航，并新增「工作流编排」页，页面名称以实际为准。
+2026-12-24 用当前版本拍摄。拍摄时没有连接机器人和训练机，所以相关状态显示为"未配置"或"等待数据"。录制画面中的人和快递标签已遮挡。
 
 <details>
-<summary>实时机器人 · SSH 与 ROS 诊断、三维姿态、分步控制和独立相机预览</summary>
+<summary>工作台 · 新建自主任务、采集与训练流程、本机数据概况</summary>
 
-![SSH 与 ROS 诊断、三维姿态、分步控制和独立相机预览](docs/screenshots/live.jpg)
+![工作台：新建自主任务、采集与训练流程、本机数据概况](docs/screenshots/overview.jpg)
 
 </details>
 
 <details>
-<summary>录制与回放 · 真实 Bag 的三路图像、三维关节姿态和状态／动作曲线</summary>
+<summary>设备现场 · 连接诊断、机器人三维模型、分步控制和三路相机预览</summary>
 
-![真实 Bag 的三路图像、三维关节姿态和状态／动作曲线](docs/screenshots/recordings.jpg)
-
-</details>
-
-<details>
-<summary>数据集 · 标准层与 GR00T 导出层的数据集清单及训练机同步入口</summary>
-
-![标准层与 GR00T 导出层的数据集清单及训练机同步入口](docs/screenshots/datasets.jpg)
+![设备现场：连接诊断、机器人三维模型、分步控制和三路相机预览](docs/screenshots/live.jpg)
 
 </details>
 
 <details>
-<summary>导出 · 选择源录制、目标格式和数据集名称</summary>
+<summary>录制与回放 · 复核队列、三路图像同步回放和抓取结果标记</summary>
 
-![选择源录制、目标格式和数据集名称](docs/screenshots/exports.jpg)
-
-</details>
-
-<details>
-<summary>新建训练 · 选择运行位置、模型模板和训练参数</summary>
-
-![选择运行位置、模型模板和训练参数](docs/screenshots/train.jpg)
+![录制与回放：复核队列、三路图像同步回放和抓取结果标记](docs/screenshots/recordings.jpg)
 
 </details>
 
 <details>
-<summary>任务 · 按运行位置查看任务状态和历史记录</summary>
+<summary>数据集 · 方块入盒的 LeRobot v3 和 GR00T v2.1 数据集</summary>
 
-![按运行位置查看任务状态和历史记录](docs/screenshots/jobs.jpg)
+![数据集：方块入盒的 LeRobot v3 和 GR00T v2.1 数据集](docs/screenshots/datasets.jpg)
 
 </details>
 
 <details>
-<summary>ASPIRE · Bag 复核、MuJoCo 仿真、分割规则搜索与技能记录</summary>
+<summary>导出数据 · 选择源录制和目标格式，导出前逐项预检</summary>
 
-![Bag 复核、MuJoCo 仿真、分割规则搜索与技能记录](docs/screenshots/aspire.jpg)
+![导出数据：选择源录制和目标格式，导出前逐项预检](docs/screenshots/exports.jpg)
+
+</details>
+
+<details>
+<summary>新建训练 · 选择运行位置、模型和训练参数</summary>
+
+![新建训练：选择运行位置、模型和训练参数](docs/screenshots/train.jpg)
+
+</details>
+
+<details>
+<summary>训练任务 · 按来源和状态查看任务</summary>
+
+![训练任务：按来源和状态查看任务](docs/screenshots/jobs.jpg)
+
+</details>
+
+<details>
+<summary>自主任务（ASPIRE） · 输入指令、规划预演、现场监控和执行进度</summary>
+
+![自主任务（ASPIRE）：输入指令、规划预演、现场监控和执行进度](docs/screenshots/aspire.jpg)
+
+</details>
+
+<details>
+<summary>工作流编排 · 用节点拼接感知、规划、人工确认和执行</summary>
+
+![工作流编排：用节点拼接感知、规划、人工确认和执行](docs/screenshots/workflow.jpg)
 
 </details>
 
