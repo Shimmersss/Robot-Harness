@@ -1,6 +1,9 @@
 <launch>
   <arg name="ip_address" default=""/>
   <arg name="routed_launch"/>
+  <!-- true：不戴头显，以手柄校准的坐标系代替头显推算的身体 -->
+  <arg name="headless" default="false"/>
+  <param name="/kuavo_vla/headless" type="bool" value="$(arg headless)"/>
   <include file="$(arg routed_launch)">
     <arg name="ip_address" value="$(arg ip_address)"/>
     <arg name="control_finger_type" value="0"/>

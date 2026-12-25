@@ -67,7 +67,29 @@ class TakeoverGate:
         return not self.suppress, False
 
 
+def adapt_receiver(code):
+    """把手柄过滤和操作者坐标系接入原厂接收器源码。"""
+    for original, replacement in (
+        ("self.joysticks_pub = rospy.Publisher('quest_joystick_data', JoySticks, queue_size=2)",
+         "self.filter_joystick, self.operator_frame = make_joystick_filter()"),
+        ("self.joysticks_pub.publish(joysticks_msg)", "self.filter_joystick(joysticks_msg)"),
+        ("                event.ParseFromString(data)\n",
+         "                event.ParseFromString(data)\n"
+         "                pose_ready = self.operator_frame(event)\n"),
+        ("                self.process_pose_data(event, pose_info_list, time_now)\n",
+         "                if not pose_ready:\n"
+         "                    self.rate.sleep()\n"
+         "                    continue\n"
+         "                self.process_pose_data(event, pose_info_list, time_now)\n"),
+    ):
+        if code.count(original) != 1:
+            raise RuntimeError("无法匹配 Quest 接收器适配位置：" + original.strip())
+        code = code.replace(original, replacement)
+    return code
+
+
 def make_joystick_filter():
+    """返回 (手柄消息处理, 姿态帧处理)。姿态帧处理返回骨骼是否可以发布。"""
     import rospy
     import tf
     from kuavo_msgs.msg import JoySticks, sensorsData
@@ -92,6 +114,31 @@ def make_joystick_filter():
     rospy.Subscriber("/kuavo_vla/arm_capture_mode", String, on_capture, queue_size=1)
     rospy.Subscriber("/humanoid/mpc/arm_control_mode", Float64MultiArray, on_arm_mode, queue_size=1)
     takeover = rospy.Publisher("/kuavo_vla/controller_takeover", Empty, queue_size=1)
+
+    headless = None
+    if rospy.get_param("/kuavo_vla/headless", False):
+        from headless_frame import OperatorFrame
+        headless = OperatorFrame()
+        headless_pub = rospy.Publisher("/kuavo_vla/headless_state", String, queue_size=1)
+        headless_sent = float("-inf")
+        rospy.loginfo("不戴头显模式：按住 X+A 校准后才会发布双臂目标")
+
+    def operator_frame(event):
+        nonlocal headless_sent
+        if headless is None:
+            return True
+        now = time.monotonic()
+        state = capture_state[0] if now - capture_state[1] <= .5 else None
+        mode = arm_mode[0] if now - arm_mode[1] <= .5 else None
+        following = None if state is None or mode is None else state != "starting" and (
+            state not in ("waiting", "hold") and int(mode[1]) == 2)
+        ready = headless.update(event, now, following, None if state is None else state == "starting")
+        if headless.message:
+            rospy.logwarn(headless.message)
+        if now - headless_sent >= .2:
+            headless_sent = now
+            headless_pub.publish(String(headless.state()))
+        return ready
 
     from capture_link import CaptureLink
     link = CaptureLink()
@@ -118,6 +165,8 @@ def make_joystick_filter():
 
     def joystick(msg):
         nonlocal following, target, xa_ready
+        if headless is not None and not headless.relay:
+            return
         now = time.monotonic()
         previous = button.last
         if link.unavailable():
@@ -148,7 +197,9 @@ def make_joystick_filter():
                 or not all(lo <= v <= hi for v, (lo, hi) in zip(sample[1], limits))):
             following, target = False, None
             return
-        if toggle:
+        if toggle and headless is not None:
+            rospy.logwarn("不戴头显时没有头部姿态，头部跟随不可用")
+        elif toggle:
             following = not following
             target = sample[1]
             rospy.loginfo("头部跟随已开启" if following else "已锁住当前头部角度")
@@ -173,7 +224,7 @@ def make_joystick_filter():
             output.publish(robotHeadMotionData(joint_data=list(target)))
 
     rospy.Subscriber("/sensors_data_raw", sensorsData, sensors, queue_size=1)
-    return joystick
+    return joystick, operator_frame
 
 
 def main():
@@ -201,10 +252,7 @@ def main():
     source = src.read_bytes()
     if hashlib.sha256(source).hexdigest() != "1bb4955aa82bd928002eeb076723fc0ed38279e92e384146930c69a1ac11ad68":
         raise RuntimeError("Quest 接收器版本变化，请重新核对手柄发布路径")
-    code = source.decode().replace(
-        "self.joysticks_pub = rospy.Publisher('quest_joystick_data', JoySticks, queue_size=2)",
-        "self.filter_joystick = make_joystick_filter()",
-    ).replace("self.joysticks_pub.publish(joysticks_msg)", "self.filter_joystick(joysticks_msg)")
+    code = adapt_receiver(source.decode())
     sys.argv = [str(src), *sys.argv[2:]]
     sys.path.insert(0, str(src.parent))
     exec(compile(code, str(src), "exec"), {"__name__": "__main__", "__file__": str(src),

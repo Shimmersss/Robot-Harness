@@ -197,6 +197,14 @@
             <input id="robot-quest" type="text" maxlength="15" inputmode="decimal" aria-describedby="live-quest-hint" placeholder="默认 USB，Wi-Fi 填 IPv4">
           </div>
           <p class="live-field-help" id="live-quest-hint">留空使用 USB 直连下位机，支持三路相机。</p>
+          <div class="live-field">
+            <label for="robot-headless">佩戴方式</label>
+            <select id="robot-headless" aria-describedby="live-headless-hint">
+              <option value="">戴头显</option>
+              <option value="1">不戴头显，只用手柄（USB）</option>
+            </select>
+          </div>
+          <p class="live-field-help" id="live-headless-hint">不戴时头显仍需开机，并固定在能看到两只手柄的位置。按住 X+A 校准后双臂才会跟随。</p>
           <div class="robot-steps" role="group" aria-label="按顺序操作，逐项现场确认">
             <button class="ghost" type="button" data-robot-action="start-controller" disabled><span>01</span>启动控制器</button>
             <button class="ghost" type="button" data-robot-action="stand" disabled><span>02</span>站立</button>

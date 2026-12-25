@@ -13,6 +13,7 @@ export PYTHONPATH="$HOME/kuavo-ros-opensource/src/manipulation_nodes/noitom_hi5_
 app=com.unity.lejukuavohandQuest3
 quest_haptic_port=18000
 haptic_port_file=haptic.port
+headless_file=headless.on
 fail() { echo "$*" >&2; exit 1; }
 
 # Store the start time as well as the PID so stale state cannot stop another process.
@@ -93,6 +94,33 @@ stop_haptic() {
         rm -f -- "$haptic_port_file"
     fi
 }
+# 摘下头显后接近传感器会让它休眠，乐聚 MR App 随之停发手柄数据。以下命令见 Meta 的
+# Meta XR Operator（Quest）文档；系统可能自行恢复传感器，所以会话期间持续检查。
+hold_awake() {
+    "$ADB" -d shell am broadcast -a com.oculus.vrpowermanager.prox_close >/dev/null
+}
+keep_awake() {
+    local power
+    while sleep "${KUAVO_AWAKE_INTERVAL:-5}"; do
+        # 读不到状态时不动头显；grep -q 会让 adb 收到 SIGPIPE，所以先存下输出。
+        power=$("$ADB" -d shell dumpsys power 2>/dev/null) || continue
+        [[ $power == *mWakefulness=* && $power != *mWakefulness=Awake* ]] || continue
+        echo "$(date +%T) 头显休眠，重新唤醒"
+        hold_awake || true
+        "$ADB" -d shell input keyevent KEYCODE_WAKEUP || true
+        "$ADB" -d shell am start -n "$app/com.unity3d.player.UnityPlayerActivity" || true
+    done
+}
+release_awake() {
+    stop_process awake
+    [[ -e $headless_file ]] || return 0
+    if [[ -n $ADB && $("$ADB" -d get-state 2>/dev/null) == device ]] &&
+        "$ADB" -d shell am broadcast -a com.oculus.vrpowermanager.automation_disable >/dev/null; then
+        rm -f -- "$headless_file"
+    else
+        echo '头显的接近传感器尚未恢复，会一直亮屏耗电。请接回 USB 后再执行一次 stop-vr，或重启头显。' >&2
+    fi
+}
 video_log() {
     local pid
     read -r pid _ < sender.pid
@@ -118,7 +146,9 @@ case "$1" in
     status)
         if video_ready; then echo '头显 USB 视频：三路相机在线，头显已回报收包。'; else echo '未确认头显 USB 三路视频。'; fi
         ;;
+    _keep-awake) keep_awake ;;
     stop)
+        release_awake
         stop_haptic
         stop_process announce
         stop_process bridge
@@ -134,6 +164,13 @@ case "$1" in
         [[ -n $ADB && $("$ADB" -d get-state 2>/dev/null) == device ]] || fail '请将 Quest 接到下位机 USB 口，戴上头显并允许 USB 调试。'
         [[ $("$ADB" -d shell getprop ro.product.device | tr -d '\r') == eureka ]] || fail 'USB 设备不是本项目的 Quest 3。'
         [[ -x env/bin/python && -r gnirehtet-java/gnirehtet.jar && -s pose_stream ]] || fail "缺少 USB 视频运行环境：$runtime"
+        if [[ ${KUAVO_HEADLESS:-0} == 1 ]]; then
+            : > "$headless_file"
+            hold_awake || fail '无法让头显在未佩戴时保持唤醒。'
+            background awake /bin/bash "$src/session.sh" _keep-awake
+        else
+            release_awake
+        fi
         "$ADB" -d shell input keyevent KEYCODE_WAKEUP
         remote_hash=$("$ADB" -d shell sha256sum /data/local/tmp/kuavo_pose_stream 2>/dev/null | cut -d' ' -f1 || true)
         if [[ $remote_hash != "$(sha256sum pose_stream | cut -d' ' -f1)" ]]; then
