@@ -13,7 +13,9 @@
     python3 upper_node.py --profile profiles/foam-box-20261207.json --policy-host 127.0.0.1 --policy-port 5555 \
         --action-hz 5 --execution-horizon 4 --log ~/kuavo_vla/deploy/logs/upper-<时间>.jsonl
 
-默认每执行完 execution_horizon 步就停下等推理。加 --async-inference 改为边执行边推理（见 AsyncPlanner）。
+同步模式每步发完后等待一个完整周期，末步也等待，再取观测推理。加 --async-inference 改为边执行边推理（见 AsyncPlanner）。
+加 --arm-bias profiles/<名>-arm-bias.json（make_arm_bias.py 生成）时，从每步预测手臂目标中减去训练数据的
+动作−状态固定偏差，用于诊断 2026-12-14 D01 的单向漂移。默认不扣。日志里的 chunk 仍是模型原始输出。
 
 依赖：rospy、numpy、pyzmq。兼容 Python 3.8。
 """
@@ -43,9 +45,15 @@ except ImportError:  # 在机器人上直接从部署目录运行
 class UpperCore:
     """不依赖 ROS 的上位机逻辑：组请求、调推理服务、把动作块换成逐步指令。离线回放和单元测试也用它。"""
 
-    def __init__(self, profile: M.DeployProfile, client, execution_horizon: int, max_obs_age_s: float = 0.5):
+    def __init__(self, profile: M.DeployProfile, client, execution_horizon: int, max_obs_age_s: float = 0.5,
+                 arm_bias=None):
         if execution_horizon < 1:
             raise ValueError("execution_horizon 至少为 1")
+        if arm_bias is not None:
+            arm_bias = np.asarray(arm_bias, dtype=np.float64)
+            if arm_bias.shape != (14,) or not np.isfinite(arm_bias).all() or np.abs(arm_bias).max() > 0.2:
+                raise ValueError("arm_bias 须为 14 个有限值，且每个绝对值不超过 0.2 rad")
+        self.arm_bias = arm_bias
         self.profile = profile
         self.client = client
         self.horizon = execution_horizon
@@ -67,6 +75,8 @@ class UpperCore:
         steps = []
         for a in chunk:
             arm, fields = M.robot_command(a, self.profile)
+            if self.arm_bias is not None:
+                arm = (np.asarray(arm, dtype=np.float64) - self.arm_bias).tolist()
             steps.append((arm, M.hand_command_12(fields)))
         return {"state26": state26, "chunk": chunk, "steps": steps[: self.horizon], "all_steps": steps,
                 "rtt_ms": rtt, "server": resp.get("_server", {})}
@@ -185,7 +195,11 @@ class UpperNode:
         if info.get("profile", {}).get("camera_topics") != self.profile.camera_topics:
             raise SystemExit("推理服务的 profile 与本节点不同")
         rospy.loginfo("推理服务：%s", info.get("model_path"))
-        self.core = UpperCore(self.profile, client, args.execution_horizon, args.max_obs_age)
+        bias = None
+        if args.arm_bias:
+            bias = json.loads(Path(args.arm_bias).expanduser().read_text(encoding="utf-8"))["arm_bias_rad"]
+            rospy.loginfo("扣除手臂固定偏差：%s", bias)
+        self.core = UpperCore(self.profile, client, args.execution_horizon, args.max_obs_age, arm_bias=bias)
         self.planner = None
         if args.async_inference:
             pool = ThreadPoolExecutor(max_workers=1)   # 此后只有这个线程使用推理客户端
@@ -232,7 +246,8 @@ class UpperNode:
 
     def _record(self, out, ages):
         rec = {"t": time.time(), "ages": ages, "state26": out["state26"].tolist(),
-               "chunk": out["chunk"].tolist(), "rtt_ms": out["rtt_ms"], "server": out["server"]}
+               "chunk": out["chunk"].tolist(), "arm_bias": None if self.core.arm_bias is None else self.core.arm_bias.tolist(),
+               "arm_steps": [a for a, _ in out["all_steps"]], "rtt_ms": out["rtt_ms"], "server": out["server"]}
         for k in ("skip", "seam_rad"):
             if k in out:
                 rec[k] = out[k]
@@ -287,7 +302,9 @@ class UpperNode:
 
     def _run_sync(self):
         rospy = self.rospy
-        rate = rospy.Rate(self.args.action_hz)
+        # 同步推理常超过两个动作周期。Rate 会追赶旧时钟，导致连续发布。
+        # 每次从本次发布完成后重新计时，慢请求、慢日志和重试均不抵扣等待。
+        period = 1.0 / self.args.action_hz
         steps, i = [], 0
         while not rospy.is_shutdown():
             if i >= len(steps):
@@ -296,21 +313,28 @@ class UpperNode:
                 if stale:
                     self.healthy_until = 0.0
                     rospy.logwarn_throttle(2.0, "观测不全或过期：" + "；".join(stale))
-                    rate.sleep()
+                    time.sleep(period)
                     continue
                 try:
                     out = self.core.request({t: v[1] for t, v in imgs.items()}, arm[1], hand[1])
                 except (PolicyError, M.MappingError) as e:
                     self.healthy_until = 0.0
                     rospy.logerr_throttle(2.0, "推理失败：%s" % e)
-                    rate.sleep()
+                    time.sleep(period)
                     continue
                 steps, i = out["steps"], 0
                 self.healthy_until = time.time() + self.args.healthy_s
                 self._record(out, ages)
+            if rospy.is_shutdown():
+                return
+            if time.time() >= self.healthy_until:
+                # 如进程被挂起，丢弃过期动作段，从新观测重新开始。
+                steps = []
+                self.healthy_until = 0.0
+                continue
             self._publish(steps[i])
             i += 1
-            rate.sleep()
+            time.sleep(period)
 
 
 def main():
@@ -326,10 +350,14 @@ def main():
     ap.add_argument("--execution-horizon", type=int, default=4, help="每个 16 步动作块执行几步后重新推理")
     ap.add_argument("--async-inference", action="store_true",
                     help="边执行边推理，新动作块跳过推理期间已执行的步数。默认关闭：执行完一段再停下等推理")
+    ap.add_argument("--arm-bias", default=None,
+                    help="make_arm_bias.py 生成的 JSON；从预测手臂目标中减去训练数据的固定偏差。默认不扣")
     ap.add_argument("--max-obs-age", type=float, default=0.5, help="观测超过这么久未更新就不推理（秒）")
     ap.add_argument("--healthy-s", type=float, default=2.0, help="一次成功推理后心跳保持多久（秒）")
     ap.add_argument("--log", default=None, help="每次推理追加一行 JSON")
     args = ap.parse_args()
+    if not np.isfinite(args.action_hz) or args.action_hz <= 0:
+        ap.error("--action-hz 必须是有限正数")
     UpperNode(args).run()
 
 

@@ -12,18 +12,16 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
 import numpy as np
-from PIL import Image, ImageDraw
 
 from pipeline.aspire import agent_api
 from pipeline.aspire.memory_store import ReflectionMemoryStore
 from pipeline.aspire.mesh_objects import MeshAssetStore, locate_mesh_in_rgbd, segment_3d_with_sam
-from pipeline.aspire.real_agent_loop import (
-    check_head_pose_drift,
-    render_grid_overlay_image,
-)
 from pipeline.aspire.real_perception import load_camera_calibration_full
 from pipeline.aspire.table_height import estimate_live_table_z
 from pipeline.workflow.schema import evaluate_condition, resolve_template
+
+# 训练台启动时会导入本模块，顶层只允许标准库、NumPy 和同样精简的项目模块。
+# PIL、SciPy、MuJoCo 和 ASPIRE 上游代码在用到的节点里再导入。
 
 
 @dataclass
@@ -459,6 +457,8 @@ def _exec_start(ctx: Any, cfg: dict[str, Any], node_dir: Path) -> NodeResult:
 
 
 def _exec_capture_rgbd(ctx: Any, cfg: dict[str, Any], node_dir: Path) -> NodeResult:
+    from pipeline.aspire.real_agent_loop import check_head_pose_drift, render_grid_overlay_image
+
     source_mode = str(cfg.get("source_mode") or "live_robot").strip()
     replay_dir_raw = str(cfg.get("replay_dir") or "").strip()
     est_table = _as_bool(cfg.get("estimate_table_z"), True)
@@ -528,6 +528,8 @@ def _exec_capture_rgbd(ctx: Any, cfg: dict[str, Any], node_dir: Path) -> NodeRes
 
 
 def _exec_sam2_segment(ctx: Any, cfg: dict[str, Any], node_dir: Path) -> NodeResult:
+    from PIL import Image, ImageDraw
+
     raw_rgb = _resolve_path(cfg.get("raw_rgb"), ctx.root)
     depth_npy = _resolve_path(cfg.get("depth_npy"), ctx.root)
     u = _as_float(cfg.get("u_1000"), 500.0)
@@ -584,6 +586,8 @@ def _exec_sam2_segment(ctx: Any, cfg: dict[str, Any], node_dir: Path) -> NodeRes
 
 
 def _exec_mesh_icp(ctx: Any, cfg: dict[str, Any], node_dir: Path) -> NodeResult:
+    from PIL import Image, ImageDraw
+
     mesh_id = str(cfg.get("mesh_id") or "").strip()
     if not mesh_id:
         raise ValueError("mesh_icp 节点缺少 mesh_id")
@@ -1058,4 +1062,7 @@ def execute_node(node: dict[str, Any], ctx: Any, node_dir: Path) -> NodeResult:
     raw_cfg = node.get("config") or {}
     resolved_cfg = resolve_template(raw_cfg, sys_vars=ctx.sys_vars, node_outputs=ctx.node_outputs)
     node_dir.mkdir(parents=True, exist_ok=True)
-    return fn(ctx, resolved_cfg, node_dir)
+    try:
+        return fn(ctx, resolved_cfg, node_dir)
+    except ModuleNotFoundError as exc:
+        raise RuntimeError(f"缺少可选依赖 {exc.name}，请按 README 的「ASPIRE 可选依赖」安装") from exc

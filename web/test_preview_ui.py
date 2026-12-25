@@ -59,7 +59,9 @@ class PreviewTest(unittest.TestCase):
         self.assertEqual(len(set(doc.ids)), len(doc.ids))
         self.assertFalse(set(doc.targets + doc.tabs) - set(doc.ids))
         self.assertFalse(doc.files - set(ASSETS))
-        self.assertTrue(all(item.is_file() for item in ASSETS.values()))
+        # 官方产品图不随仓库分发，缺失时页面会移除图片
+        required = {k: v for k, v in ASSETS.items() if k != "/assets/kuavo-4-pro.png"}
+        self.assertTrue(all(item.is_file() for item in required.values()))
         symbols = ElementTree.fromstring(request("/icons.svg")["data"])
         ids = {node.get("id") for node in symbols.iter()}
         aliases = {node.get("href")[1:] for node in symbols.iter() if node.get("href")}
@@ -103,7 +105,7 @@ class PreviewTest(unittest.TestCase):
 
     def test_collection_is_idle_in_preview(self):
         state = json.loads(request("/api/aspire/real/overview")["data"])
-        self.assertTrue(state["capabilities"]["foam_collection"])
+        self.assertFalse(state["capabilities"]["foam_collection"])
         self.assertEqual(state["job"]["status"], "idle")
         self.assertEqual(
             json.loads(request("/api/aspire/real/job")["data"])["job"], state["job"]

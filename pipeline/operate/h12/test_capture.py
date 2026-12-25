@@ -453,7 +453,7 @@ class CaptureTest(unittest.TestCase):
 
         cfg = {
             "host": "nas.example.test",
-            "port": 6023,
+            "port": 1445,
             "share": "NAS",
             "remote_dir": "kuravo_bags",
             "user": "tester",
@@ -721,7 +721,7 @@ console.log("JS_OK");
             json.dumps(
                 {
                     "host": "nas.example.test",
-                    "port": 6023,
+                    "port": 1445,
                     "share": "NAS",
                     "remote_dir": "kuravo_bags",
                     "user": "tester",
@@ -759,7 +759,7 @@ console.log("JS_OK");
                 break
             time.sleep(0.02)
         st = up.status()
-        self.assertEqual(uploaded, [("demonstration/ep1.bag", 6023, "NAS", "kuravo_bags")])
+        self.assertEqual(uploaded, [("demonstration/ep1.bag", 1445, "NAS", "kuravo_bags")])
         self.assertIn("demonstration/ep1.bag", st["done"])
         self.assertIn("demonstration/ep2.bag", st["errors"])
         # Password must never appear in error messages or status output

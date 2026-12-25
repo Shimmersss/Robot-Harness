@@ -344,7 +344,7 @@ def fixture(path, query, mode):
             "snapshot": snap,
             "runs": [],
             "memory": [],
-            "capabilities": {"foam_collection": True},
+            "capabilities": {"foam_collection": False},
         },
         "/api/aspire/real/job": {"job": IDLE},
         "/api/aspire/workspace": {

@@ -13,7 +13,7 @@ PASS 只看第 1、2 项。第 5、6 项另外报告，不改变 PASS。
     python groot_server_check.py --host 127.0.0.1 --port 5555 --dataset <groot-v21 数据集> --episode 4 \
         --frames 16 64 128 --hand-events
 
-客户端沿用 reference/kuavo-groot-deploy/policy_client_lite.py（pickle + ZMQ）。依赖 numpy、pyzmq、pandas、pyarrow、av。
+客户端用 pipeline/deploy/groot/client.py（pickle + ZMQ）。依赖 numpy、pyzmq、pandas、pyarrow、av。
 """
 
 from __future__ import annotations
@@ -101,10 +101,10 @@ def main() -> None:
     frames = {cam: read_frames(ds / f"videos/chunk-{chunk:03d}/observation.images.{cam}/episode_{args.episode:06d}.mp4",
                                set(args.frames)) for cam in CAMS}
 
-    sys.path.insert(0, str(ROOT / "reference" / "kuavo-groot-deploy"))
-    from policy_client_lite import PolicyClientLite  # 延迟导入：只用指标函数时不需要 pyzmq
+    sys.path.insert(0, str(ROOT))
+    from pipeline.deploy.groot.client import PolicyClient  # 延迟导入：只用指标函数时不需要 pyzmq
 
-    client = PolicyClientLite(args.host, args.port, timeout_ms=30000)
+    client = PolicyClient(args.host, args.port, timeout_ms=30000)
     result = {"ping": client.ping(), "frames": []}
     print("ping", result["ping"], flush=True)
     if not result["ping"]:
@@ -123,7 +123,7 @@ def main() -> None:
             "language": {TASK_KEY: [[tasks[int(df["task_index"].iloc[fi])]]]},
         }
         t0 = time.time()
-        act = client.get_action(obs)
+        act = client.call("get_action", obs)
         ms = (time.time() - t0) * 1000
         rec = action_all[fi:fi + HORIZON]
         row = {"frame": fi, "ms": round(ms, 1), "returned_keys": sorted(act), "keys": {}}

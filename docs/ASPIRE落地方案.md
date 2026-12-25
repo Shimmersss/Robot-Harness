@@ -2,7 +2,7 @@
 
 ## Release 数据检查
 
-从私有仓库 [Release `bag`](https://github.com/Shimmersss/Robot-Harness/releases/tag/bag) 下载了 `pick_up_the_water_bottle_trial_20261112-201918-816113816.bag`，原件保存在 `datasets/aspire/`。文件大小为 234,817,496 字节，SHA-256 与 Release 登记值一致，为 `6e8cfb6cef6f2158d4f4988007ef5d19b75e9aed494e25c83b8cf79f790160a1`。
+从本仓库 [Release `bag`](https://github.com/Shimmersss/Robot-Harness/releases/tag/bag) 下载了 `pick_up_the_water_bottle_trial_20261112-201918-816113816.bag`，原件保存在 `datasets/aspire/`。文件大小为 234,817,496 字节，SHA-256 与 Release 登记值一致，为 `6e8cfb6cef6f2158d4f4988007ef5d19b75e9aed494e25c83b8cf79f790160a1`。
 
 | 检查项 | 结果 |
 | --- | --- |
@@ -20,7 +20,7 @@ ASPIRE 的核心循环是用程序完成任务、记录感知与动作调用、�
 
 1. **离线回放和感知基线。** 在 `pipeline/aspire/` 增加只读入口，复用 `pipeline/convert/bag_episode.py` 的对齐和 `web/replay_diagnostics.py` 的异常索引。按帧提供三路图像、28 轴姿态和 26 维状态与动作。先人工标注腕部画面的可见瓶子，以及头部空帧、遮挡帧。用红标做一个 CPU 检测基线，每帧记录相机、时间、候选框和拒绝原因。验收时用标注计算误报、漏报和框重叠度，并确认能从结果跳回原画面。当前录制用于调试，另采的独立场景用于泛化评测。
 2. **补齐只读几何观测。** 核查头部 Orbbec 的彩色与对齐深度话题、`CameraInfo`、深度单位和时间戳，并核对相机到机身基座的外参。下一次采集把瓶子放在头部视野内、固定桌面上，使用带标签的瓶子。记录静态场景中几个已知瓶位，核对反投影后在基座坐标系的误差和重复性。透明瓶身的深度空洞单独统计。
-3. **仿真闭环。** 先验证乐聚 MuJoCo 环境能加载 v45 本体和灵巧手，再搭建固定桌面和瓶子，先测试一侧手。用小接口封装观测、目标定位、规划、仿真执行和结果核验。每次试验保存输入画面、定位结果、规划失败原因、仿真执行轨迹和结果标签。用一组瓶位调试，再用不同的留出瓶位计算抓起并保持的成功率、碰撞次数和失败原因。任务成功由仿真中的瓶子与手、桌面的关系独立判断。 [乐聚仿真手册](kuavo-basic/official/simulation.html)
+3. **仿真闭环。** 先验证乐聚 MuJoCo 环境能加载 v45 本体和灵巧手，再搭建固定桌面和瓶子，先测试一侧手。用小接口封装观测、目标定位、规划、仿真执行和结果核验。每次试验保存输入画面、定位结果、规划失败原因、仿真执行轨迹和结果标签。用一组瓶位调试，再用不同的留出瓶位计算抓起并保持的成功率、碰撞次数和失败原因。任务成功由仿真中的瓶子与手、桌面的关系独立判断。 [乐聚仿真手册](https://kuavo.lejurobot.com/beta_manual/basic_usage/kuavo-ros-control/docs/4%E5%BC%80%E5%8F%91%E6%8E%A5%E5%8F%A3/%E4%BB%BF%E7%9C%9F%E7%8E%AF%E5%A2%83%E4%BD%BF%E7%94%A8/)
 4. **人工关卡。** 仿真通过后再评估现有下位机执行节点与适配层的接口。按[计划书](计划书.md)的人工关卡执行，现场逐步确认。实机验收以实际夹稳、离开支撑面并保持为准，记录试验结果和对应 Bag。
 
 本次完成 Release 下载、离线数据质量检查和三路抽帧复核。尚未运行瓶子检测、几何定位、仿真或真机试验。
@@ -124,7 +124,7 @@ MUJOCO_GL=disable .venv/aspire-runtime/bin/python -m pipeline.aspire.isaac_expor
 
 ```bash
 CUDA_VISIBLE_DEVICES='' MUJOCO_GL=disable PYTHONDONTWRITEBYTECODE=1 \
-  /home/chase/LZX/x2real/.venv/manaenv/bin/python -B bundle/isaac_grasp.py bundle \
+  ~/LZX/x2real/.venv/manaenv/bin/python -B bundle/isaac_grasp.py bundle \
   --output preflight-next
 ```
 
@@ -233,7 +233,7 @@ PYTHONPATH="$PWD/.venv/aspire-runtime/lib/python3.12/site-packages:$PWD/.venv/as
    - **第 3 代定向进化（`run-20261209T144010.258865Z-a67a0c84`）**：将浅俯角滑脱边界加入 `hard_eval` 后，大模型在 `model_r2_1` 自主演化出**抓取后视觉复检 + 滑脱重定位多偏航重试（`yaw_retry`）**策略，扩展 6 场景 `hard_eval` 从 `5/6` 升至 **`6/6（100%）`**（fitness `1.0391`），留出集 **`4/4（100%）`**，20 场景随机压测提升至 **`19/20`（95.0%，左 `9/10`、右 `10/10`，平均 fitness `1.0204`，最大盒倾角 `0.03°`，0 撞壁）**。
 2. **`5090-2` 上 `Cosmos-Reason2-2B` 开放词汇真机感知实测**：
    - 新增 [vlm_perception_server.py](../pipeline/aspire/vlm_perception_server.py) 与 [real_perception.py](../pipeline/aspire/real_perception.py)（RealSense RGB-D 掩码反投影、Kuavo 头部 FK/手眼外参、可插拔颜色/HTTP 开放词汇分割器）。
-   - 复用 `5090-2` 已有只读权重 `/home/c518/lzx/GR00T/models/Cosmos-Reason2-2B`（工作输出隔离在 `/data/ljy/kuavo_vla/`），对全部 **19 段真实 2026-12-07 Kuavo 头部相机帧（A1–A6、B1–B6、C1–C7）**做零样本定位实测：在背景红椅、与纸盒同色的瓦楞纸桌面及机械手半遮挡下，橙色泡棉方块与中央纸盒定位均达 **`19/19（100%）`**，由此推导的左右臂 **`19/19（100%）`** 与真实记录一致（平均定位耗时 3.78 s/次，模型加载 1.39 s）。同时确认 2B 模型零样本问答验收偏乐观（漏判 B5/C1 两段细微失败），后续真机验收以几何核验为主、VLM 负责开放词汇目标定位。
+   - 复用 `5090-2` 已有只读权重 `~/lzx/GR00T/models/Cosmos-Reason2-2B`（工作输出隔离在 `/data/ljy/kuavo_vla/`），对全部 **19 段真实 2026-12-07 Kuavo 头部相机帧（A1–A6、B1–B6、C1–C7）**做零样本定位实测：在背景红椅、与纸盒同色的瓦楞纸桌面及机械手半遮挡下，橙色泡棉方块与中央纸盒定位均达 **`19/19（100%）`**，由此推导的左右臂 **`19/19（100%）`** 与真实记录一致（平均定位耗时 3.78 s/次，模型加载 1.39 s）。同时确认 2B 模型零样本问答验收偏乐观（漏判 B5/C1 两段细微失败），后续真机验收以几何核验为主、VLM 负责开放词汇目标定位。
 3. **统一真机 ASPIRE 适配层与 19 段真实画面只读 Dry-Run**：
    - 在 [kuavo_real_bridge.py](../pipeline/aspire/kuavo_real_bridge.py) 补齐默认只读互锁（`read_only=True`）的 `ROS1KuavoTransport`；新增 [kuavo_real_aspire.py](../pipeline/aspire/kuavo_real_aspire.py)，将与仿真完全同构的 `ToolRegistry` 接到 `RealScenePerception` + Kuavo v45 多初值有界 IK + `KuavoRealBridge`。
    - 将仿真进化出的 `selected_program.py` **不改一行代码**在全部 19 段真实画面 + `Cosmos-Reason2-2B` 检测框上执行离线 Dry-Run：**`19/19`** `program_ok=True`、**`19/19`** 选臂正确、每段规划 `92–158` 步关节限幅与单步限速航点、且 **`19/19`** 被 `safety_interlock` 拦截（`command_publish_count == 0`，零物理运动）。

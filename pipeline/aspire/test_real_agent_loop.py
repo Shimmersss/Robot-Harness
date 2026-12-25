@@ -456,7 +456,7 @@ class RealAgentLoopTest(unittest.TestCase):
             self.assertAlmostEqual(reset["hand"]["grasp_z_above_table_m"], 0.015, places=4)
 
     def test_robot_ssh_password_persists_safely_and_never_echoes_public(self) -> None:
-        prof = robot_ssh.profile({"target": "lab@192.168.31.235", "port": 22, "password": "saved-secret-value"})
+        prof = robot_ssh.profile({"target": "lab@192.0.2.10", "port": 22, "password": "saved-secret-value"})
         self.assertEqual(prof["password"], "saved-secret-value")
         # 持久化到 0600 忽略文件可保留密码，前端公开接口绝不返回明文密码
         persisted = robot_ssh.persisted_profile(prof)
@@ -473,7 +473,7 @@ class RealAgentLoopTest(unittest.TestCase):
         self.assertEqual(env["SSH_ASKPASS_REQUIRE"], "force")
         self.assertEqual(env["KUAVO_SSH_PASS"], "saved-secret-value")
         # 清除密码后恢复纯免密模式
-        cleared = robot_ssh.profile({"target": "lab@192.168.31.235", "port": 22, "clear_password": True}, previous=prof)
+        cleared = robot_ssh.profile({"target": "lab@192.0.2.10", "port": 22, "clear_password": True}, previous=prof)
         self.assertNotIn("password", cleared)
         self.assertNotIn("password", robot_ssh.persisted_profile(cleared))
         self.assertIn("BatchMode=yes", robot_ssh.ssh_args(cleared))

@@ -235,14 +235,18 @@ def phys_hand_fb():
 def active_wrist_jpg():
     return mon.rw_jpg if is_left else mon.lw_jpg
 
+def send_targets(hl, hr, hand):
+    # 每拍都发手指目标：录包转换会丢掉前后 0.1 秒内没有手指指令的帧
+    pub_hand.publish(make_hand_swapped(hand, HAND_OPEN) if is_left else make_hand_swapped(HAND_OPEN, hand))
+    pub_arm.publish(make_arm_msg(hl, hr))
+
 def ramp_hand(hl, hr, cur_h, tgt_h, dur_s):
     steps = max(1, int(round(dur_s * RATE_HZ)))
     for i in range(1, steps + 1):
         mon.ensure_ok()
         a = float(i) / float(steps)
         cmd = [c + a * (t - c) for c, t in zip(cur_h, tgt_h)]
-        pub_hand.publish(make_hand_swapped(cmd, HAND_OPEN) if is_left else make_hand_swapped(HAND_OPEN, cmd))
-        pub_arm.publish(make_arm_msg(hl, hr))
+        send_targets(hl, hr, cmd)
         rate.sleep()
     return list(tgt_h)
 
@@ -281,7 +285,7 @@ try:
             a = float(s) / float(steps)
             cmd = [a0 + a * (a1 - a0) for a0, a1 in zip(q0, q1)]
             hl, hr = (cmd, q_start_r) if is_left else (q_start_l, cmd)
-            pub_arm.publish(make_arm_msg(hl, hr))
+            send_targets(hl, hr, cur_h)
             rate.sleep()
             act = mon.q_14[:7] if is_left else mon.q_14[7:14]
             e = max_diff(act, cmd)
@@ -295,7 +299,7 @@ try:
         hl, hr = (q1, q_start_r) if is_left else (q_start_l, q1)
         for _ in range(SETTLE_STEPS):
             mon.ensure_ok()
-            pub_arm.publish(make_arm_msg(hl, hr))
+            send_targets(hl, hr, cur_h)
             rate.sleep()
             act = mon.q_14[:7] if is_left else mon.q_14[7:14]
             end_e = max_diff(act, q1)
@@ -314,8 +318,7 @@ try:
 
         if n1 == "pre_grasp":
             for _ in range(6):
-                pub_hand.publish(make_hand_swapped(HAND_OPEN, HAND_OPEN))
-                pub_arm.publish(make_arm_msg(hl, hr))
+                send_targets(hl, hr, HAND_OPEN)
                 rate.sleep()
             capture("pre_grasp_head", mon.head_jpg)
             capture("pre_grasp_wrist", active_wrist_jpg())
@@ -325,23 +328,21 @@ try:
                 cur_h = ramp_hand(hl, hr, cur_h, HAND_OPPOSE, 0.5)
                 cur_h = ramp_hand(hl, hr, cur_h, HAND_PINCH, 1.0)
             for _ in range(8):
-                pub_hand.publish(make_hand_swapped(cur_h, HAND_OPEN) if is_left else make_hand_swapped(HAND_OPEN, cur_h))
-                pub_arm.publish(make_arm_msg(hl, hr))
+                send_targets(hl, hr, cur_h)
                 rate.sleep()
             capture("at_grasp_head", mon.head_jpg)
             capture("at_grasp_wrist", active_wrist_jpg())
             report["hand_events"].append({"at": n1, "cmd": list(cur_h), "fb": phys_hand_fb()})
         elif n1 == "lift_post_grasp":
             for _ in range(6):
-                pub_arm.publish(make_arm_msg(hl, hr))
+                send_targets(hl, hr, cur_h)
                 rate.sleep()
             capture("lifted_head", mon.head_jpg)
             report["hand_events"].append({"at": n1, "cmd": list(cur_h), "fb": phys_hand_fb()})
         elif n1 == "drop_in_box":
             cur_h = ramp_hand(hl, hr, cur_h, HAND_OPEN, 0.8)
             for _ in range(8):
-                pub_hand.publish(make_hand_swapped(HAND_OPEN, HAND_OPEN))
-                pub_arm.publish(make_arm_msg(hl, hr))
+                send_targets(hl, hr, HAND_OPEN)
                 rate.sleep()
             capture("dropped_head", mon.head_jpg)
             report["hand_events"].append({"at": n1, "cmd": list(HAND_OPEN), "fb": phys_hand_fb()})
@@ -473,9 +474,13 @@ rate = rospy.Rate(RATE_HZ)
 cur_q = {"left": list(q_start["left"]), "right": list(q_start["right"])}
 cur_h = {"left": list(HAND_OPEN), "right": list(HAND_OPEN)}
 
-for _ in range(10):
-    pub_arm.publish(make_arm_msg(cur_q["left"], cur_q["right"]))
+def send_targets():
+    # 每拍都发手指目标：录包转换会丢掉前后 0.1 秒内没有手指指令的帧
     pub_hand.publish(make_hand_swapped(cur_h["left"], cur_h["right"]))
+    pub_arm.publish(make_arm_msg(cur_q["left"], cur_q["right"]))
+
+for _ in range(10):
+    send_targets()
     rate.sleep()
 
 resp = change_mode(control_mode=2)
@@ -534,7 +539,7 @@ try:
                 alpha = float(s) / float(n_steps)
                 cmd = [x0 + alpha * (x1 - x0) for x0, x1 in zip(q0, tgt)]
                 cur_q[a] = cmd
-                pub_arm.publish(make_arm_msg(cur_q["left"], cur_q["right"]))
+                send_targets()
                 rate.sleep()
                 act = mon.q_14[:7] if a == "left" else mon.q_14[7:14]
                 e = max_diff(act, cmd)
@@ -560,7 +565,7 @@ try:
                         if abs(err_j) > 0.008:
                             trim[ji] = max(-0.08, min(0.08, trim[ji] - 0.16 * err_j))
                     cur_q[a] = [tgt[ji] + trim[ji] for ji in range(7)]
-                pub_arm.publish(make_arm_msg(cur_q["left"], cur_q["right"]))
+                send_targets()
                 rate.sleep()
                 act = mon.q_14[:7] if a == "left" else mon.q_14[7:14]
                 end_e = max_diff(act, tgt)
@@ -590,7 +595,7 @@ try:
                 report["hand_events"].append({"at": f"after_{tag}", "arm": a, "cmd": list(cur_h[a]), "fb": phys_hand_fb(a)})
             if st.get("snap_camera"):
                 for _ in range(5):
-                    pub_arm.publish(make_arm_msg(cur_q["left"], cur_q["right"]))
+                    send_targets()
                     rate.sleep()
                 push_head_snap(tag, a, is_grasp_close=False)
                 if not grasp_wrist_locked and "at_grasp_wrist" not in snaps and wrist_jpg(a):
@@ -611,7 +616,7 @@ try:
                 alpha = float(s) / float(n_steps)
                 cur_q["left"] = [x0 + alpha * (x1 - x0) for x0, x1 in zip(q0_l, tgt_l)]
                 cur_q["right"] = [x0 + alpha * (x1 - x0) for x0, x1 in zip(q0_r, tgt_r)]
-                pub_arm.publish(make_arm_msg(cur_q["left"], cur_q["right"]))
+                send_targets()
                 rate.sleep()
                 el = max_diff(mon.q_14[:7], cur_q["left"])
                 er = max_diff(mon.q_14[7:14], cur_q["right"])
@@ -637,7 +642,7 @@ try:
                             trim_r[ji] = max(-0.08, min(0.08, trim_r[ji] - 0.16 * (act_r[ji] - tgt_r[ji])))
                     cur_q["left"] = [tgt_l[ji] + trim_l[ji] for ji in range(7)]
                     cur_q["right"] = [tgt_r[ji] + trim_r[ji] for ji in range(7)]
-                pub_arm.publish(make_arm_msg(cur_q["left"], cur_q["right"]))
+                send_targets()
                 rate.sleep()
                 end_e = max(max_diff(mon.q_14[:7], tgt_l), max_diff(mon.q_14[7:14], tgt_r))
                 settle += 1
@@ -656,7 +661,7 @@ try:
             })
             if st.get("snap_camera"):
                 for _ in range(5):
-                    pub_arm.publish(make_arm_msg(cur_q["left"], cur_q["right"]))
+                    send_targets()
                     rate.sleep()
                 push_head_snap(tag, "both", is_grasp_close=False)
         elif stype == "hand_both":
@@ -670,13 +675,11 @@ try:
                 alpha = float(s) / float(n_steps)
                 cur_h["left"] = [c0 + alpha * (c1 - c0) for c0, c1 in zip(hl0, tgt_hl)]
                 cur_h["right"] = [c0 + alpha * (c1 - c0) for c0, c1 in zip(hr0, tgt_hr)]
-                pub_hand.publish(make_hand_swapped(cur_h["left"], cur_h["right"]))
-                pub_arm.publish(make_arm_msg(cur_q["left"], cur_q["right"]))
+                send_targets()
                 rate.sleep()
             cur_h["left"], cur_h["right"] = list(tgt_hl), list(tgt_hr)
             for _ in range(12):
-                pub_hand.publish(make_hand_swapped(cur_h["left"], cur_h["right"]))
-                pub_arm.publish(make_arm_msg(cur_q["left"], cur_q["right"]))
+                send_targets()
                 rate.sleep()
             report["hand_events"].append({"at": f"{tag}_L", "arm": "left", "cmd": list(cur_h["left"]), "fb": phys_hand_fb("left")})
             report["hand_events"].append({"at": f"{tag}_R", "arm": "right", "cmd": list(cur_h["right"]), "fb": phys_hand_fb("right")})
@@ -692,8 +695,7 @@ try:
                 mon.ensure_ok()
                 alpha = float(s) / float(n_steps)
                 cur_h[a] = [c0 + alpha * (c1 - c0) for c0, c1 in zip(h0, tgt_h)]
-                pub_hand.publish(make_hand_swapped(cur_h["left"], cur_h["right"]))
-                pub_arm.publish(make_arm_msg(cur_q["left"], cur_q["right"]))
+                send_targets()
                 rate.sleep()
             cur_h[a] = list(tgt_h)
             is_closing = is_flexion_close(tgt_h)
@@ -701,8 +703,7 @@ try:
             # 强脑手拇指对掌 CMC 电机响应较慢，单独对掌或满程闭合时多保持 0.7s 确保充分到位
             hold_ticks = 16 if (is_thumb_oppose or is_closing) else 6
             for _ in range(hold_ticks):
-                pub_hand.publish(make_hand_swapped(cur_h["left"], cur_h["right"]))
-                pub_arm.publish(make_arm_msg(cur_q["left"], cur_q["right"]))
+                send_targets()
                 rate.sleep()
             report["hand_events"].append({"at": tag, "arm": a, "cmd": list(cur_h[a]), "fb": phys_hand_fb(a)})
             if st.get("snap_camera") or is_closing:
@@ -718,7 +719,7 @@ try:
             n_steps = max(1, int(round(max(0.05, min(5.0, float(st.get("duration_s", 0.5)))) * RATE_HZ)))
             for _ in range(n_steps):
                 mon.ensure_ok()
-                pub_arm.publish(make_arm_msg(cur_q["left"], cur_q["right"]))
+                send_targets()
                 rate.sleep()
 
     for _ in range(6):

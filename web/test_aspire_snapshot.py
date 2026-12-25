@@ -173,3 +173,10 @@ def test_invalid_feedback_not_reported_healthy(tmp_path, monkeypatch, edit):
     snap = _snapshot(tmp_path, monkeypatch, edit=edit)
     assert not snap["ok"] and snap["sensor_errors"]
     json.dumps(snap, allow_nan=False)
+
+
+def test_removed_auto_record_option_is_rejected(tmp_path):
+    before = dict(web.JOB_STATE)
+    with pytest.raises(ValueError, match="未启动任务"):
+        web.start_real_loop(tmp_path, None, {"task_prompt": "入盒", "collect_foam": True, "dry_run": False, "confirmed": True})
+    assert web.JOB_STATE == before

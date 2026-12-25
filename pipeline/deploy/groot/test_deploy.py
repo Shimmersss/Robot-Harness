@@ -136,6 +136,30 @@ class UpperCoreTest(unittest.TestCase):
         self.assertAlmostEqual(out["steps"][3][0][0], 0.03, places=6)
         self.assertEqual(len(out["steps"][0][1]), 12)
 
+    def test_arm_bias_is_subtracted_from_arm_only(self):
+        p = profile()
+        chunk = np.full((16, 26), 0.5, np.float32)
+        bias = np.linspace(-0.05, 0.05, 14)
+        raw = UpperCore(p, FakeClient(chunk), 4).request(
+            {p.topic_for(k): b"j" for k in M.CAMERA_KEYS}, np.zeros(14), np.zeros(12))
+        out = UpperCore(p, FakeClient(chunk), 4, arm_bias=bias).request(
+            {p.topic_for(k): b"j" for k in M.CAMERA_KEYS}, np.zeros(14), np.zeros(12))
+        for (ra, rh), (oa, oh) in zip(raw["all_steps"], out["all_steps"]):
+            np.testing.assert_allclose(np.asarray(oa), np.asarray(ra) - bias, atol=1e-6)
+            self.assertEqual(rh, oh)   # 手不受影响
+        np.testing.assert_array_equal(out["chunk"], raw["chunk"])   # 原始输出照旧记录
+
+    def test_arm_bias_validation(self):
+        for bad in ([0.0] * 13, [0.3] + [0.0] * 13, [float("nan")] + [0.0] * 13):
+            with self.assertRaises(ValueError):
+                UpperCore(profile(), None, 4, arm_bias=bad)
+
+    def test_shipped_bias_file(self):
+        path = Path(__file__).resolve().parent / "profiles/foam-box-20261207-arm-bias.json"
+        bias = json.loads(path.read_text(encoding="utf-8"))["arm_bias_rad"]
+        UpperCore(profile(), None, 4, arm_bias=bias)
+        self.assertLess(bias[0], -0.03)   # 左肩 L1 的固定偏差
+
     def test_freshness(self):
         core = UpperCore(profile(), None, 4, max_obs_age_s=0.5)
         self.assertEqual(core.check_fresh({"a": 0.1}), [])
@@ -289,6 +313,51 @@ class LowerCoreTest(unittest.TestCase):
         args.update(kw)
         return core.step(t, cur, args["state_age"], cmd, self.hand, args["cmd_age"], args["hb_age"], args["estop"])
 
+    def drift(self, core, cycles=400, bias=-0.05):
+        """复现 D01：每周期指令 = 当前实测 + 固定偏差，机器人完全跟上目标。"""
+        cur = self.mid.copy()
+        for i in range(cycles):
+            cmd = cur.copy()
+            cmd[0] += bias
+            d = self.step(core, 10.0 + 0.02 * i, cur, cmd)
+            if d["decision"] != "forward":
+                return i, d, cur
+            cur = np.asarray(d["arm_rad"])
+        return cycles, d, cur
+
+    def test_travel_guard_stops_slow_drift(self):
+        i, d, cur = self.drift(self.core(max_speed=0.3, max_travel=0.3))
+        self.assertEqual(d["decision"], "fault")
+        self.assertIn("累计上限", d["reason"])
+        self.assertLessEqual(abs(cur[0] - self.mid[0]), 0.3 + 1e-9)
+        # 故障锁定，之后回到原位的指令也不放行
+        self.assertEqual(self.step(self.core(), 0, self.mid, self.mid)["decision"], "forward")
+        c = self.core(max_travel=0.3)
+        self.drift(c)
+        self.assertEqual(self.step(c, 99.0, self.mid, self.mid)["decision"], "fault")
+
+    def test_without_travel_guard_drift_continues(self):
+        # 单步检查全都通过，这正是 D01 的情形：要漂到训练范围边缘才被拦住
+        i, d, cur = self.drift(self.core(max_speed=0.3), cycles=400)
+        self.assertGreater(abs(cur[0] - self.mid[0]), 0.3)
+        if i < 400:
+            self.assertIn("超出允许范围", d["reason"])
+
+    def test_travel_anchor_survives_pause(self):
+        c = self.core(max_travel=0.3)
+        self.assertEqual(self.step(c, 10.0, self.mid, self.mid)["decision"], "forward")
+        moved = self.mid.copy()
+        moved[0] -= 0.2
+        self.assertEqual(self.step(c, 10.1, moved, moved, hb_age=9.0)["decision"], "hold")
+        cmd = moved.copy()
+        cmd[0] -= 0.15   # 相对暂停后位置只差 0.15，相对本次起点已 0.35
+        self.assertEqual(self.step(c, 10.2, moved, cmd)["decision"], "fault")
+
+    def test_travel_guard_validation(self):
+        with self.assertRaises(ValueError):
+            self.core(max_travel=-0.1)
+        self.assertIsNone(self.core(max_travel=0).max_travel)
+
     def test_rate_limit_starts_from_current(self):
         c = self.core()
         cmd = self.mid + 0.2
@@ -386,6 +455,32 @@ class H12LockTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 lower_node.main()
         node.assert_not_called()
+
+
+class LowerArmOnlyTest(unittest.TestCase):
+    def _node(self, arm_only):
+        node = lower_node.LowerNode.__new__(lower_node.LowerNode)
+        node.rospy = mock.Mock()
+        node.JointState = node.robotHandPosition = mock.Mock
+        node.pub_arm = mock.Mock()
+        node.pub_hand = None if arm_only else mock.Mock()
+        return node
+
+    def test_forward_skips_hand_when_arm_only(self):
+        d = {"arm_deg": [0.0] * 14, "left_hand_position": [9] * 6, "right_hand_position": [9] * 6}
+        node = self._node(True)
+        node._forward(d)
+        node.pub_arm.publish.assert_called_once()
+        full = self._node(False)
+        full._forward(d)
+        full.pub_hand.publish.assert_called_once()
+
+    def test_arm_only_flag_reaches_node(self):
+        argv = ["lower_node.py", "--profile", "x", "--execute", "--arm-only"]
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(lower_node, "LowerNode") as node:
+            lower_node.main()
+        self.assertTrue(node.call_args[0][0].arm_only)
+        self.assertTrue(node.call_args[0][0].execute)
 
 
 if __name__ == "__main__":

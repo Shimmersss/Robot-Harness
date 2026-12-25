@@ -6,7 +6,7 @@
   "record_minutes": 30,
   "record_mib_per_second": 5,
   "reserve_mib": 1024,
-  "preview_address": "192.168.31.237",
+  "preview_address": "127.0.0.1",
   "preview_port": 8765,
   "preview_encoder_host": "",
   "preview_video": true,

@@ -2,7 +2,7 @@
 <text x="40" y="48" font-size="34" fill="#ffffff" font-weight="700" text-anchor="start">H12 采集按键速查</text>
 <text x="40" y="80" font-size="16" fill="#cbd5e1" font-weight="400" text-anchor="start">Kuavo 4 Pro · 下位机按键服务已启用 · 2026-12-07</text>
 <text x="1060" y="48" font-size="16" fill="#cbd5e1" font-weight="400" text-anchor="end">预览页</text>
-<text x="1060" y="76" font-size="18" fill="#ffffff" font-weight="700" text-anchor="end">http://192.168.31.235:8765</text>
+<text x="1060" y="76" font-size="18" fill="#ffffff" font-weight="700" text-anchor="end">http://下位机地址:8765</text>
 <rect x="40" y="116" width="1020" height="56" rx="10" fill="#fef3c7" stroke="#f59e0b" stroke-width="2"/>
 <text x="550.0" y="152" font-size="22" fill="#92400e" font-weight="700" text-anchor="middle">拨 E / F 拨杆之前，先松开全部 A–D 面键</text>
 <text x="96" y="200" font-size="15" fill="#6b7280" font-weight="700" text-anchor="start">步骤</text>

@@ -1,0 +1,129 @@
+{
+ "arm_bias_rad": [
+  -0.0509,
+  0.0,
+  0.0,
+  0.0,
+  0.0,
+  0.0,
+  0.0,
+  0.0,
+  0.0,
+  0.0,
+  0.0,
+  0.0,
+  0.0,
+  0.0
+ ],
+ "still_median_all_joints_rad": [
+  -0.0509,
+  -0.0166,
+  0.0085,
+  -0.0032,
+  -0.0006,
+  -0.0011,
+  0.0016,
+  -0.0006,
+  0.0066,
+  -0.0152,
+  0.0017,
+  -0.0009,
+  -0.0008,
+  -0.0016
+ ],
+ "min_abs": 0.03,
+ "order": "[左臂 7, 右臂 7]，与 /groot/cmd/arm 相同",
+ "meaning": "训练示范近静止帧中 动作−状态 的逐关节中位数；部署时从预测手臂动作中减去",
+ "all_frames_median_rad": [
+  -0.0529,
+  -0.0181,
+  0.0023,
+  -0.0006,
+  -0.0016,
+  -0.0014,
+  0.0023,
+  0.0004,
+  0.0079,
+  -0.0139,
+  0.0001,
+  -0.001,
+  -0.0008,
+  -0.0017
+ ],
+ "still_rad": 0.003,
+ "still_frames": 704,
+ "frames": 3883,
+ "clips": [
+  "A1",
+  "A2",
+  "A3",
+  "B1",
+  "B3",
+  "C2",
+  "C3",
+  "C4",
+  "A4",
+  "A5",
+  "A6",
+  "B6",
+  "C7"
+ ],
+ "excluded": [
+  "B2",
+  "C5"
+ ],
+ "sources": [
+  {
+   "path": "datasets/kuavo-20261207-put-the-foam-block-in-the-box-left-v3-groot-v21/data/chunk-000/episode_000000.parquet",
+   "sha256": "c378079c3150f0eccf8ff32f15922bc874497520f6b4fe18a833d109dd5633a8"
+  },
+  {
+   "path": "datasets/kuavo-20261207-put-the-foam-block-in-the-box-left-v3-groot-v21/data/chunk-000/episode_000001.parquet",
+   "sha256": "56a2128f90756a7437885dafd02b327cbf0b16a8d6126ae18687446cd76d1f3c"
+  },
+  {
+   "path": "datasets/kuavo-20261207-put-the-foam-block-in-the-box-left-v3-groot-v21/data/chunk-000/episode_000002.parquet",
+   "sha256": "20671aacff3228b406c4a2291afcfe5caecd3d13cd0bc0307cac157f2ca436ed"
+  },
+  {
+   "path": "datasets/kuavo-20261207-put-the-foam-block-in-the-box-left-v3-groot-v21/data/chunk-000/episode_000003.parquet",
+   "sha256": "fc57d00c2604156bc29fb37c2cebe8437e0afc66fd21040145bab7fe3cdea299"
+  },
+  {
+   "path": "datasets/kuavo-20261207-put-the-foam-block-in-the-box-left-v3-groot-v21/data/chunk-000/episode_000005.parquet",
+   "sha256": "278e4690c61dbdba37f6ceccf243c9fa5410b06daa14cc5913dd48766927ea72"
+  },
+  {
+   "path": "datasets/kuavo-20261207-put-the-foam-block-in-the-box-left-v3-groot-v21/data/chunk-000/episode_000006.parquet",
+   "sha256": "bea0fab8e4d00a72262a2b0d5744489411aed6f7d135ad0f5dff438d7e9f395b"
+  },
+  {
+   "path": "datasets/kuavo-20261207-put-the-foam-block-in-the-box-left-v3-groot-v21/data/chunk-000/episode_000007.parquet",
+   "sha256": "4523e9eed1a2ea0b6e6489ec32d6732ff441652f7be28d6f354c047691628600"
+  },
+  {
+   "path": "datasets/kuavo-20261207-put-the-foam-block-in-the-box-left-v3-groot-v21/data/chunk-000/episode_000008.parquet",
+   "sha256": "67943ddfcf5f6178c7607d33606ceb9b21fe4e0c274d095907e671190ad4ca29"
+  },
+  {
+   "path": "datasets/kuavo-20261207-put-the-foam-block-in-the-box-right-v3-groot-v21/data/chunk-000/episode_000000.parquet",
+   "sha256": "77fc601abd435186e0ea5256b4f5147d1930d706229582bf9fe6aae22a41cd30"
+  },
+  {
+   "path": "datasets/kuavo-20261207-put-the-foam-block-in-the-box-right-v3-groot-v21/data/chunk-000/episode_000001.parquet",
+   "sha256": "2749cb8c0dc1e0c242ac301b4debb232262231dbfc745b23d4c062c197d23b3d"
+  },
+  {
+   "path": "datasets/kuavo-20261207-put-the-foam-block-in-the-box-right-v3-groot-v21/data/chunk-000/episode_000002.parquet",
+   "sha256": "fc26d24465d59c1d8e6bc21015f6819bc0caca01ee5dc3fd49084c759c7b3a04"
+  },
+  {
+   "path": "datasets/kuavo-20261207-put-the-foam-block-in-the-box-right-v3-groot-v21/data/chunk-000/episode_000003.parquet",
+   "sha256": "17b9dd6663f82d700866ffeb8890d18362cc73ccf041f52937521c9f9dc85003"
+  },
+  {
+   "path": "datasets/kuavo-20261207-put-the-foam-block-in-the-box-right-v3-groot-v21/data/chunk-000/episode_000005.parquet",
+   "sha256": "d3dcf2ef58b818f8245c1e6500f599889425d2641893e6b4838424eac11ccfa9"
+  }
+ ]
+}

@@ -587,7 +587,8 @@ def overview(root: Path, selected_robot: dict[str, Any] | None) -> dict[str, Any
         if snap_meta:
             snap = snap_meta
     return {
-        "capabilities": {"foam_collection": True, "mesh_icp": True, "local_sam2": True},
+        # 自动录制后端已在 12-20 删除。重新接上之前保持 False，网页不显示该开关。
+        "capabilities": {"foam_collection": False, "mesh_icp": True, "local_sam2": True},
         "model": model_status(),
         "robot": {
             "configured": profile is not None,
@@ -733,11 +734,22 @@ def stop_real_loop(body: dict[str, Any] | None = None) -> dict[str, Any]:
     return job_status()
 
 
+def _require_aspire_files(root: Path, robot_xml: Path, hand_xml: Path) -> None:
+    hint = "，请按 README 的「ASPIRE 可选依赖」安装"
+    if not robot_xml.is_file() or not hand_xml.is_file():
+        raise ValueError("本机缺少 Kuavo 运动学 XML 模型（.venv/kuavo-assets 或 .venv/kuavo-hand-s49）" + hint)
+    if not (root / ".venv/aspire-upstream/src/cap_harness").is_dir():
+        raise ValueError("本机缺少 ASPIRE 上游代码（.venv/aspire-upstream）" + hint)
+
+
 def _has_inprocess_runtime() -> bool:
     return all(importlib.util.find_spec(mod) is not None for mod in ("mujoco", "scipy", "cv2", "PIL"))
 
 
 def start_real_loop(root: Path, selected_robot: dict[str, Any] | None, body: dict[str, Any]) -> dict[str, Any]:
+    if body.get("collect_foam"):
+        # 未刷新的旧页面仍可能带上该选项。静默忽略会变成只动不录。
+        raise ValueError("自动录制功能目前不可用，未启动任务。请刷新页面，录制需单独启动")
     task_prompt = str(body.get("task_prompt") or "").strip()
     if not task_prompt or len(task_prompt) > 1500:
         raise ValueError("请填写 1–1500 字的自然语言任务指令")
@@ -765,8 +777,7 @@ def start_real_loop(root: Path, selected_robot: dict[str, Any] | None, body: dic
 
     robot_xml = root / ".venv/kuavo-assets/xml/biped_s45.xml"
     hand_xml = root / ".venv/kuavo-hand-s49/xml/biped_s49.xml"
-    if not robot_xml.is_file() or not hand_xml.is_file():
-        raise ValueError("本机缺少 Kuavo 运动学 XML 模型（.venv/kuavo-assets 或 .venv/kuavo-hand-s49）")
+    _require_aspire_files(root, robot_xml, hand_xml)
 
     inproc = _has_inprocess_runtime()
     uv_bin = shutil.which("uv")
@@ -1385,8 +1396,7 @@ def solve_calibration_candidate(root: Path, body: dict[str, Any]) -> dict[str, A
 
     robot_xml = root / ".venv/kuavo-assets/xml/biped_s45.xml"
     hand_xml = root / ".venv/kuavo-hand-s49/xml/biped_s49.xml"
-    if not robot_xml.is_file() or not hand_xml.is_file():
-        raise ValueError("本机缺少 Kuavo 运动学 XML 模型（.venv/kuavo-assets 或 .venv/kuavo-hand-s49）")
+    _require_aspire_files(root, robot_xml, hand_xml)
     if not _has_inprocess_runtime():
         raise RuntimeError("当前 Web 进程缺少 mujoco/scipy/cv2，请使用 uv run 依赖环境启动 web/server.py")
 
@@ -1483,8 +1493,7 @@ def start_bimanual_capture_job(root: Path, selected_robot: dict[str, Any] | None
     ssh_env = robot_ssh.ssh_env(selected_robot)
     robot_xml = root / ".venv/kuavo-assets/xml/biped_s45.xml"
     hand_xml = root / ".venv/kuavo-hand-s49/xml/biped_s49.xml"
-    if not robot_xml.is_file() or not hand_xml.is_file():
-        raise ValueError("本机缺少 Kuavo 运动学 XML 模型")
+    _require_aspire_files(root, robot_xml, hand_xml)
     if not _has_inprocess_runtime():
         raise ValueError("当前 Web 进程缺少 mujoco/scipy/cv2，请使用 uv run 环境启动服务")
 
