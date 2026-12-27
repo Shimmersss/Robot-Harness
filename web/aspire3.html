@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ASPIRE 3.0 · 仿真实验台</title>
+<script src="/appearance.js"></script>
+<link rel="stylesheet" href="/workbench.css">
+<link rel="stylesheet" href="/aspire3.css">
+<script src="/aspire3.js" defer></script>
+</head>
+<body>
+<header id="top"><div class="shell">
+  <div class="wordmark"><svg class="icon" aria-hidden="true"><use href="/icons.svg#orbit"/></svg> ASPIRE <small>3.0</small></div>
+  <nav aria-label="实验台分区">
+    <button type="button" aria-pressed="true" data-page="lab"><svg class="icon" aria-hidden="true"><use href="/icons.svg#activity"/></svg> 仿真实验</button>
+    <button type="button" aria-pressed="false" data-page="library"><svg class="icon" aria-hidden="true"><use href="/icons.svg#book-open"/></svg> 技能记忆</button>
+  </nav>
+  <span class="sandbox"><svg class="icon" aria-hidden="true"><use href="/icons.svg#monitor"/></svg> 本机离线</span>
+  <button type="button" class="icon-button" id="reload" aria-label="刷新实验"><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh-cw"/></svg></button>
+  <button type="button" class="icon-button" id="appearance-toggle" popovertarget="appearance" aria-label="选择外观"><svg class="icon" aria-hidden="true"><use href="/icons.svg#day"/></svg><svg class="icon" aria-hidden="true"><use href="/icons.svg#night"/></svg></button>
+  <div id="appearance" popover aria-label="外观" role="group">
+    <button type="button" data-mode="light"><svg class="icon" aria-hidden="true"><use href="/icons.svg#day"/></svg> 浅色模式</button>
+    <button type="button" data-mode="dark"><svg class="icon" aria-hidden="true"><use href="/icons.svg#night"/></svg> 深色模式</button>
+    <button type="button" data-mode="system"><svg class="icon" aria-hidden="true"><use href="/icons.svg#monitor"/></svg> 跟随系统</button>
+  </div>
+</div></header>
+<main class="shell">
+  <div class="title"><div>
+    <h1 id="heading">方块入盒</h1>
+    <p id="caption">Kuavo 4 Pro · MuJoCo 双臂仿真 · 不连接机器人</p>
+  </div><output id="notice" role="status"></output></div>
+  <p class="banner" id="warning" hidden></p>
+  <p class="banner" role="alert" id="error" hidden></p>
+  <section class="layout" id="lab">
+    <aside>
+      <form class="card" id="settings">
+        <h2><svg class="icon" aria-hidden="true"><use href="/icons.svg#sliders-horizontal"/></svg> 实验设置</h2>
+        <div class="modes" role="group" aria-label="实验类型">
+          <button type="button" aria-pressed="true" data-mode-id="compare">闭环对照</button>
+          <button type="button" aria-pressed="false" data-mode-id="evolve">策略进化</button>
+        </div>
+        <p id="mode-info">同一摆位，分别执行首帧定位和闭环策略。</p>
+        <label>初始策略<select id="seed-skill"><option value="">内置抓取参数</option></select></label>
+        <div id="compare-fields">
+          <label>场景扰动<select id="disturbance">
+            <option value="offset">首帧定位偏移</option><option value="empty_grasp">首次空抓</option>
+            <option value="drop">搬运中掉落</option><option value="none">无扰动</option><option value="all">全部四种</option>
+          </select></label>
+          <div class="fields">
+            <label>方块摆位<select id="arm"><option value="both">左右各一</option><option value="left">左侧</option><option value="right">右侧</option></select></label>
+            <label>每侧场景数<input type="number" id="repeats" required value="1" min="1" max="10"></label>
+            <label>闭环尝试上限<input type="number" id="max_attempts" required value="2" min="1" max="4"></label>
+            <label>随机种子<input type="number" id="pair-seed" required value="42" min="0" max="4294967295"></label>
+          </div>
+        </div>
+        <div id="evolve-fields" hidden>
+          <div class="fields">
+            <label>搜索代数<input type="number" id="generations" required value="2" min="1" max="50"></label>
+            <label>每代候选<input type="number" id="population" required value="2" min="1" max="32"></label>
+            <label>训练场景<input type="number" id="train_cases" required value="2" min="1" max="100"></label>
+            <label>留出场景<input type="number" id="holdout_cases" required value="2" min="1" max="100"></label>
+          </div>
+          <label>随机种子<input type="number" id="evolve-seed" required value="42" min="0" max="4294967295"></label>
+        </div>
+        <details id="tuning"><summary>调整初始参数 <small>毫米</small></summary>
+          <div class="fields" id="param-inputs"></div>
+          <button type="button" id="param-reset" class="text-link">恢复所选策略的原值</button>
+        </details>
+        <button type="submit" class="act" id="start" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#play"/></svg><span>开始对照</span></button>
+        <p id="cost"></p>
+      </form>
+      <div class="card"><h2><svg class="icon" aria-hidden="true"><use href="/icons.svg#clock"/></svg> 近期实验</h2><div id="history"></div></div>
+    </aside>
+    <div id="workspace">
+      <article class="card" id="empty">
+        <div class="empty-art" aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="/icons.svg#box"/></svg><svg class="icon" aria-hidden="true"><use href="/icons.svg#crosshair"/></svg></div>
+        <h2>首场仿真实验</h2>
+        <p>运行闭环对照，观察偏移如何改变抓取落点。也可以直接搜索抓取、抬升和释放参数，在独立留出场景复测。</p>
+        <div class="steps"><span><svg class="icon" aria-hidden="true"><use href="/icons.svg#camera"/></svg> RGB-D 观测</span><svg class="icon" aria-hidden="true"><use href="/icons.svg#arrow-right"/></svg><span><svg class="icon" aria-hidden="true"><use href="/icons.svg#scan"/></svg> 重新定位</span><svg class="icon" aria-hidden="true"><use href="/icons.svg#arrow-right"/></svg><span><svg class="icon" aria-hidden="true"><use href="/icons.svg#hand"/></svg> 物理验收</span></div>
+      </article>
+      <div id="result" hidden>
+        <article class="card">
+          <div class="head"><h2 id="job-title"></h2><span id="job-state" role="status"></span>
+            <button id="cancel" class="ghost" type="button" hidden>停止实验</button>
+            <button id="resume" class="act" type="button" hidden>继续实验</button>
+          </div>
+          <div class="head sub"><span id="job-info"></span><a id="download" download="aspire-report.json">下载报告 <svg class="icon" aria-hidden="true"><use href="/icons.svg#download"/></svg></a></div>
+          <div class="head"><progress id="progress" max="1" value="0"></progress><span id="done"></span></div>
+          <p id="problem" class="err" hidden></p>
+          <div id="summary"></div>
+          <div id="remember" class="head" hidden><span id="memory-note"></span>
+            <button type="button" id="save" class="text-link">重新保存</button>
+            <button type="button" id="open-skill" class="text-link">查看技能 <svg class="icon" aria-hidden="true"><use href="/icons.svg#arrow-right"/></svg></button>
+          </div>
+        </article>
+        <article class="card" id="trace-card" hidden>
+          <div class="head"><h2><svg class="icon" aria-hidden="true"><use href="/icons.svg#scan-eye"/></svg> 回合回放</h2>
+            <select id="episode-pages" class="compact" aria-label="回合范围" hidden></select>
+            <select id="episodes" aria-label="切换回合"></select>
+          </div>
+          <p id="trace-error" class="err" hidden></p>
+          <div id="playback" hidden>
+          <div class="head"><div id="outcome"></div><div class="head">
+            <button class="text-link" id="counterpart" type="button" hidden>切换同组策略</button>
+            <button class="text-link" id="failure" type="button" hidden>下一个失败回合</button>
+          </div></div>
+          <div class="views">
+            <figure id="photo"><img id="rgb" alt="本回合的 MuJoCo 头部相机仿真帧"><figcaption>模拟头部相机</figcaption></figure>
+            <div class="projection"><div class="head"><b>俯视轨迹</b><small>基座坐标 · 米</small></div>
+              <div id="path"></div><div class="legend"><span>手部</span><span>方块</span><span>盒口</span></div>
+            </div>
+          </div>
+          <div class="head transport">
+            <button class="icon-button" id="prev" aria-label="上一帧"><svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron-left"/></svg></button>
+            <button class="icon-button" id="play" aria-label="播放"><svg class="icon" aria-hidden="true"><use href="/icons.svg#play"/></svg></button>
+            <button class="icon-button" id="next" aria-label="下一帧"><svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron-right"/></svg></button>
+            <input type="range" id="scrub" aria-label="观测帧" min="0" max="0" value="0"><output id="time"></output>
+          </div>
+          <div id="phase"></div><div id="events"></div>
+          <div class="head" id="verify"><button id="replay" type="button" class="ghost"><svg class="icon" aria-hidden="true"><use href="/icons.svg#rotate-ccw"/></svg> 重算 RGB-D</button><output id="matched"></output></div>
+          <details><summary>物理验收与策略参数</summary><div id="evidence"></div></details>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+  <section id="library" hidden>
+    <div class="head filters"><input type="search" id="search" placeholder="查找技能、失败原因或旧笔记" aria-label="查找技能">
+      <select id="filter-arm" aria-label="手臂筛选"><option value="">全部手臂</option><option value="both">双侧</option><option value="left">左臂</option><option value="right">右臂</option></select>
+    </div>
+    <div class="layout"><aside class="card" id="skills"></aside><article class="card" id="version-detail"></article></div>
+  </section>
+</main>

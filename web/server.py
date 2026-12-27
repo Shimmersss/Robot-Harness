@@ -162,6 +162,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlparse(self.path)
         try:
+            if url.path.startswith("/api/aspire3/"):
+                from web.aspire_lab import Lab, dispatch
+                return dispatch(self, Lab(), url)
             cfg = load_config()
             if url.path in ("/", "/index.html"):
                 self.send_data((WEB / "index.html").read_bytes(), "text/html; charset=utf-8")
@@ -421,12 +424,15 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(body, dict):
                 raise BadRequest("请求格式错误")
-            cfg = load_config()
-            if url.path.startswith(("/api/robot/", "/api/training/", "/api/aspire/", "/api/workflow/")) or url.path == "/api/storage":
+            if url.path.startswith(("/api/robot/", "/api/training/", "/api/aspire/", "/api/aspire3/", "/api/workflow/")) or url.path == "/api/storage":
                 if self.client_address[0] not in ("127.0.0.1", "::1") or not re.fullmatch(
                     r"(?:127[.]0[.]0[.]1|localhost|\[::1\])(?::[0-9]+)?", self.headers.get("Host", ""),
                 ):
                     return self.send_json({"error": "此设置仅在本机页面可用"}, 403)
+            if url.path.startswith("/api/aspire3/"):
+                from web.aspire_lab import Lab, dispatch
+                return dispatch(self, Lab(), url, body)
+            cfg = load_config()
             if url.path == "/api/experiments/subset":
                 try:
                     from web.holdout import create_subset

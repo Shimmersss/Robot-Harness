@@ -52,6 +52,9 @@ def test_server_starts_without_optional_dependencies():
         for asset in STATIC_TYPES:
             assert get(asset) == (ROOT / "web" / asset.lstrip("/")).read_bytes()
         assert json.loads(get("/api/health"))["service"] == "kuavo-training"
+        lab = json.loads(get("/api/aspire3/catalog"))
+        assert {"PIL", "mujoco", "scipy"} <= set(lab["missing"])
+        assert "grasp_dx" in lab["defaults"]
         catalog = json.loads(get("/api/workflow/catalog"))
         assert len(catalog["node_catalog"]) == 13 and catalog["templates"]
         json.loads(get("/api/aspire/real/overview"))

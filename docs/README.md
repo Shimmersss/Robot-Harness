@@ -55,5 +55,6 @@
 
 | 文档 | 内容 |
 | --- | --- |
+| [ASPIRE 3.0 离线实验](ASPIRE-3.0.md) | [视觉纠偏与重抓](ASPIRE-视觉闭环.md)、[技能记忆](ASPIRE-技能记忆.md)、[仿真试错和策略进化](ASPIRE-策略进化.md) |
 | [ASPIRE 落地方案](ASPIRE落地方案.md) | 用真实 Bag 和 MuJoCo 做感知与 Code-as-Policies 实验 |
 | [VLA 自进化落地方案：方块入盒](VLA自进化落地方案-方块入盒.md) | 设计稿。从失败示教到重新训练的首轮实验设计 |

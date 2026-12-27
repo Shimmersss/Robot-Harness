@@ -15,11 +15,13 @@
     root.dataset.theme = mode === "system" ? (system.matches ? "dark" : "light") : mode;
     root.dataset.rail = String(collapsed || rail.matches);
     const button = document.getElementById("nav-collapse");
-    if (!button) return;
-    button.setAttribute("aria-expanded", String(!collapsed));
-    button.title = collapsed ? "展开导航" : "折叠导航";
-    button.setAttribute("aria-label", button.title);
+    if (button) {
+      button.setAttribute("aria-expanded", String(!collapsed));
+      button.title = collapsed ? "展开导航" : "折叠导航";
+      button.setAttribute("aria-label", button.title);
+    }
     const control = document.getElementById("appearance-toggle");
+    if (!control) return;
     control.title = "外观 · " + modes[mode];
     control.setAttribute("aria-label", control.title);
     document.querySelectorAll("[data-mode]").forEach(item =>
@@ -30,7 +32,8 @@
   rail.addEventListener("change", apply);
   document.addEventListener("DOMContentLoaded", () => {
     apply();
-    document.getElementById("nav-collapse").onclick = () => {
+    const collapse = document.getElementById("nav-collapse");
+    if (collapse) collapse.onclick = () => {
       collapsed = !collapsed;
       save("workbench.collapsed", String(collapsed));
       apply();
