@@ -96,7 +96,7 @@ jobs:
       - name: 准备 MuJoCo 软件渲染和离线模型
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl-mesa0 libgl1-mesa-dri ffmpeg
+          sudo apt-get install -y libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri ffmpeg
           python -m pip install -r web/requirements.txt -r web/requirements-aspire.txt "pytest>=8.2,<10" pyarrow==26.0.1 av==15.1.0
           ln -s kuavo-models/src/kuavo_assets/models/biped_s45 .venv/kuavo-assets
           ln -s kuavo-models/src/kuavo_assets/models/biped_s49 .venv/kuavo-hand-s49
