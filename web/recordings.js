@@ -26,6 +26,251 @@
   const filters = [...document.querySelectorAll("[data-review-filter]")];
   const tools = $("recording-tools");
 
+  let pendingJump = null;
+  let diagnostics = null;
+  let captureRequest = 0;
+  const phaseNames = {reach: "伸手", close: "闭手", arrive: "到盒口", release: "松手"};
+  const details = document.createElement("div");
+  details.id = "capture-review";
+  details.innerHTML = `
+    <div class="row"><strong id="capture-ready"></strong><span id="capture-origins"></span></div>
+    <div class="capture-track" id="capture-track"></div>
+    <div class="row" id="capture-events"></div>
+    <details id="capture-rgb" hidden>
+      <summary id="capture-rgb-summary"></summary>
+      <p>点击阶段回看三路画面。亮度从 0 到 255，变化量为同路前后两张关键帧缩略图的平均 RGB 绝对差。只检查画面质量，抓取结果需人工复核。</p>
+      <div id="capture-rgb-rows"></div>
+    </details>
+    <details id="capture-labels">
+      <summary>阶段标记与补采信息</summary>
+      <p>按关节与手指变化估算第一轮抓放。到盒口取松手前臂角接近释放姿态的时刻，请看画面复核。只保存你填入的帧。</p>
+      <div id="capture-phases" class="capture-grid"></div>
+      <p id="capture-pose"></p>
+      <div id="capture-fields" class="capture-grid"></div>
+      <p>填好后点「保存复核」。旋转只影响新导出的头图，回放保留原图。</p>
+    </details>
+    <details id="capture-cut">
+      <summary>截取片段加入导出清单</summary>
+      <p>拖动回放，分别选定起止帧。包含首尾，手选片段不再自动裁剪。加入前请保存已修改的复核信息。</p>
+      <div class="row">
+        <button type="button" class="ghost" id="capture-in">设为起点</button>
+        <button type="button" class="ghost" id="capture-out">设为终点</button>
+        <output id="capture-interval"></output>
+        <button type="button" class="ghost" id="capture-add">加入清单</button>
+        <button type="button" class="ghost" id="capture-view">查看清单</button>
+      </div>
+      <p id="capture-saved" role="status"></p>
+    </details>`;
+  $("recording-review").before(details);
+
+  const fields = {
+    session_id: ["采集场次"], calibration_id: ["标定版本"],
+    split: ["用途", ["trial", "H-train", "H-eval", "A-set"]],
+    position: ["摆位", Array.from({length: 13}, (_, i) => i < 9 ? "P" + (i + 1) : "E" + (i - 8))],
+    angle: ["角度", {"0": "0°", "15": "15°", "30": "30°"}],
+    arm: ["操作手", {left: "左手", right: "右手", both: "双手"}],
+    full_reach: ["完整伸臂", {true: "是", false: "否"}],
+    head_export_rotation_degrees: ["头图导出方向", {0: "原图", 180: "旋转 180°"}],
+    failure_reason: ["失败原因"],
+  };
+  for (const [key, [title, choices]] of Object.entries(fields)) {
+    const label = document.createElement("label");
+    const input = document.createElement(choices ? "select" : "input");
+    input.id = "capture-" + key;
+    if (choices) {
+      if (key !== "head_export_rotation_degrees") input.add(new Option("待确认", ""));
+      const options = Array.isArray(choices) ? choices.map(k => [k, k]) : Object.entries(choices);
+      for (const [v, name] of options) input.add(new Option(name, v));
+    } else input.maxLength = 160;
+    label.append(title, input);
+    $("capture-fields").append(label);
+  }
+
+  function jump(frame) {
+    if (!Number.isInteger(frame) || !frames.length) return;
+    stopPlayback();
+    showFrame(Math.max(0, Math.min(frame, frames.length - 1)));
+  }
+
+  function frameButton(label, callback) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "ghost";
+    button.textContent = label;
+    button.onclick = callback;
+    return button;
+  }
+
+  function readMarks() {
+    const markers = {};
+    for (const key of Object.keys(phaseNames)) {
+      const input = $("capture-marker-" + key);
+      if (input?.value) markers[key] = Number(input.value) - 1;
+    }
+    return markers;
+  }
+
+  function annotations() {
+    const values = {markers: readMarks()};
+    for (const key of Object.keys(fields)) {
+      const value = $("capture-" + key).value;
+      if (value === "") continue;
+      values[key] = key === "full_reach" ? value === "true"
+        : ["angle", "head_export_rotation_degrees"].includes(key) ? Number(value) : value;
+    }
+    return values;
+  }
+
+  function drawCaptureEvents() {
+    const events = $("capture-events"), track = $("capture-track");
+    events.replaceChildren();
+    track.replaceChildren();
+    const marks = readMarks();
+    const add = (label, frame, kind) => {
+      if (!frames[frame]) return;
+      const node = frameButton(label + " · " + (frame + 1), () => jump(frame));
+      node.dataset.kind = kind;
+      node.title = "定位到录制第 " + frames[frame].time_s.toFixed(2) + " 秒";
+      events.append(node);
+      const pin = document.createElement("span");
+      pin.style.left = 99.5 * frame / (frames.length - 1 || 1) + "%";
+      pin.dataset.kind = kind;
+      track.append(pin);
+    };
+    for (const [key, title] of Object.entries(phaseNames)) {
+      const candidate = diagnostics?.candidates[key];
+      const frame = marks[key] ?? candidate;
+      add(title + (key in marks ? "" : "候选"), frame, key in marks ? "marked" : "candidate");
+    }
+    for (const item of diagnostics?.sampling.events || []) {
+      const label = item.kind === "gap" ? "缺口 " + item.time_s.toFixed(2) + " 秒附近" : "复用";
+      add(label, item.frame, item.kind);
+    }
+    if (Object.values(episode?.action_sources || {}).some(source => source?.startsWith("next_frame:"))) {
+      add("反馈替代起点", diagnostics?.sampling.start ?? 0, "fallback");
+    }
+    track.hidden = !track.children.length;
+  }
+
+  let bounds = [];
+  function showBounds() {
+    $("capture-interval").textContent = bounds.map(v => v == null ? "未选" : "第 " + (v + 1) + " 帧").join(" – ");
+    $("capture-add").disabled = !bounds.every(Number.isInteger) || bounds[0] >= bounds[1];
+    $("capture-saved").textContent = "";
+  }
+  $("capture-in").onclick = () => { if (committed) { bounds[0] = current; showBounds(); } };
+  $("capture-out").onclick = () => { if (committed) { bounds[1] = current; showBounds(); } };
+  $("capture-view").onclick = () => showTab("exports");
+  $("capture-add").onclick = () => {
+    const detail = {id: episode.id, start: bounds[0], end: bounds[1], accepted: false};
+    document.dispatchEvent(new CustomEvent("kuavo-batch-append", {detail}));
+    $("capture-saved").textContent = detail.accepted ? "已加入导出清单，可继续选下一段。" : "尚未加入，请检查清单是否包含同一片段或正在导出。";
+  };
+
+  function resetCapture(item) {
+    diagnostics = null;
+    bounds = [null, null];
+    showBounds();
+    $("capture-cut").hidden = !item.frame_count || item.quality !== "passed";
+    $("capture-ready").dataset.tone = "";
+    $("capture-ready").textContent = item.frame_count ? "正在检查 15 Hz 取样…" : "没有可取样的对齐帧";
+    $("capture-origins").textContent = ["arm", "hand"].map(key => {
+      const value = item.action_sources?.[key];
+      return (key === "arm" ? "手臂" : "手指") + " · " + (!value ? "来源未知"
+        : value.startsWith("next_frame:") ? "下一帧反馈替代" : value === "verified_l2_target" ? "核对目标" : "录制指令");
+    }).join("　");
+    $("capture-phases").replaceChildren();
+    $("capture-pose").textContent = "";
+    $("capture-rgb").hidden = true;
+    const saved = item.annotations || {};
+    for (const key of Object.keys(fields)) {
+      $("capture-" + key).value = saved[key] ?? (key === "head_export_rotation_degrees" ? "0" : "");
+    }
+    for (const [key, title] of Object.entries(phaseNames)) {
+      const label = document.createElement("label"), input = document.createElement("input");
+      input.type = "number";
+      input.min = 1;
+      input.max = item.frame_count;
+      input.step = 1;
+      input.placeholder = "待标记";
+      input.id = "capture-marker-" + key;
+      input.setAttribute("form", "recording-review");
+      input.oninput = drawCaptureEvents;
+      if (saved.markers?.[key] != null) input.value = saved.markers[key] + 1;
+      label.append(title + "帧", input);
+      const mark = frameButton("用当前帧", () => {
+        if (committed) {
+          input.value = current + 1;
+          drawCaptureEvents();
+        }
+      });
+      mark.setAttribute("aria-label", title + "设为当前帧");
+      const box = document.createElement("div");
+      box.append(label, mark);
+      $("capture-phases").append(box);
+    }
+    drawCaptureEvents();
+  }
+
+  function drawKeyframes(rows) {
+    $("capture-rgb").hidden = !rows.length;
+    const list = $("capture-rgb-rows");
+    list.replaceChildren();
+    let flagged = 0;
+    for (const row of rows) {
+      const line = document.createElement("div");
+      const label = phaseNames[row.stage] + (row.manual ? "" : "候选") + " · " + (row.frame + 1);
+      line.append(frameButton(label, () => jump(row.frame)));
+      for (const [key, channel] of Object.entries(row.cameras)) {
+        const cell = document.createElement("span");
+        cell.textContent = cameraNames[key]
+          + (channel.mean_luma == null ? "" : " · 亮度 " + channel.mean_luma)
+          + (channel.rgb_change == null ? "" : " · 变化 " + channel.rgb_change);
+        if (channel.issues.length) {
+          cell.dataset.tone = "warn";
+          cell.textContent += " · " + channel.issues.join("、");
+          flagged++;
+        }
+        line.append(cell);
+      }
+      list.append(line);
+    }
+    $("capture-rgb-summary").textContent = "关键帧画面检查 · " + rows.length + " 帧"
+      + (flagged ? " · " + flagged + " 处提示" : " · 三路可读");
+  }
+
+  async function loadCapture(item, request) {
+    const attempt = ++captureRequest;
+    if (document.documentElement.dataset.preview === "true") {
+      $("capture-ready").textContent = "预览模式不读取实际录制索引";
+      return;
+    }
+    try {
+      const result = await api("/api/episode/analysis?" + episodeQuery(item));
+      if (request !== selection || attempt !== captureRequest) return;
+      diagnostics = result;
+      const s = result.sampling;
+      item.sampling = s;
+      renderList();
+      $("capture-ready").textContent = s.ready ? "15 Hz 可取样 · " + s.frames + " 帧 · 复用 " + s.reused + " 帧"
+        : "15 Hz 预检 · " + s.reason;
+      $("capture-ready").dataset.tone = s.ready ? "good" : "bad";
+      $("capture-pose").textContent = "首帧双臂最大偏差　H02 " + result.start_pose.h02.max_abs_deg.toFixed(1)
+        + "°　VLA-ready " + result.start_pose.vla_ready.max_abs_deg.toFixed(1) + "°";
+      if (result.signal_arm) {
+        $("capture-pose").textContent += "　五指变化较大的通道 · " + (result.signal_arm === "left" ? "左" : "右");
+      }
+      for (const key of Object.keys(phaseNames)) {
+        const frame = result.candidates[key];
+        $("capture-marker-" + key).placeholder = frame == null ? "待标记" : "候选 " + (frame + 1);
+      }
+      drawKeyframes(result.rgb || []);
+      drawCaptureEvents();
+    } catch (e) {
+      if (request === selection && attempt === captureRequest) $("capture-ready").textContent = "预检失败 · " + e.message;
+    }
+  }
+
   function showQueueStatus(message = "") {
     $("queue-status").textContent = message;
     $("queue-status").hidden = !message;
@@ -38,7 +283,8 @@
   }
 
   function matches(item, key) {
-    if (key === "issue") return item.quality !== "passed" || Boolean(item.quality_errors?.length);
+    if (key === "issue") return item.quality !== "passed" || Boolean(item.quality_errors?.length)
+      || item.sampling?.ready === false;
     return key === "all" || key === item.outcome;
   }
 
@@ -191,6 +437,16 @@
     $("review-remaining").hidden = !nextPending(episode?.id);
     $("recording-empty").hidden = Boolean(items.length);
     $("recording-empty").textContent = recordings.length ? "没有符合条件的录制。" : "暂无录制，请先导入 Bag 文件。";
+    $("recording-blank").hidden = Boolean(items.length);
+    $("recording-blank-action").textContent = recordings.length ? "清除筛选" : "导入 Bag 文件";
+    $("recording-blank-action").onclick = () => {
+      if (recordings.length) setFilter("all", true);
+      else {
+        tools.open = true;
+        $("bag-file").focus();
+        tools.scrollIntoView({block:"start"});
+      }
+    };
     $("review-reset").hidden = Boolean(items.length || !recordings.length);
     $("recording-count").textContent = items.length ? items.length : "";
     if (!recordings.length) tools.open = true;
@@ -222,11 +478,12 @@
       outcome.className = "outcome";
       outcome.dataset.outcome = item.outcome;
       outcome.textContent = outcomes[item.outcome];
-      detail.textContent = started.toLocaleTimeString("zh-CN", {hour12: false}) + " · " + item.duration_s.toFixed(1) + " 秒";
+      detail.textContent = started.toLocaleTimeString("zh-CN", {hour12: false}) + " · " + item.duration_s.toFixed(1)
+        + " 秒 · " + item.frame_count + " 帧";
       if (matches(item, "issue")) {
         const flag = document.createElement("span");
         flag.className = "queue-issue";
-        flag.textContent = "数据异常";
+        flag.textContent = item.quality === "passed" && item.sampling?.ready === false ? "取样异常" : "数据异常";
         detail.append(flag);
       }
       button.append(outcome, detail);
@@ -298,6 +555,10 @@
         renderTopics(updated);
       }
       reconcile(preferredId);
+      if (pendingJump?.id === episode?.id && pendingJump && frames.length) {
+        jump(pendingJump.frame);
+        pendingJump = null;
+      }
       if (preferredId && !recordings.some(row => row.id === preferredId)) showQueueStatus("原录制已不在当前列表中。");
     } catch (e) {
       if (request === listRequest) error("读取录制失败：" + e.message);
@@ -348,7 +609,7 @@
       (item.quality_errors.length ? "<ul>" + item.quality_errors.map(issue => "<li>" + esc(issue) + "</li>").join("") + "</ul>" : "") +
       cameraMapHtml + cameraTimingTable(item.camera_timing) +
       "<p>对齐时跳过 " + item.dropped_frames + " 帧。手臂与手部动作来源：" +
-      Object.values(item.action_sources).map(source => "<code>" + esc(source) + "</code>").join("、") + "</p>" +
+      Object.values(item.action_sources || {}).map(source => "<code>" + esc(source) + "</code>").join("、") + "</p>" +
       "<table><thead><tr><th>话题</th><th>消息数</th><th>频率</th><th>最大间隔</th></tr></thead><tbody>" +
       Object.entries(item.topics).map(([topic, stat]) => "<tr><td><code>" + esc(topic) + "</code></td><td>" +
         stat.count + "</td><td>" + (stat.hz == null ? "—" : stat.hz.toFixed(2) + " Hz") + "</td><td>" +
@@ -359,8 +620,8 @@
     $("recording-title").textContent = clipName(item);
     $("recording-title").title = item.file;
     $("recording-source").textContent = [item.task, item.duration_s.toFixed(1) + " 秒", item.frame_count + " 帧"].join(" · ");
-    const issue = matches(item, "issue");
-    $("recording-quality").textContent = issue ? "数据异常" : "检查通过";
+    const issue = item.quality !== "passed" || Boolean(item.quality_errors?.length);
+    $("recording-quality").textContent = issue ? "录制异常" : "录制检查通过";
     $("recording-quality").dataset.tone = issue ? "bad" : "good";
     $("recording-issue-note").hidden = !issue;
     $("recording-issue-note").textContent = (item.quality_errors || []).join(" · ") || "请核对话题与映射检查结果。";
@@ -399,6 +660,7 @@
     $("recording-outcome").value = item.outcome;
     $("review-status").textContent = "";
     renderTopics(item);
+    resetCapture(item);
     const status = $("frame-status");
     status.hidden = false;
     status.textContent = item.frame_count ? "正在读取回放…" : "这段录制没有可对齐的帧。";
@@ -443,8 +705,15 @@
       position.value = 0;
       $("recording-media").hidden = false;
       $("recording-analysis").hidden = false;
+      $("recording-current").textContent = "";
+      $("motion-cursor").hidden = true;
+      drawMotion();
       status.hidden = true;
-      showFrame(0);
+      loadCapture(item, request);
+      if (pendingJump?.id === item.id) {
+        jump(pendingJump.frame);
+        pendingJump = null;
+      } else showFrame(0);
       drawChart();
       $("replay-diagnostics").hidden = false;
       loadReplay(item, request);
@@ -481,6 +750,11 @@
         showPose();
         status.hidden = true;
         position.value = index;
+        $("recording-current").textContent = "第 " + (index + 1) + " / " + frames.length + " 帧";
+        $("motion-cursor").hidden = false;
+        $("motion-cursor").style.left = (100 * index / Math.max(1, frames.length - 1)) + "%";
+        $("recording-back-frame").disabled = index === 0;
+        $("recording-ahead-frame").disabled = index === frames.length - 1;
         const first = frames[0].time_s;
         $("recording-time").textContent = (frames[index].time_s - first).toFixed(2) + " / " + (frames.at(-1).time_s - first).toFixed(2) + " s";
         position.setAttribute("aria-valuetext", "第 " + (index + 1) + " 帧，共 " + frames.length + " 帧");
@@ -550,6 +824,38 @@
     stopPlayback();
     showFrame(Number(position.value));
   };
+  $("recording-back-frame").onclick = () => jump((requestedFrame ?? current) - 1);
+  $("recording-ahead-frame").onclick = () => jump((requestedFrame ?? current) + 1);
+
+  // 与滑块共享帧坐标。每列保留最大关节变化，长片段降采样时不抹掉短暂动作。
+  function drawMotion() {
+    const plot = $("motion-plot"), w = plot.clientWidth, h = plot.clientHeight;
+    if (!frames.length || !w || !h) return;
+    const dpr = window.devicePixelRatio || 1;
+    plot.width = Math.round(w * dpr);
+    plot.height = Math.round(h * dpr);
+    const ctx = plot.getContext("2d");
+    ctx.scale(dpr, dpr);
+    const count = Math.min(frames.length, Math.max(1, Math.floor(w / 3)));
+    const lanes = [new Float32Array(count), new Float32Array(count)];
+    for (let i = 1; i < frames.length; ++i) {
+      const slot = Math.round(i / (frames.length - 1) * (count - 1));
+      frames[i].state.forEach((value, joint) => {
+        const lane = lanes[joint % 13 >= 7 ? 1 : 0];
+        lane[slot] = Math.max(lane[slot], Math.abs(value - frames[i-1].state[joint]));
+      });
+    }
+    const style = getComputedStyle(plot);
+    for (const [i, values] of lanes.entries()) {
+      const peak = Math.max(...values) || 1;
+      ctx.fillStyle = style.getPropertyValue(i ? "--motion-hand" : "--accent").trim();
+      values.forEach((value, n) => {
+        const height = value / peak * (h/2 - 5);
+        ctx.globalAlpha = height ? .85 : .28;
+        ctx.fillRect(n * w/count, (i+1) * h/2 - 2, Math.max(1, w/count - 1), -height-1);
+      });
+    }
+  }
 
   function drawChart() {
     if (!frames.length || !canvas.clientWidth) return;
@@ -577,7 +883,7 @@
     const first = frames[0].time_s, last = frames.at(-1).time_s;
     const x = time => left + (time - first) / (last - first || 1) * (right - left);
     const y = value => bottom - (value - low) / (high - low) * (bottom - top);
-    ctx.font = "11px system-ui";
+    ctx.font = "11px ui-monospace, monospace";
     ctx.fillStyle = colors.getPropertyValue("--muted");
     ctx.strokeStyle = colors.getPropertyValue("--line");
     for (let tick = 0; tick <= 4; tick++) {
@@ -596,11 +902,15 @@
       ctx.beginPath();
       ctx.setLineDash(dash);
       ctx.strokeStyle = colors.getPropertyValue(color);
-      ctx.lineWidth = 1.6;
+      ctx.lineWidth = 1.9;
       frames.forEach((frame, i) => {
         ctx[i ? "lineTo" : "moveTo"](x(frame.time_s), y(frame[field][joint]));
       });
       ctx.stroke();
+      ctx.fillStyle = ctx.strokeStyle;
+      ctx.beginPath();
+      ctx.arc(x(frames[current].time_s), y(frames[current][field][joint]), 3.4, 0, Math.PI * 2);
+      ctx.fill();
     }
     const frame = frames[current];
     ctx.setLineDash([]);
@@ -616,6 +926,9 @@
 
   $("recording-joint").onchange = drawChart;
   new ResizeObserver(drawChart).observe(canvas);
+  new ResizeObserver(drawMotion).observe($("motion-plot"));
+  new MutationObserver(() => { drawMotion(); drawChart(); })
+    .observe(document.documentElement, {attributes: true, attributeFilter: ["data-theme"]});
   $("recording-refresh").onclick = refreshRecordings;
   document.addEventListener("kuavo-manual-refresh", () => {
     if (!$("recordings").hidden) refreshRecordings();
@@ -707,7 +1020,7 @@
     $("recording-outcome").disabled = true;
     status.textContent = "正在保存…";
     try {
-      const saved = await api("/api/episodes/review", {id: item.id, outcome: selectedOutcome});
+      const saved = await api("/api/episodes/review", {id: item.id, outcome: selectedOutcome, annotations: annotations()});
       if (saved.id !== item.id) throw new Error("复核结果与所选录制不一致");
       recordings = recordings.map(entry => entry.id === saved.id ? saved : entry);
       if (version === selection && episode?.id === saved.id) {
@@ -723,6 +1036,7 @@
         } else {
           if (follow && !next && saved.outcome !== "unreviewed") status.textContent = "已保存，当前搜索范围已全部复核。";
           renderList();
+          if (frames.length) loadCapture(saved, version);
         }
       } else reconcile();
     } catch (e) {
@@ -762,8 +1076,18 @@
     }
   });
 
+  document.addEventListener("kuavo-open-episode", event => {
+    pendingEpisodeId = event.detail.id;
+    pendingJump = {id: pendingEpisodeId, frame: Number.isInteger(event.detail.frame) ? event.detail.frame : 0};
+    refreshRecordings();
+  });
   document.addEventListener("kuavo-review-episode", event => {
     pendingEpisodeId = event.detail;
+    pendingJump = null;
+    if (event.detail === null) {
+      filter = "all";
+      $("recording-search").value = "";
+    }
     showTab("recordings");
   });
   document.addEventListener("kuavo-tab", event => {

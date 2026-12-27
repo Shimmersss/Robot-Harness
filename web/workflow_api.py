@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from pathlib import Path
 import threading
 from typing import Any
@@ -12,26 +11,25 @@ from pipeline.aspire.mesh_objects import MeshAssetStore
 from pipeline.workflow.engine import WorkflowEngine, WorkflowRuntimeContext, test_single_node
 from pipeline.workflow.nodes import NODE_EXECUTORS, get_node_catalog
 from pipeline.workflow.schema import WorkflowValidationError, validate_workflow
-from pipeline.workflow.store import WorkflowStore
+from pipeline.workflow.store import WorkflowStore, new_id
 from pipeline.workflow.templates import list_builtin_templates
 from web import aspire_real, robot_ssh
 
 _LOCK = threading.Lock()
 _ACTIVE: dict[str, dict[str, Any]] = {}
-_KIN_LOCK = threading.Lock()
-_KIN_CACHE: Any = None
+_KIN_LOCAL = threading.local()
 
 
 def _get_lazy_kin(root: Path) -> Any:
-    global _KIN_CACHE
-    with _KIN_LOCK:
-        if _KIN_CACHE is None:
-            from pipeline.aspire.kuavo_real_aspire import KuavoKinematicsSolver
+    # MuJoCo 的 data 会在求解中原地更新，不能让并发预演共用同一实例。
+    if getattr(_KIN_LOCAL, "root", None) != root:
+        from pipeline.aspire.kuavo_real_aspire import KuavoKinematicsSolver
 
-            robot_xml = root / ".venv/kuavo-assets/xml/biped_s45.xml"
-            hand_xml = root / ".venv/kuavo-hand-s49/xml/biped_s49.xml"
-            _KIN_CACHE = KuavoKinematicsSolver(robot_xml, hand_xml)
-        return _KIN_CACHE
+        robot_xml = root / ".venv/kuavo-assets/xml/biped_s45.xml"
+        hand_xml = root / ".venv/kuavo-hand-s49/xml/biped_s49.xml"
+        _KIN_LOCAL.kin = KuavoKinematicsSolver(robot_xml, hand_xml)
+        _KIN_LOCAL.root = root
+    return _KIN_LOCAL.kin
 
 
 def _build_services(root: Path, selected_robot: dict[str, Any] | None) -> dict[str, Any]:
@@ -95,11 +93,17 @@ def catalog(root: Path) -> dict[str, Any]:
             if info.get("trace", {}).get("status") in ("running", "waiting_human")
         ]
 
+    runs = store.list_runs(limit=25)
+    active_ids = {item["run_id"] for item in active_list}
+    for run in runs:
+        if run["status"] in ("running", "waiting_human") and run["run_id"] not in active_ids:
+            run["status"] = "interrupted"
+
     return {
         "node_catalog": get_node_catalog(),
         "templates": list_builtin_templates(),
         "workflows": store.list_workflows(),
-        "runs": store.list_runs(limit=25),
+        "runs": runs,
         "profiles": profiles,
         "meshes": mesh_store.list_meshes(),
         "replay_rounds": _discover_replay_rounds(root, limit=15),
@@ -144,7 +148,7 @@ def start_workflow_run(root: Path, selected_robot: dict[str, Any] | None, body: 
     dry_run = bool(body.get("dry_run", True))
     task_prompt = str(body.get("task_prompt") or (wf.get("defaults") or {}).get("task_prompt") or "").strip()
     arm_pref = str(body.get("arm_preference") or (wf.get("defaults") or {}).get("arm_preference") or "auto").strip()
-    run_id = "wfr_" + datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:18]
+    run_id = new_id("wfr")
     run_dir = store.runs_dir / run_id
     stop_flag = {"stop": False}
 
@@ -188,6 +192,9 @@ def start_workflow_run(root: Path, selected_robot: dict[str, Any] | None, body: 
                 ctx_out=_ACTIVE[run_id]["ctx_holder"],
             )
             _on_update(trace)
+            # 完成后从已原子写入的记录读取，释放图像路径、节点输出和临时运行上下文。
+            with _LOCK:
+                _ACTIVE.pop(run_id, None)
         except Exception as exc:
             with _LOCK:
                 if run_id in _ACTIVE:
@@ -209,8 +216,11 @@ def get_run_status(root: Path, run_id: str) -> dict[str, Any]:
     with _LOCK:
         live_info = _ACTIVE.get(rid)
         if live_info and live_info.get("trace"):
-            return {"trace": live_info["trace"]}
-    return {"trace": WorkflowStore(root).load_run_trace(rid)}
+            return {"trace": {**live_info["trace"], "stopping": bool(live_info.get("stop_flag", {}).get("stop"))}}
+    trace = WorkflowStore(root).load_run_trace(rid)
+    if trace.get("status") in ("running", "waiting_human"):
+        trace.update(status="interrupted", pending_gate=None, error="运行上下文已丢失，未确认执行结果")
+    return {"trace": trace}
 
 
 def resume_human_gate(body: dict[str, Any]) -> dict[str, Any]:
@@ -232,17 +242,16 @@ def resume_human_gate(body: dict[str, Any]) -> dict[str, Any]:
 def stop_workflow_run(body: dict[str, Any]) -> dict[str, Any]:
     rid = str(body.get("run_id") or "").strip()
     with _LOCK:
-        targets = [rid] if rid and rid in _ACTIVE else list(_ACTIVE.keys())
-        stopped: list[str] = []
-        for k in targets:
-            info = _ACTIVE[k]
-            if info.get("trace", {}).get("status") in ("running", "waiting_human"):
-                info["stop_flag"]["stop"] = True
-                ctx_list = info.get("ctx_holder") or []
-                if ctx_list:
-                    ctx_list[0].resolve_human_gate("reject", "用户中止工作流")
-                stopped.append(k)
-    return {"ok": True, "stopped": stopped}
+        info = _ACTIVE.get(rid)
+        if info is None:
+            raise ValueError("请指定正在运行的工作流编号，未停止任何任务")
+        if info.get("trace", {}).get("status") not in ("running", "waiting_human"):
+            raise ValueError("该工作流已结束，未停止任何任务")
+        info["stop_flag"]["stop"] = True
+        ctx_list = info.get("ctx_holder") or []
+        if ctx_list:
+            ctx_list[0].resolve_human_gate("reject", "用户中止工作流")
+    return {"ok": True, "run_id": rid, "status": "stopping", "requested": [rid], "stopped": []}
 
 
 def test_node_run(root: Path, selected_robot: dict[str, Any] | None, body: dict[str, Any]) -> dict[str, Any]:
@@ -262,17 +271,14 @@ def test_node_run(root: Path, selected_robot: dict[str, Any] | None, body: dict[
     initial_sys: dict[str, Any] = {"dry_run": True}
     seed_run_id = str(body.get("seed_run_id") or "").strip()
     if seed_run_id:
-        try:
-            tr = store.load_run_trace(seed_run_id)
-            seed_outputs = dict(tr.get("node_outputs") or {})
-            initial_sys.update(tr.get("sys_vars") or {})
-            initial_sys["dry_run"] = True  # 单节点试跑默认保护，不驱动真机
-        except FileNotFoundError:
-            pass
+        tr = store.load_run_trace(seed_run_id)
+        seed_outputs = dict(tr.get("node_outputs") or {})
+        initial_sys.update(tr.get("sys_vars") or {})
+        initial_sys["dry_run"] = True
     if isinstance(body.get("seed_outputs"), dict):
         seed_outputs.update(body["seed_outputs"])
 
-    run_id = "wftest_" + datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:18]
+    run_id = new_id("wftest")
     run_dir = store.runs_dir / run_id
     services = _build_services(root, selected_robot)
     return test_single_node(
@@ -283,7 +289,16 @@ def test_node_run(root: Path, selected_robot: dict[str, Any] | None, body: dict[
         run_dir=run_dir,
         seed_outputs=seed_outputs,
         initial_sys_vars=initial_sys,
+        parent={"run_id": seed_run_id} if seed_run_id else None,
+        loop_counts={k: v["iteration"] for k, v in seed_outputs.items()
+                     if isinstance(v, dict) and isinstance(v.get("iteration"), int)},
     )
+
+
+def replay_node(root: Path, body: dict[str, Any]) -> dict[str, Any]:
+    from pipeline.workflow.replay import replay
+
+    return replay(WorkflowStore(root), body, lambda: _get_lazy_kin(root))
 
 
 def read_run_image(root: Path, run_id: str, raw_path: str) -> tuple[bytes, str]:

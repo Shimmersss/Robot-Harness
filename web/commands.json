@@ -22,9 +22,6 @@
       "dataset_version": "v3.0",
       "default_steps": 200,
       "default_batch": 4,
-      "requires_paths": [
-        "/home/chase/miniconda3/envs/lerobot/bin/lerobot-train"
-      ],
       "requires_hint": "SmolVLA 需要在训练机上训练，请在「新建训练」把运行位置切到训练机。",
       "checkpoints": {
         "glob": "output/checkpoints/*/pretrained_model",

@@ -80,11 +80,60 @@ class PreviewTest(unittest.TestCase):
         for card in template.values():
             self.assertFalse({"argv", "cwd", "command", "env"} & set(card))
 
+    def test_workflow_preview_only_exposes_builtin_graphs(self):
+        catalog = json.loads(request("/api/workflow/catalog")["data"])
+        self.assertEqual(len(catalog["node_catalog"]), 13)
+        self.assertEqual(len(catalog["templates"]), 4)
+        for field in ("runs", "active_runs", "profiles", "workflows", "replay_rounds", "meshes"):
+            self.assertEqual(catalog[field], [])
+        for template in catalog["templates"]:
+            graph = json.loads(request("/api/workflow/get?id=" + template["id"])["data"])
+            self.assertTrue(template["builtin"])
+            self.assertEqual(graph["workflow"], template)
+        self.assertEqual(request("/api/workflow/get?id=unknown")["status"], 404)
+        for op in ("save", "run", "test_node", "replay", "stop", "resume_gate"):
+            self.assertEqual(request("/api/workflow/" + op, "POST")["status"], 403)
+
+    def test_experiment_samples_and_trajectory_are_consistent(self):
+        path = "/api/experiments/history"
+        data = json.loads(request(path)["data"])
+        reports = data["reports"]
+        self.assertIn("合成", "".join(data["warnings"]))
+        self.assertEqual({r["step"] for r in reports}, {2000, 4000, 6000})
+        self.assertEqual(len({r["protocol"] for r in reports}), 1)
+        self.assertEqual(json.loads(request(path, mode="empty")["data"])["reports"], [])
+        self.assertEqual(json.loads(request(path, mode="offline")["data"]), data)
+        for report in reports:
+            held = [ep for ep in report["episodes"] if ep["holdout"]]
+            self.assertEqual(len(held), 2)
+            for ep in report["episodes"]:
+                route = f"/api/experiments/trajectory?report={report['id']}&episode={ep['id']}"
+                trace = json.loads(request(route)["data"])
+                self.assertEqual(len(trace["record"]), ep["frames"])
+                self.assertEqual(sum(trace["valid"]), ep["valid_frames"])
+                self.assertEqual(sum(p["valid_frames"] for p in trace["phases"]), ep["frames"])
+                for i, row in enumerate(trace["hold"]):
+                    self.assertEqual(len(row), 26)
+                    self.assertEqual(row, trace["state"][i - i % report["horizon"]])
+                for key, (a, b) in trace["groups"].items():
+                    self.assertAlmostEqual(report["holdout_mae"][key],
+                                           sum(e["mae"][key] for e in held) / len(held))
+                    for field, score in (("pred", "mae"), ("hold", "baseline")):
+                        values = [abs(x[j] - y[j]) for x, y in zip(trace["record"], trace[field])
+                                  for j in range(a, b)]
+                        self.assertAlmostEqual(ep[score][key], sum(values) / len(values))
+                self.assertEqual(request(route, mode="empty")["status"], 404)
+        self.assertEqual(request("/api/experiments/trajectory?report=other&episode=0:1")["status"], 404)
+        for action in ("subset", "trial", "manifest"):
+            self.assertEqual(request("/api/experiments/" + action, "POST")["status"], 403)
+
     def test_modes(self):
         for mode in ("sample", "offline", "empty"):
             overview = json.loads(request("/api/overview", mode=mode)["data"])
             self.assertTrue(overview["preview"])
             self.assertEqual(bool(overview["datasets"]), mode != "empty")
+            training = json.loads(request("/api/training/overview", mode=mode)["data"])
+            self.assertEqual(bool(training["gpus"]), mode == "sample")
             live = json.loads(request("/api/live", mode=mode)["data"])
             self.assertEqual(live["state"] == "connected", mode == "sample")
             steps = json.loads(request("/api/pipeline", mode=mode)["data"])["steps"]
