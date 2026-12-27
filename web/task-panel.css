@@ -248,3 +248,10 @@
   #aspire .aspire-preset { padding-inline: 8px; }
   #aspire .task-review-tools select { width: 160px; }
 }
+
+.lab-launch {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 8px 14px;
+  border-radius: 9px; color: var(--accent); background: var(--soft); font-weight: 600; text-decoration: none;
+}
+.lab-launch:hover { box-shadow: inset 0 0 0 1px var(--accent); }
+.lab-launch .icon + .icon { width: 15px; }

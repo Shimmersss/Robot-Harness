@@ -12,7 +12,7 @@
 | `deploy/groot/` | GR00T 上机部署：话题↔模型映射、推理服务、上位机推理节点、下位机安全执行节点 | 训练机、上位机、下位机 | 10 | 映射已用 bag 逐帧核对，全链路已用 bag 回放。2026-12-14 起已在实机做只读预测和仅手臂短测，完整抓放未验证 |
 | `smolvla/` | SmolVLA 短训入口，复用训练机已有的 lerobot 环境和基座权重 | 训练机 | 5 | 200 步短训在 RTX 4090 上跑通，可从 Mac 训练台网页启动，结束后自动做离线推理检查 |
 | `eval/` | 开环评测和真机试验记录 | 训练机 | 5、9、10 | [实验室](../docs/训练台2.0.md)支持 GR00T 与 Kuavo-VLA 归档、基线和分段回放，SmolVLA 快速检查已接入任务页 |
-| `aspire/` | 纯 ASPIRE Code-as-Policies 仿真、双臂 6 点手眼标定、直腕原语与多模态 DeepSeek 真机自诊断闭环；`optimize_vla_pose.py`、`search_h.py` 用 MuJoCo 离线筛选 GR00T 举臂准备位 | 本机 + 训练机 + 下位机 | ASPIRE | 已在 Kuavo 4 Pro 实机跑通双臂零侧展入盒与多模态 DeepSeek 3 轮闭环，单测 25/25 通过 |
+| `aspire/` | [3.0 本机离线实验](../docs/ASPIRE-3.0.md)从 `lab_v3.py` 进入，提供视觉纠偏、重抓、技能版本和参数进化。另有 Code-as-Policies 仿真、双臂手眼标定、直腕原语与多模态真机闭环。举臂准备位筛选见 `optimize_vla_pose.py` 和 `search_h.py` | 本机 + 训练机 + 下位机 | ASPIRE | 3.0 仅验证本地仿真。既有真机路径独立维护 |
 | `workflow/` | 可视化工作流的后端：13 类节点、4 套模板、人工确认和单节点试跑，由训练台「工作流编排」页调用 | 运行训练台的电脑 | ASPIRE | [历史复盘和离线编译](../docs/工作流离线复盘.md)可用，工作流真机执行未接入 |
 | `kuavo_vla/` | 乐聚 Kuavo-VLA-1.0 离线测试：`make_samples.py` 从 grip1 数据集抽测试样本，`bench_infer.py` 测加载、显存、耗时和开环误差，`run_bench.sh` 是它在 3090 上的运行入口，`analyze_bench.py` 与保持不动基线对比 | 本机 + 训练机 | — | 3090 上离线推理跑通，峰值显存 12.2 GB，加 `--linear-patch --compile` 后单次约 0.42 s；官方训练过的 4 个任务能复现示范，方块入盒零样本误差大于保持不动，不上真机 |
 

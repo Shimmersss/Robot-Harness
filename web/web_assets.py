@@ -15,6 +15,7 @@ SCRIPTS = (
     "robot.js",
     "aspire-timeline.js",
     "aspire.js",
+    "aspire3.js",
     "workflow.js",
     "workbench.js",
     "overview.js",
@@ -26,10 +27,12 @@ STYLES = (
     "live-panel.css",
     "data-panel.css",
     "task-panel.css",
+    "aspire3.css",
     "workflow-panel.css",
     "experiments.css",
 )
 STATIC_TYPES = {
+    "/aspire3.html": "text/html; charset=utf-8",
     **{"/" + name: "text/javascript; charset=utf-8" for name in SCRIPTS},
     **{"/" + name: "text/css; charset=utf-8" for name in STYLES},
     "/icons.svg": "image/svg+xml",

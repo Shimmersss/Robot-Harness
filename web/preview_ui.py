@@ -285,6 +285,10 @@ def _lab_examples():
 
 
 def fixture(path, query, mode):
+    if path == "/api/aspire3/catalog":
+        return {"preview": True, "jobs": [], "missing": [], "defaults": {}, "bounds": {}}
+    if path == "/api/aspire3/skills":
+        return {"skills": []}
     if path == "/api/experiments/history":
         return {"reports": [], "warnings": []} if mode == "empty" else _lab_examples()[0]
     if path == "/api/experiments/trajectory":
