@@ -6,9 +6,14 @@ from datetime import datetime
 import json
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from pipeline.workflow.schema import SAFE_ID_RE, SCHEMA_VERSION, WorkflowValidationError, validate_workflow
-from pipeline.workflow.templates import get_builtin_template, list_builtin_templates
+from pipeline.workflow.templates import get_builtin_template
+
+
+def new_id(prefix: str) -> str:
+    return f"{prefix}_{datetime.now():%Y%m%d_%H%M%S}_{uuid4().hex[:16]}"
 
 
 class WorkflowStore:
@@ -57,7 +62,7 @@ class WorkflowStore:
         data["schema_version"] = SCHEMA_VERSION
         wid = str(data.get("id") or "").strip()
         if not wid or wid.startswith("tpl_"):
-            wid = "wf_" + datetime.now().strftime("%Y%m%d_%H%M%S")
+            wid = new_id("wf")
         if not SAFE_ID_RE.fullmatch(wid):
             raise WorkflowValidationError(f"工作流 ID 格式无效：{wid!r}")
         data["id"] = wid
@@ -70,7 +75,7 @@ class WorkflowStore:
 
         self.workflows_dir.mkdir(parents=True, exist_ok=True)
         target = self.workflows_dir / f"{wid}.json"
-        tmp = target.with_suffix(".tmp")
+        tmp = target.with_suffix(f".{uuid4().hex}.tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(target)
         return data
@@ -106,6 +111,8 @@ class WorkflowStore:
                 "workflow_id": tr.get("workflow_id") or "",
                 "workflow_name": tr.get("workflow_name") or "",
                 "status": tr.get("status") or "unknown",
+                "mode": tr.get("mode", "workflow"),
+                "outcome": tr.get("outcome", ""),
                 "started_at": tr.get("started_at") or "",
                 "finished_at": tr.get("finished_at"),
                 "step_count": len(tr.get("steps") or []),

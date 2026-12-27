@@ -41,14 +41,14 @@ from pipeline.aspire.handeye_calibration import (
 )
 from pipeline.aspire.kuavo_real_aspire import (
     KuavoKinematicsSolver,
-    REAL_HAND_CUBE_PINCH,
+    REAL_HAND_CUBE_PINCH as REAL_HAND_CUBE_PINCH,
     REAL_HAND_OPEN,
-    REAL_HAND_PRE_OPPOSE,
+    REAL_HAND_PRE_OPPOSE as REAL_HAND_PRE_OPPOSE,
     SAFE_TRANSIT_QPOS,
 )
 from pipeline.aspire.memory_store import (
     DEFAULT_MEMORY_PATH,
-    MAX_MEMORY_ITEMS,
+    MAX_MEMORY_ITEMS as MAX_MEMORY_ITEMS,
     ReflectionMemoryStore,
 )
 from pipeline.aspire.mesh_objects import (
@@ -75,6 +75,7 @@ from pipeline.aspire.real_agent_loop import (
 from pipeline.aspire.real_perception import load_camera_calibration_full
 from pipeline.aspire.live_stream import LiveStreamWriter
 from pipeline.aspire.prompt_store import resolve_system_prompt
+from pipeline.aspire.policy_reply import parse_l2_model_reply
 
 MAX_PROGRAM_STEPS = 240
 
@@ -220,32 +221,6 @@ def run_policy(robot, scene):
     ...
 ```
 注意：`action` 可选 `"run_code"` / `"run_bimanual_calibration"` / `"done"`；当 `action` 为 `"done"` 或 `"run_bimanual_calibration"` 时无需输出 python 代码块。"""
-
-
-_JSON_BLOCK_RE = re.compile(r"```json[ \t]*\r?\n(.*?)\r?\n[ \t]*```", re.IGNORECASE | re.DOTALL)
-_PY_BLOCK_RE = re.compile(r"```(?:python|py)[ \t]*\r?\n(.*?)\r?\n[ \t]*```", re.IGNORECASE | re.DOTALL)
-
-
-def parse_l2_model_reply(reply: str) -> dict[str, Any]:
-    """解析 L2 双代码块回复（```json``` + ```python```），同时兼容单 JSON 中内嵌 policy_code。"""
-    text = (reply or "").strip()
-    py_match = _PY_BLOCK_RE.search(text)
-    py_code = py_match.group(1).strip() if py_match else ""
-
-    jm = _JSON_BLOCK_RE.search(text)
-    json_str = jm.group(1).strip() if jm else text
-    if not jm:
-        # 去掉 python 代码块后再截取最外层 JSON
-        cleaned = _PY_BLOCK_RE.sub("", text).strip()
-        s_idx, e_idx = cleaned.find("{"), cleaned.rfind("}")
-        if s_idx != -1 and e_idx > s_idx:
-            json_str = cleaned[s_idx : e_idx + 1]
-    obj = json.loads(json_str)
-    if not isinstance(obj, dict):
-        raise ValueError("模型未返回 JSON 决策对象")
-    if py_code and not obj.get("policy_code"):
-        obj["policy_code"] = py_code
-    return obj
 
 
 def call_l2_multimodal_model(
@@ -1194,6 +1169,29 @@ def compile_policy_code(
         raise PolicySafetyError(f"策略代码运行异常（{type(exc).__name__}）：{exc}") from None
 
 
+def compile_scene_policy(
+    code: str,
+    kin: KuavoKinematicsSolver,
+    scene_ctx: dict[str, Any],
+    *,
+    offline: bool = False,
+    **scene_inputs: Any,
+) -> dict[str, Any]:
+    """共用同一份编译器、场景约定和返回结构。历史回放不调用 SAM 服务。"""
+    cls = OfflinePolicyCompiler if offline else GuardedPolicyCompiler
+    return compile_policy_code(code, cls(kin, **scene_inputs), scene_ctx)
+
+
+class OfflinePolicyCompiler(GuardedPolicyCompiler):
+    """只供离线回放。没有保存对应掩码时，不把其他定位算法的结果冒充原测量。"""
+
+    def locate_mesh(self, *args: Any, **kwargs: Any) -> list[float]:
+        raise PolicySafetyError("离线回放缺少 locate_mesh 的分割结果，未请求 SAM。可改用已保存的坐标。")
+
+    def segment_3d(self, *args: Any, **kwargs: Any) -> list[float]:
+        raise PolicySafetyError("离线回放缺少 segment_3d 的分割结果，未请求 SAM。可改用已保存的坐标。")
+
+
 def render_code_policy_preview(
     raw_rgb_path: Path,
     out_path: Path,
@@ -1551,21 +1549,20 @@ def run_code_as_policies_loop(
                 "surface_ray_offset_m": round(float(cand_hand_cal.surface_ray_offset_m), 5),
             }
             # 先尝试在 MuJoCo 沙盒编译校验代码（0.2 秒、零真机风险）
-            compiler = GuardedPolicyCompiler(
-                kin,
-                raw_rgb_path=raw_rgb,
-                depth_m=depth_m,
-                intr=intr,
-                t_c2b=t_c2b,
-                depth_scale=depth_scale,
-                table_z_m=table_z,
-                hand_cal=cand_hand_cal,
-                table_floor_z_m=table_floor_z,
-                mesh_store=mesh_store,
-                sam_base_url=sam_base_url,
-            )
             try:
-                program_dict = compile_policy_code(policy_code, compiler, cand_scene_ctx)
+                program_dict = compile_scene_policy(
+                    policy_code, kin, cand_scene_ctx,
+                    raw_rgb_path=raw_rgb,
+                    depth_m=depth_m,
+                    intr=intr,
+                    t_c2b=t_c2b,
+                    depth_scale=depth_scale,
+                    table_z_m=table_z,
+                    hand_cal=cand_hand_cal,
+                    table_floor_z_m=table_floor_z,
+                    mesh_store=mesh_store,
+                    sam_base_url=sam_base_url,
+                )
                 compiled_hand_cal = cand_hand_cal
                 compiled_patch_applied = cand_patch_applied
                 rec["guard_check"] = {"ok": True, "reason": f"MuJoCo 沙盒编译通过（{program_dict['step_count']} 步，max IK={program_dict['max_ik_err_mm']} mm）"}

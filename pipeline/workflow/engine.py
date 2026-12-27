@@ -10,8 +10,9 @@ import threading
 import time
 from typing import Any, Callable
 
+from pipeline.workflow.diagnostics import diagnose, node_error, outcome
 from pipeline.workflow.nodes import NODE_EXECUTORS, NodeResult, execute_node
-from pipeline.workflow.schema import WorkflowValidationError, validate_workflow
+from pipeline.workflow.schema import SAFE_ID_RE, WorkflowValidationError, validate_workflow, resolve_template
 
 
 def _now_str() -> str:
@@ -81,6 +82,9 @@ class WorkflowRuntimeContext:
         self.pending_gate: dict[str, Any] | None = None
 
         # 运行态 Trace
+        self.mode = "workflow"
+        self.parent: dict[str, Any] = {}
+        self.seed_outputs = dict(self.node_outputs)
         self.status: str = "running"
         self.error: str = ""
         self.started_at: str = _now_str()
@@ -95,7 +99,7 @@ class WorkflowRuntimeContext:
 
     def check_stop(self) -> None:
         if self.stop_check and self.stop_check():
-            raise WorkflowStopped("收到用户停止指令，已安全终止工作流")
+            raise WorkflowStopped("已停止工作流调度，请单独核对现场状态")
 
     def to_trace_dict(self) -> dict[str, Any]:
         return _json_safe({
@@ -103,6 +107,11 @@ class WorkflowRuntimeContext:
             "workflow_id": self.workflow.get("id", ""),
             "workflow_name": self.workflow.get("name", ""),
             "status": self.status,
+            "outcome": outcome(self.status, self.steps),
+            "mode": self.mode,
+            "parent": self.parent,
+            "seed_outputs": self.seed_outputs,
+            "diagnostics": diagnose(self.steps),
             "error": self.error,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
@@ -113,6 +122,57 @@ class WorkflowRuntimeContext:
             "node_outputs": self.node_outputs,
             "steps": self.steps,
         })
+
+    def save_workflow(self) -> None:
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        (self.run_dir / "workflow.json").write_text(
+            json.dumps(self.workflow, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+
+    def run_node(self, node: dict[str, Any], *, number: int, visit: int, node_dir: Path) -> NodeResult:
+        """完整运行、单步试跑和离线复盘写相同的节点证据。"""
+        nid = self.current_node_id
+        step = {
+            "step": number, "node_id": nid, "node_type": node["type"],
+            "title": node.get("title") or nid, "visit": visit,
+            "status": "error", "error": "", "logs": [], "outputs": {}, "preview_images": [],
+            "inputs": node.get("config") if self.services.get("offline_replay") else resolve_template(
+                node.get("config") or {}, sys_vars=self.sys_vars, node_outputs=self.node_outputs
+            ),
+            "sys_before": dict(self.sys_vars), "artifact_dir": node_dir.name,
+        }
+        started = time.monotonic()
+        try:
+            result = execute_node(node, self, node_dir)
+            self.node_outputs[nid] = result.outputs
+            err = node_error(node["type"], result.outputs)
+            step.update(status="error" if err else "ok", error=err, branch=result.branch,
+                        logs=result.logs, outputs=result.outputs, preview_images=result.preview_images)
+            return result
+        except WorkflowStopped:
+            step.update(status="stopped")
+            raise
+        except Exception as exc:
+            self.node_outputs.pop(nid, None)
+            step["error"] = str(exc) or type(exc).__name__
+            raise
+        finally:
+            step["duration_ms"] = round((time.monotonic() - started) * 1000.0, 1)
+            self.steps.append(step)
+            self.node_states[nid].update(
+                status=step["status"], visits=visit, duration_ms=step["duration_ms"],
+                error=step["error"], branch=step.get("branch", ""), preview_images=step["preview_images"],
+            )
+
+    def finish(self) -> None:
+        issues = [i for i in diagnose(self.steps) if not i["recovered"]]
+        self.status = "failed" if issues else "completed"
+        if issues:
+            messages = [f"{item['node_id']} · {item['cause']}" for item in issues]
+            last = self.steps[-1]
+            if last["node_type"] == "loop_control" and last["outputs"].get("exhausted"):
+                messages.insert(0, last["outputs"]["reason"])
+            self.error = " / ".join(messages)
 
     def persist_trace(self) -> dict[str, Any]:
         self.run_dir.mkdir(parents=True, exist_ok=True)
@@ -218,8 +278,7 @@ class WorkflowEngine:
         max_total_steps = max(5, min(200, int((workflow.get("defaults") or {}).get("max_total_steps") or 50)))
 
         # 保存工作流快照，便于历史回放复核
-        run_dir.mkdir(parents=True, exist_ok=True)
-        (run_dir / "workflow.json").write_text(json.dumps(workflow, ensure_ascii=False, indent=2), encoding="utf-8")
+        ctx.save_workflow()
         ctx.persist_trace()
 
         queue: deque[str] = deque([str(start_node["id"])])
@@ -245,58 +304,18 @@ class WorkflowEngine:
                 ctx.node_states[nid].update(status="running", visits=visit, error="")
                 ctx.persist_trace()
 
-                t0 = time.monotonic()
                 node_dir = run_dir / f"{executed_steps:02d}_{nid}_v{visit}"
-                try:
-                    res: NodeResult = execute_node(node, ctx, node_dir)
-                except WorkflowStopped:
-                    raise
-                except Exception as exc:
-                    dur_ms = round((time.monotonic() - t0) * 1000.0, 1)
-                    ctx.node_states[nid].update(status="error", duration_ms=dur_ms, error=str(exc))
-                    ctx.steps.append({
-                        "step": executed_steps,
-                        "node_id": nid,
-                        "node_type": node.get("type"),
-                        "title": node.get("title") or nid,
-                        "visit": visit,
-                        "status": "error",
-                        "duration_ms": dur_ms,
-                        "error": str(exc),
-                        "logs": [],
-                        "outputs": {},
-                        "preview_images": [],
-                    })
-                    raise
-
-                dur_ms = round((time.monotonic() - t0) * 1000.0, 1)
-                ctx.node_outputs[nid] = res.outputs
-                ctx.node_states[nid].update(
-                    status="ok",
-                    duration_ms=dur_ms,
-                    branch=res.branch,
-                    error="",
-                    preview_images=res.preview_images,
-                )
-                ctx.steps.append({
-                    "step": executed_steps,
-                    "node_id": nid,
-                    "node_type": node.get("type"),
-                    "title": node.get("title") or nid,
-                    "visit": visit,
-                    "status": "ok",
-                    "branch": res.branch,
-                    "duration_ms": dur_ms,
-                    "logs": res.logs,
-                    "outputs": res.outputs,
-                    "preview_images": res.preview_images,
-                })
+                res = ctx.run_node(node, number=executed_steps, visit=visit, node_dir=node_dir)
+                ctx.check_stop()
 
                 # 沿匹配出口路由至下游节点
                 matched_edges = [
                     e for e in edges
                     if str(e.get("source")) == nid and str(e.get("sourceHandle") or "out") == res.branch
                 ]
+                # L2 的 done/finish 是模型结论，不含可编译的动作程序。
+                if node["type"] == "vlm_plan" and res.outputs.get("action") in ("done", "finish", "run_bimanual_calibration"):
+                    matched_edges = [e for e in matched_edges if node_map[e["target"]]["type"] != "code_compile"]
                 ctx.active_edges = [str(e.get("id") or f"{e.get('source')}->{e.get('target')}") for e in matched_edges]
                 for edge in matched_edges:
                     target_id = str(edge["target"])
@@ -304,7 +323,8 @@ class WorkflowEngine:
                         queue.append(target_id)
                 ctx.persist_trace()
 
-            ctx.status = "completed"
+            ctx.check_stop()
+            ctx.finish()
         except WorkflowStopped as exc:
             ctx.status = "stopped"
             ctx.error = str(exc)
@@ -328,10 +348,13 @@ def test_single_node(
     seed_outputs: dict[str, dict[str, Any]] | None = None,
     initial_sys_vars: dict[str, Any] | None = None,
     gate_auto_decision: tuple[str, str] = ("approve", "单节点试跑自动放行"),
+    parent: dict[str, Any] | None = None,
+    mode: str = "test",
+    loop_counts: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """复用已有上下文产物，单独试跑画布中的某一个节点（不触发上下游）。"""
     node_map = {str(n["id"]): n for n in (workflow.get("nodes") or []) if isinstance(n, dict) and n.get("id")}
-    if node_id not in node_map:
+    if not SAFE_ID_RE.fullmatch(node_id) or node_id not in node_map:
         raise WorkflowValidationError(f"工作流中不存在节点：{node_id}")
     node = node_map[node_id]
 
@@ -346,32 +369,24 @@ def test_single_node(
         gate_auto_decision=gate_auto_decision,
     )
     ctx.current_node_id = node_id
-    t0 = time.monotonic()
-    node_dir = run_dir / f"test_{node_id}"
+    ctx.mode = mode
+    ctx.parent = parent or {}
+    ctx.loop_counts.update(loop_counts or {})
+    ctx.sys_vars["dry_run"] = True
+    ctx.save_workflow()
     try:
-        res = execute_node(node, ctx, node_dir)
-        dur_ms = round((time.monotonic() - t0) * 1000.0, 1)
-        return _json_safe({
-            "ok": True,
-            "node_id": node_id,
-            "node_type": node.get("type"),
-            "duration_ms": dur_ms,
-            "branch": res.branch,
-            "logs": res.logs,
-            "outputs": res.outputs,
-            "preview_images": res.preview_images,
-            "run_id": run_dir.name,
-        })
+        ctx.run_node(node, number=1, visit=1, node_dir=run_dir / f"test_{node_id}")
+        ctx.finish()
     except Exception as exc:
-        dur_ms = round((time.monotonic() - t0) * 1000.0, 1)
-        return _json_safe({
-            "ok": False,
-            "node_id": node_id,
-            "node_type": node.get("type"),
-            "duration_ms": dur_ms,
-            "error": str(exc),
-            "run_id": run_dir.name,
-        })
+        ctx.status = "failed"
+        ctx.error = str(exc) or type(exc).__name__
+    ctx.finished_at = _now_str()
+    trace = ctx.persist_trace()
+    step = trace["steps"][-1]
+    return {
+        **step, "ok": trace["status"] == "completed", "run_id": run_dir.name,
+        "error": trace["error"], "trace": trace,
+    }
 
 
 test_single_node.__test__ = False  # 避免被 pytest 误收集为测试用例
