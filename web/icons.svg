@@ -500,4 +500,9 @@
       <line x1="21" x2="16.65" y1="21" y2="16.65" />
       <line x1="8" x2="14" y1="11" y2="11" />
     </symbol>
+<!-- 工作台自绘图标 -->
+<symbol id="shirt" viewBox="0 0 24 24"><path d="M8 4C9 8 15 8 16 4l5.5 3-2 5-2.5-1v9H7v-9l-2.5 1-2-5Z"/></symbol>
+<symbol id="flask" viewBox="0 0 24 24"><path d="M10 3h4v4c0 2 3 3 3 6v6a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-6c0-3 3-4 3-6Zm0 3h4m-7 7h10m-10 4h10"/></symbol>
+<symbol id="day" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+<symbol id="night" viewBox="0 0 24 24"><path d="M10 3a9 9 0 1 0 11 11A8 8 0 0 1 10 3Z"/></symbol>
 </svg>

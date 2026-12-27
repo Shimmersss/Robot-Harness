@@ -38,7 +38,8 @@
       button.title = mapped ? side + " · " + topic : topic;
       figure.querySelector("figcaption span").textContent = label;
       figure.querySelector("figcaption em").hidden = !mapped;
-      figure.querySelector("button").setAttribute("aria-label", button.title + "预览");
+      figure.querySelector(".camera-toggle").setAttribute("aria-label", button.title + "预览");
+      figure.querySelector(".camera-enlarge").setAttribute("aria-label", "放大" + label);
       const img = figure.querySelector("img");
       if (img) img.alt = label;
     }
@@ -96,7 +97,9 @@
     const key = figure.dataset.camera;
     const box = figure.querySelector(".live-camera");
     const time = figure.querySelector(".camera-timing");
+    const enlarge = figure.querySelector(".camera-enlarge");
     if (!enabled.has(key) || !item || item.age > 3) {
+      enlarge.hidden = true;
       box.querySelector("img")?.remove();
       images.delete(key);
       time.textContent = "";
@@ -115,17 +118,52 @@
       if (images.get(key)?.img !== img) return;
       box.querySelector("img")?.remove();
       box.append(img);
+      enlarge.hidden = false;
       time.textContent = "接收于 " + item.age.toFixed(1) + " 秒前";
     };
     img.onerror = () => {
       if (images.get(key)?.img !== img) return;
       images.delete(key);
+      enlarge.hidden = true;
       box.querySelector("img")?.remove();
       time.textContent = "";
       box.querySelector("span").textContent = "未能读取画面";
     };
     img.src = "/api/live/image?" + new URLSearchParams({camera: key, serial: item.serial});
   }
+
+  // 放大镜复用已经显示的帧。超时或关闭时同步清空，不另开图像连接。
+  const viewer = $("live-enlarged");
+  const enlarged = $("live-enlarged-frame");
+  const drawLarge = figure => {
+    $("live-enlarged-title").textContent = figure.querySelector("figcaption span").textContent;
+    const image = figure.querySelector(".live-camera img");
+    const timing = figure.querySelector(".camera-timing").textContent;
+    $("live-enlarged-time").textContent = timing;
+    if (!image) {
+      enlarged.replaceChildren(figure.querySelector(".live-camera span").textContent);
+      return;
+    }
+    const c = enlarged.querySelector("canvas") || document.createElement("canvas");
+    if (c.width !== image.naturalWidth) c.width = image.naturalWidth;
+    if (c.height !== image.naturalHeight) c.height = image.naturalHeight;
+    c.getContext("2d").drawImage(image, 0, 0);
+    if (!c.isConnected) enlarged.replaceChildren(c);
+  };
+  const watchFrame = new MutationObserver(() => {
+    if (viewer.open) drawLarge(cameras.find(f => f.dataset.camera === viewer.dataset.camera));
+  });
+  for (const figure of cameras) {
+    figure.querySelector(".camera-enlarge").onclick = () => {
+      viewer.dataset.camera = figure.dataset.camera;
+      watchFrame.observe(figure, {childList:true, subtree:true});
+      drawLarge(figure);
+      viewer.showModal();
+    };
+  }
+  viewer.onclose = () => { watchFrame.disconnect(); enlarged.replaceChildren(); };
+  $("live-enlarged-close").onclick = () => viewer.close();
+  document.addEventListener("kuavo-tab", () => { if ($("live").hidden && viewer.open) viewer.close(); });
 
   function update(payload) {
     diagnostics(payload);
@@ -172,9 +210,13 @@
           return cell;
         }));
       }
+      const scale = Math.max(...values.map(n => Number.isFinite(n) ? Math.abs(n) : 0));
       values.forEach((number, i) => {
         const cell = output.children[i];
         const text = Number.isFinite(number) ? number.toFixed(3) : "—";
+        const bar = scale && Number.isFinite(number) ? 50 * number / scale : 0;
+        cell.style.setProperty("--channel-offset", (50 + Math.min(0, bar)) + "%");
+        cell.style.setProperty("--channel-width", Math.abs(bar) + "%");
         if (cell.textContent !== text) cell.textContent = text;
       });
     }
@@ -206,7 +248,7 @@
       const key = figure.dataset.camera;
       if (open) enabled.add(key);
       else enabled.delete(key);
-      const button = figure.querySelector("button");
+      const button = figure.querySelector(".camera-toggle");
       button.setAttribute("aria-pressed", String(open));
       button.textContent = open ? "关闭" : "打开";
       figure.dataset.preview = open ? "on" : "off";
@@ -221,7 +263,7 @@
   }
   setPreviews(cameras, false);
   cameras.forEach(figure => {
-    figure.querySelector("button").onclick = () => setPreviews([figure], !enabled.has(figure.dataset.camera));
+    figure.querySelector(".camera-toggle").onclick = () => setPreviews([figure], !enabled.has(figure.dataset.camera));
   });
   $("camera-all-on").onclick = () => setPreviews(cameras, true);
   $("camera-all-off").onclick = () => setPreviews(cameras, false);
@@ -229,6 +271,7 @@
     setPreviews(cameras.filter(figure => figure.dataset.camera === event.detail), true);
   });
   document.addEventListener("kuavo-connection-changed", () => {
+    if (viewer.open) viewer.close();
     generation += 1;
     images.clear();
     cameras.forEach(figure => figure.querySelector("img")?.remove());

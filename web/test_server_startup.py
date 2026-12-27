@@ -46,6 +46,11 @@ def test_server_starts_without_optional_dependencies():
                 return response.read()
 
         assert "工作台".encode() in get("/")
+        # 正式服务和隔离预览均需要提供外观、导航和各面板的全部资源。
+        from web.web_assets import STATIC_TYPES
+
+        for asset in STATIC_TYPES:
+            assert get(asset) == (ROOT / "web" / asset.lstrip("/")).read_bytes()
         assert json.loads(get("/api/health"))["service"] == "kuavo-training"
         catalog = json.loads(get("/api/workflow/catalog"))
         assert len(catalog["node_catalog"]) == 13 and catalog["templates"]

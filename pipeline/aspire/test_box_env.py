@@ -2,6 +2,7 @@
 
 import json
 import os
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -11,14 +12,18 @@ ROBOT_XML = ROOT / ".venv/kuavo-assets/xml/biped_s45.xml"
 HAND_XML = ROOT / ".venv/kuavo-hand-s49/xml/biped_s49.xml"
 UPSTREAM = ROOT / ".venv/aspire-upstream/src"
 
-import sys
-
 for p in (ROOT, UPSTREAM):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-from cap_harness.runtime import ProgramExecutor
-from pipeline.aspire import box_agent_loop, kuavo_box_env
+# 在导入 MuJoCo 前选渲染器。Mac 使用内建 CGL，只有 Linux 使用 Mesa EGL。
+if sys.platform.startswith("linux") and "MUJOCO_GL" not in os.environ:
+    os.environ["MUJOCO_GL"] = "egl"
+    os.environ.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
+    os.environ.setdefault("__EGL_VENDOR_LIBRARY_FILENAMES", "/usr/share/glvnd/egl_vendor.d/50_mesa.json")
+
+from cap_harness.runtime import ProgramExecutor  # noqa: E402 需先初始化后端及上游路径
+from pipeline.aspire import box_agent_loop, kuavo_box_env  # noqa: E402
 
 
 REFERENCE_DUAL_ARM_PROGRAM = """ctx = get_task_context()
@@ -70,11 +75,6 @@ class KuavoBoxEnvTest(unittest.TestCase):
 
     @unittest.skipUnless(ROBOT_XML.is_file() and HAND_XML.is_file(), "缺少本机 Kuavo v45/v49 XML 资产")
     def test_baseline_fails_and_dual_arm_reference_passes_left_and_right(self):
-        if "MUJOCO_GL" not in os.environ:
-            os.environ["MUJOCO_GL"] = "egl"
-            os.environ.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
-            os.environ.setdefault("__EGL_VENDOR_LIBRARY_FILENAMES", "/usr/share/glvnd/egl_vendor.d/50_mesa.json")
-
         # 1) Baseline must fail on left-side scene (wrong arm / low lift / off-center).
         left_case = kuavo_box_env.SCENES["development"][1]
         env_base = kuavo_box_env.KuavoBoxEnv(ROBOT_XML, HAND_XML, left_case)
@@ -103,11 +103,6 @@ class KuavoBoxEnvTest(unittest.TestCase):
 
     @unittest.skipUnless(ROBOT_XML.is_file() and HAND_XML.is_file(), "缺少本机 Kuavo v45/v49 XML 资产")
     def test_hard_eval_recording_and_groot_v21_sim_export(self):
-        if "MUJOCO_GL" not in os.environ:
-            os.environ["MUJOCO_GL"] = "egl"
-            os.environ.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
-            os.environ.setdefault("__EGL_VENDOR_LIBRARY_FILENAMES", "/usr/share/glvnd/egl_vendor.d/50_mesa.json")
-
         # 1) 验证 hard_eval 场景与 3 路相机 15Hz 轨迹录制
         hard_case = kuavo_box_env.SCENES["hard_eval"][0]
         env = kuavo_box_env.KuavoBoxEnv(ROBOT_XML, HAND_XML, hard_case, record_fps=15)
@@ -149,11 +144,6 @@ class KuavoBoxEnvTest(unittest.TestCase):
 
     @unittest.skipUnless(ROBOT_XML.is_file() and HAND_XML.is_file(), "缺少本机 Kuavo v45/v49 XML 资产")
     def test_six_dof_per_finger_tool_preserves_posture_and_succeeds(self):
-        if "MUJOCO_GL" not in os.environ:
-            os.environ["MUJOCO_GL"] = "egl"
-            os.environ.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
-            os.environ.setdefault("__EGL_VENDOR_LIBRARY_FILENAMES", "/usr/share/glvnd/egl_vendor.d/50_mesa.json")
-
         dexterous_program = """ctx = get_task_context()
 q = ctx.metadata["default_grasp_quat_wxyz"]
 frame = get_robot_state().base_frame

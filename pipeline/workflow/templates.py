@@ -11,7 +11,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
         "id": "tpl_l2_autonomous_loop",
         "name": "标准 L2 自主抓放闭环",
         "builtin": True,
-        "description": "复刻现有 Code-as-Policies 闭环：采集 RGB-D → 读反思记忆 → 多模态写策略代码 → MuJoCo 沙盒编译（失败自动回环重写）→ 真机执行 → 视觉反思写记忆 → 多轮闭环。",
+        "description": "采集 RGB-D，读取反思记忆，规划并编译策略。编译失败可回环重写。支持预演和逐步复盘，工作流真机执行接口尚未接通。",
         "defaults": {
             "task_prompt": "把桌面上的橙色泡棉方块抓起并放入右侧纸盒中",
             "arm_preference": "auto",
@@ -65,6 +65,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
                     "image_path": "{{cap_1.grid_img}}",
                     "extra_image_path": "{{exec_1.summary_grid_path}}",
                     "compile_feedback": "{{compile_1.error}}",
+                    "reflection_memory": "{{mem_read.memories}}",
                     "system_prompt_override": "",
                 },
             },
@@ -101,7 +102,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
             {
                 "id": "exec_1",
                 "type": "robot_execute",
-                "title": "执行真机动作",
+                "title": "动作程序预演",
                 "pos": {"x": 2019, "y": 140},
                 "config": {
                     "program_path": "{{compile_1.program_path}}",
@@ -117,7 +118,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
                     "max_iterations": 3,
                     "stop_expr": "{{plan_1.action}}",
                     "stop_operator": "eq",
-                    "stop_value": "finish",
+                    "stop_value": "done",
                 },
             },
         ],
@@ -137,9 +138,9 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
     {
         "schema_version": "workflow_v1",
         "id": "tpl_mesh_human_gate",
-        "name": "SAM2 + Mesh 精定位 → 人工确认 → 真机执行",
+        "name": "SAM2 + Mesh 精定位 → 人工确认 → 动作预演",
         "builtin": True,
-        "description": "适合新物体首次真机验证：先做 SAM2 + 3D Mesh ICP 精定位与策略编译，停在人工闸门展示 3D 预演图，由操作员点击放行后再动真机。",
+        "description": "进行 SAM2 分割、3D Mesh ICP 定位与策略编译，人工复核抓取点后继续预演。工作流真机执行接口尚未接通。",
         "defaults": {
             "task_prompt": "使用已导入的 foam_cube_55mm Mesh 精定位并抓起桌面泡棉块",
             "arm_preference": "left",
@@ -221,7 +222,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
                 "title": "人工确认闸门",
                 "pos": {"x": 1697, "y": 200},
                 "config": {
-                    "prompt_title": "确认 3D 落点与安全轨迹后放行真机",
+                    "prompt_title": "复核抓取点和编译结果后继续流程",
                     "summary_text": "Mesh RMSE={{mesh_1.fit_rmse_mm}}mm, 抓取点={{mesh_1.grasp_xyz}}, 编译={{compile_1.compile_ok}}",
                     "preview_image": "{{cap_1.grid_img}}",
                 },
@@ -229,7 +230,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
             {
                 "id": "exec_1",
                 "type": "robot_execute",
-                "title": "执行真机动作",
+                "title": "动作程序预演",
                 "pos": {"x": 2044, "y": 130},
                 "config": {
                     "program_path": "{{compile_1.program_path}}",
@@ -252,7 +253,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
         "id": "tpl_dual_model_verify",
         "name": "双模型异构协作（强规划 + 轻量视觉验收）",
         "builtin": True,
-        "description": "规划节点使用高思考强度大模型编写精细双臂代码，执行后交由低延迟轻量视觉模型快速验收并决定是否继续下一轮。",
+        "description": "分别选择规划和视觉验收模型，调试策略编译及验收分支。预演没有执行后画面，裁判回复仅供调试。",
         "defaults": {
             "task_prompt": "左手抓起橙色泡棉方块放到桌面中央，右手接力抓起并放入右侧纸盒",
             "arm_preference": "auto",
@@ -317,7 +318,7 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
             {
                 "id": "exec_1",
                 "type": "robot_execute",
-                "title": "执行真机动作",
+                "title": "动作程序预演",
                 "pos": {"x": 1374, "y": 210},
                 "config": {
                     "program_path": "{{compile_1.program_path}}",
@@ -364,9 +365,9 @@ BUILTIN_TEMPLATES: list[dict[str, Any]] = [
     {
         "schema_version": "workflow_v1",
         "id": "tpl_offline_perception_debug",
-        "name": "纯离线感知调试流（零真机风险）",
+        "name": "历史 RGB-D 感知调试",
         "builtin": True,
-        "description": "直接读取历史真机 RGB-D 目录，串联本机 SAM2 分割 → 3D Mesh ICP 精配准 → RMSE 精度门限检查，无需机器人开机即可秒级调参。",
+        "description": "读取历史 RGB-D 目录，调用已配置的 SAM2 服务并复核 3D Mesh ICP 配准误差。分割服务可能位于远端。",
         "defaults": {
             "task_prompt": "离线验证 SAM2 与 foam_cube_55mm 3D Mesh ICP 配准精度",
             "arm_preference": "left",

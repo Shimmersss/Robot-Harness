@@ -6,12 +6,13 @@ KUAVO_TRAINING_SSH、KUAVO_TRAINING_DIR、KUAVO_TRAINING_REMOTE_PORT 指定。
 """
 
 import atexit
-import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shlex
+import secrets
+from contextlib import suppress
 import socket
 import subprocess
 import tarfile
@@ -21,9 +22,10 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import ProxyHandler, Request, build_opener
 
+from web.dataset_files import files, manifest, digest_manifest
+
 WEB = Path(__file__).resolve().parent
 SETTINGS = WEB / "training.local.json"
-SKIP = {".DS_Store"}
 LOCK = Lock()
 TUNNEL = {"process": None, "port": None, "key": None}
 SYNC = {}  # 数据集名称 -> 同步状态
@@ -69,6 +71,7 @@ def save_settings(body):
         pending.replace(SETTINGS)
         stop_tunnel()
         CACHE.clear()
+        SYNC.clear()
     return public_settings()
 
 
@@ -193,29 +196,42 @@ def overview(max_age=0):
     return cached("overview", max_age, lambda: api("overview", timeout=8))
 
 
-def manifest(folder):
-    rows = {}
-    for path in sorted(folder.rglob("*")):
-        if path.is_file() and path.name not in SKIP and not path.name.startswith("._"):
-            with path.open("rb") as stream:
-                rows["./" + path.relative_to(folder).as_posix()] = hashlib.file_digest(stream, "sha256").hexdigest()
-    return rows
+def forget_sync():
+    with LOCK:
+        SYNC.clear()
+
+
+def diff_manifest(local, existing):
+    changed = sorted(k for k in local.keys() & existing.keys() if local[k] != existing[k])
+    parts = {"missing": sorted(local.keys() - existing.keys()), "extra": sorted(existing.keys() - local.keys()),
+             "changed": changed}
+    return {k: {"count": len(v), "paths": v[:10]} for k, v in parts.items()}
+
+
+def dataset_root(config, reported, expected=None):
+    """只向用户配置的项目目录内同步，使用远端服务解析后的实际存储路径。"""
+    if not isinstance(reported, str) or not reported or (expected is not None and expected != reported):
+        raise RemoteError("远端数据目录已变化，请刷新数据集列表")
+    root = Path(reported)
+    project = Path(config["dir"])
+    if (not root.is_absolute() or not project.is_absolute() or project == Path("/") or
+            ".." in root.parts or project not in root.parents or any(ord(c) < 32 for c in reported)):
+        raise RemoteError("训练机数据目录必须位于指定的项目工作目录内")
+    return str(root)
+
+
+def _remote_files(config, command, *args):
+    program = (WEB / "dataset_files.py").read_text(encoding="utf-8")
+    script = shlex.join(["python3", "-c", program, command, config["dir"], *args])
+    result = subprocess.run([*ssh_base(config), "--", config["ssh"], script],
+                            capture_output=True, text=True, timeout=600)
+    if result.returncode:
+        raise RemoteError(result.stderr.strip() or "训练机数据集操作失败")
+    return json.loads(result.stdout)
 
 
 def remote_manifest(config, folder):
-    script = (f"cd {shlex.quote(folder)} 2>/dev/null || exit 3; "
-              "find . -type f ! -name .DS_Store ! -name '._*' -print0 | sort -z | xargs -0 -r sha256sum")
-    result = subprocess.run([*ssh_base(config), "--", config["ssh"], script],
-                            capture_output=True, text=True, timeout=600)
-    if result.returncode == 3:
-        return None
-    if result.returncode:
-        raise RemoteError(result.stderr.strip() or "无法读取训练机上的数据集")
-    rows = {}
-    for line in result.stdout.splitlines():
-        digest, name = line.split(maxsplit=1)
-        rows[name.strip()] = digest
-    return rows
+    return _remote_files(config, "inspect", folder)
 
 
 class Counter:
@@ -237,72 +253,84 @@ def sync_status(name):
         return dict(state) if state else None
 
 
-def start_sync(source, name):
-    """后台把本机数据集打包传到训练机，逐个文件核对 SHA-256 后再放到 datasets/ 下。"""
+def start_sync(source, name, *, verify_only=False, expected_root=None):
+    """后台把本机数据集打包传到训练机，逐个文件核对 SHA-256 后再发布到服务实际使用的目录。"""
     config = settings()
     if not config["configured"]:
         raise RemoteError("先填写训练机连接")
+    if name in ("", ".", "..") or Path(name).name != name or any(ord(c) < 32 for c in name):
+        raise RemoteError("无效的数据集名称")
+    remote_root = dataset_root(config, overview().get("datasets_path"), expected_root)
     with LOCK:
+        if settings() != config:
+            raise RemoteError("连接发生变化，请刷新后重试")
         state = SYNC.get(name)
         if state and state["state"] == "running":
             return dict(state)
-        files = [p for p in source.rglob("*") if p.is_file() and p.name not in SKIP and not p.name.startswith("._")]
+        paths = list(files(source))
         state = {"name": name, "state": "running", "phase": "检查训练机", "sent": 0,
-                 "total": sum(p.stat().st_size for p in files), "files": len(files),
-                 "started": time.time(), "error": None, "target": f"{config['ssh']}:{config['dir']}/datasets/{name}"}
+                 "total": sum(p.stat().st_size for p in paths), "files": len(paths),
+                 "started": time.time(), "error": None, "target": f"{remote_root}/{name}",
+                 "verify_only": verify_only, "root": remote_root}
         SYNC[name] = state
     Thread(target=_sync, args=(config, source, name, state), daemon=True).start()
     return dict(state)
 
 
 def _sync(config, source, name, state):
-    remote_root = f"{config['dir']}/datasets"
-    target = f"{remote_root}/{name}"
-    staging = f"{remote_root}/.sync-{name}-{os.getpid()}"
+    remote_root, target = state["root"], state["target"]
+    staging = f"{remote_root}/.sync-{secrets.token_hex(16)}"
+    uploading = False
     try:
         local = manifest(source)
+        if not local:
+            raise RemoteError("本机数据集为空")
+        state["sha256"] = digest_manifest(local)
         existing = remote_manifest(config, target)
         if existing is not None:
             if existing != local:
-                raise RemoteError("训练机已有同名数据集，内容和本机不同。请换名导出或在训练机上手工处理。")
+                state.update(state="conflict", phase="同名文件内容不同", diff=diff_manifest(local, existing),
+                             ended=time.time())
+                return
             state.update(state="done", phase="训练机已有相同的数据集", sent=state["total"], ended=time.time())
             return
+        if state.get("verify_only"):
+            state.update(state="missing", phase="远端没有此数据集", ended=time.time())
+            return
         state["phase"] = "传输"
-        remote = (f"set -e; mkdir -p {shlex.quote(remote_root)}; rm -rf {shlex.quote(staging)}; "
+        uploading = True
+        remote = (f"set -e; mkdir -p {shlex.quote(remote_root)}; "
                   f"mkdir {shlex.quote(staging)}; tar -xf - -C {shlex.quote(staging)}")
         process = subprocess.Popen([*ssh_base(config), "--", config["ssh"], remote],
                                    stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         try:
-            with tarfile.open(fileobj=Counter(process.stdin, state), mode="w|", format=tarfile.PAX_FORMAT) as archive:
-                for path in sorted(source.rglob("*")):
-                    if path.name in SKIP or path.name.startswith("._"):
-                        continue
-                    info = archive.gettarinfo(path, arcname=f"{name}/{path.relative_to(source).as_posix()}")
-                    info.uid = info.gid = 0
-                    info.uname = info.gname = ""
-                    if info.isfile():
+            with process.stdin:
+                with tarfile.open(fileobj=Counter(process.stdin, state), mode="w|",
+                                  format=tarfile.PAX_FORMAT, dereference=True) as archive:
+                    for path in files(source):
+                        info = archive.gettarinfo(path, arcname=f"{name}/{path.relative_to(source).as_posix()}")
+                        info.uid = info.gid = 0
+                        info.uname = info.gname = ""
                         with path.open("rb") as stream:
                             archive.addfile(info, stream)
-                    elif info.isdir():
-                        archive.addfile(info)
-            process.stdin.close()
-        except BrokenPipeError:
-            pass
-        code = process.wait(timeout=600)
+            code = process.wait(timeout=600)
+        except BaseException:
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+            raise
         if code:
             raise RemoteError("传输失败：" + process.stderr.read().decode(errors="replace").strip())
         state["phase"] = "核对 SHA-256"
         received = remote_manifest(config, f"{staging}/{name}")
         if received != local:
             raise RemoteError("训练机收到的文件与本机校验值不一致，已丢弃")
-        move = (f"set -e; test ! -e {shlex.quote(target)}; mv {shlex.quote(staging + '/' + name)} {shlex.quote(target)}; "
-                f"rmdir {shlex.quote(staging)}")
-        result = subprocess.run([*ssh_base(config), "--", config["ssh"], move], capture_output=True, text=True, timeout=60)
-        if result.returncode:
-            raise RemoteError("训练机上已出现同名数据集，未覆盖")
+        _remote_files(config, "publish", target, staging)
         CACHE.pop("overview", None)
         state.update(state="done", phase=f"已同步，{len(local)} 个文件 SHA-256 一致", ended=time.time())
     except Exception as exc:  # 后台线程把原因留给页面显示
-        subprocess.run([*ssh_base(config), "--", config["ssh"], f"rm -rf {shlex.quote(staging)}"],
-                       capture_output=True, timeout=60, check=False)
+        if uploading:
+            with suppress(OSError, subprocess.SubprocessError):
+                subprocess.run([*ssh_base(config), "--", config["ssh"], f"rm -rf -- {shlex.quote(staging)}"],
+                               capture_output=True, timeout=60, check=False)
         state.update(state="failed", error=str(exc) or type(exc).__name__, ended=time.time())

@@ -8,7 +8,7 @@ import time
 
 from web import episodes, live, robot_ssh, training_remote, training_view
 
-STATUS = {"running": "运行中", "finished": "已完成", "failed": "失败", "stopped": "已停止", "lost": "中断"}
+STATUS = {"queued": "排队中", "preparing": "准备中", "stopping": "停止中", "running": "运行中", "finished": "已完成", "failed": "失败", "stopped": "已停止", "lost": "中断"}
 ROBOT_BAGS = {"at": 0, "key": None, "value": None, "error": None}
 REMOTE_JOB = {}
 
@@ -125,10 +125,15 @@ def collect(cfg, datasets, local_jobs):
     if remote:
         remote_names = {d["name"] for d in remote["datasets"]}
         local_names = {d["name"] for d in v3 + v21}
-        missing = sorted(local_names - remote_names)
-        steps.append(step("sync", "同步到训练机", "active" if missing else "done" if local_names else "todo",
-                          f"训练机有 {len(remote_names)} 个数据集。" + (f"本机还有 {len(missing)} 个未同步。" if missing else ""),
-                          "datasets", "同步数据集"))
+        verified = set()
+        for name in remote_names & local_names:
+            sync = training_remote.sync_status(name) or {}
+            if sync.get("state") == "done" and sync.get("root") == remote.get("datasets_path"):
+                verified.add(name)
+        steps.append(step("sync", "同步到训练机", "active" if local_names - verified else "done" if local_names else "todo",
+                          f"本轮已核对 {len(verified)} 个，同名待核对 {len(local_names & remote_names - verified)} 个，"
+                          f"待同步 {len(local_names - remote_names)} 个。",
+                          "datasets", "核对数据集"))
         jobs = remote["jobs"]
         gpus = "；".join(format_gpu(line) for line in remote["env"]["gpus"])
     else:
@@ -137,9 +142,9 @@ def collect(cfg, datasets, local_jobs):
         jobs = local_jobs
         gpus = ""
     trained = [job for job in jobs if job["template"] != "selftest"]
-    running = [job for job in trained if job["status"] == "running"]
+    running = [job for job in trained if job["status"] in ("running", "queued", "preparing", "stopping")]
     if running:
-        steps.append(step("train", "训练", "active", f"{running[0]['label']} 运行中（{running[0]['id']}）。", "jobs", "查看任务"))
+        steps.append(step("train", "训练", "active", f"{running[0]['label']} {STATUS[running[0]['status']]}（{running[0]['id']}）。", "jobs", "查看任务"))
     elif trained:
         last = trained[0]
         state = {"finished": "done", "failed": "error", "lost": "error"}.get(last["status"], "todo")
@@ -161,7 +166,13 @@ def collect(cfg, datasets, local_jobs):
             if summary["latest_loss"] is not None:
                 text += f"，loss {summary['latest_loss']:.3f}"
             if evaluation:
-                text += "，离线推理平均误差 " + "、".join(f"{k} {v:.3f}" for k, v in evaluation["mean"].items())
+                valid = evaluation["valid_windows"]
+                text += f"，离线推理有效窗口 {valid}/{len(evaluation['rows'])}"
+                if valid:
+                    text += "，平均误差 " + "、".join(
+                        f"{k} {v:.3f}" for k, v in evaluation["mean"].items() if v is not None)
+                else:
+                    text += "，无有效结果"
             text += "。" if detail.get("checkpoint") else "，没有找到检查点。"
             steps.append(step("result", "结果", "done" if detail.get("checkpoint") else "error", text, "jobs", "查看结果"))
             result = {"job": finished[0]["id"], "checkpoint": detail.get("checkpoint")}

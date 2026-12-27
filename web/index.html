@@ -3,20 +3,25 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="/appearance.js"></script>
 <link rel="modulepreload" href="/assets/three/viewer.min.js">
 <title>工作台 · Robot Harness</title>
 <link rel="stylesheet" href="/workbench.css">
+<link rel="stylesheet" href="/overview.css">
 <link rel="stylesheet" href="/live-panel.css">
 <link rel="stylesheet" href="/data-panel.css">
 <link rel="stylesheet" href="/task-panel.css">
 <link rel="stylesheet" href="/workflow-panel.css">
+<link rel="stylesheet" href="/experiments.css">
 </head>
 <body>
 <div class="app">
 <a class="skip-link" href="#workspace-content">跳到当前内容</a>
 <header class="sidebar" id="workspace-nav">
   <div class="brand">
-    <span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="/icons.svg#orbit"/></svg></span>
+    <svg class="brand-mark" aria-hidden="true" viewBox="0 0 40 40">
+      <path fill="currentColor" d="m4 10 16-9 16 9-7 4-9-5-9 5v12l-7 4zm10 6 6-3.5 6 3.5-6 3.5zm0 7 7 4v4l8-5V17l7-4v17l-16 9-6-3.5z"/>
+    </svg>
     <h1>Robot Harness<small>夸父具身训练台</small></h1>
     <button type="button" class="icon-button mobile-only" id="nav-close" aria-label="收起导航"><svg class="icon" aria-hidden="true"><use href="/icons.svg#x"/></svg></button>
   </div>
@@ -33,6 +38,7 @@
     <span class="nav-label" aria-hidden="true">模型训练</span>
     <button id="tab-train" type="button" role="tab" data-tab="train" aria-controls="train" aria-selected="false" title="新建训练"><svg class="icon" aria-hidden="true"><use href="/icons.svg#plus"/></svg><span>新建训练</span></button>
     <button id="tab-jobs" type="button" role="tab" data-tab="jobs" aria-controls="jobs" aria-selected="false" title="训练任务"><svg class="icon" aria-hidden="true"><use href="/icons.svg#list-checks"/></svg><span>训练任务</span></button>
+    <button id="tab-experiments" type="button" role="tab" data-tab="experiments" aria-controls="experiments" aria-selected="false" title="实验室"><svg class="icon" aria-hidden="true"><use href="/icons.svg#activity"/></svg><span>实验室</span></button>
   </nav>
   <div class="nav-footer">
     <button id="env-open" type="button" title="本机环境与存储"><svg class="icon" aria-hidden="true"><use href="/icons.svg#settings-2"/></svg><span>环境与存储</span></button>
@@ -44,54 +50,63 @@
 <div class="topline">
   <div class="location">
     <button id="nav-open" type="button" class="icon-button mobile-only" aria-expanded="false" aria-controls="workspace-nav" aria-label="打开导航"><svg class="icon" aria-hidden="true"><use href="/icons.svg#menu"/></svg></button>
-    <span class="location-home">夸父 4 Pro</span><svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron-right"/></svg><strong id="page-location">工作台</strong>
+    <button id="nav-collapse" type="button" class="icon-button" aria-controls="workspace-nav" aria-expanded="true" aria-label="折叠导航"><svg class="icon" aria-hidden="true"><use href="/icons.svg#panel-left"/></svg></button>
+    <span class="location-home">Kuavo 4 Pro</span><svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron-right"/></svg><strong id="page-location">工作台</strong>
   </div>
-  <div class="flex items-center gap-4 service-group">
+  <div class="service-group">
+    <button id="switch-open" type="button" aria-label="快速查找" aria-haspopup="dialog" aria-controls="switch-dialog">
+      <svg class="icon" aria-hidden="true"><use href="/icons.svg#search"/></svg><span>快速查找</span><kbd id="switch-key">⌘ K</kbd>
+    </button>
     <span id="preview-flag" hidden title="示例数据，不连接机器人，不提交训练">隔离预览<span> · 示例数据</span></span>
     <span class="connection" id="service-state" role="status">正在连接本地服务</span>
+    <button class="icon-button" type="button" id="appearance-toggle" popovertarget="appearance" aria-label="选择外观">
+      <svg class="icon" aria-hidden="true"><use href="/icons.svg#day"/></svg><svg class="icon" aria-hidden="true"><use href="/icons.svg#night"/></svg>
+    </button>
+    <div id="appearance" popover aria-label="外观" role="group">
+      <button type="button" data-mode="light"><svg class="icon" aria-hidden="true"><use href="/icons.svg#day"/></svg>浅色模式</button>
+      <button type="button" data-mode="dark"><svg class="icon" aria-hidden="true"><use href="/icons.svg#night"/></svg>深色模式</button>
+      <button type="button" data-mode="system"><svg class="icon" aria-hidden="true"><use href="/icons.svg#monitor"/></svg>跟随系统</button>
+    </div>
     <button class="icon-button" type="button" id="refresh-page" title="刷新工作台" aria-label="刷新工作台"><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh-cw"/></svg></button>
   </div>
 </div>
+<dialog class="operator-dialog" id="switch-dialog" aria-label="快速查找">
+  <div class="switch-bar">
+    <svg class="icon" aria-hidden="true"><use href="/icons.svg#search"/></svg>
+    <input id="switch-query" type="search" role="combobox" aria-label="查找页面与本机项目" aria-expanded="true" aria-controls="switch-list" aria-autocomplete="list" placeholder="查找页面、录制、数据集或训练任务" autocomplete="off" autofocus>
+    <button type="button" id="switch-close" aria-label="关闭查找"><svg class="icon" aria-hidden="true"><use href="/icons.svg#x"/></svg></button>
+  </div>
+  <div id="switch-list" role="listbox" aria-label="查找结果"></div>
+  <div class="switch-bottom"><span id="switch-total" role="status"></span><span>↑ ↓ 选择　↵ 打开　Esc 关闭</span></div>
+</dialog>
 <main id="workspace-content" tabindex="-1">
   <p class="err" id="fatal" hidden></p>
 
   <section id="overview">
     <div class="page-heading">
-      <div><h2>工作台</h2><p>从一条任务指令开始，或继续处理上次的录制。</p></div>
-      <button class="ghost" type="button" data-open-tab="live"><svg class="icon" aria-hidden="true"><use href="/icons.svg#video"/></svg> 手动采集</button>
+      <div class="desk-title"><h2>工作台</h2><time id="desk-date"></time></div>
+      <div class="row">
+        <button class="ghost" type="button" data-open-tab="workflow"><svg class="icon" aria-hidden="true"><use href="/icons.svg#workflow"/></svg> 工作流编排</button>
+        <button class="act" type="button" data-open-tab="live"><svg class="icon" aria-hidden="true"><use href="/icons.svg#video"/></svg> 手动采集</button>
+      </div>
     </div>
     <div class="desk-layout">
-      <form class="card task-composer" id="quick-task">
-        <div class="flex items-center justify-between gap-3">
-          <h3><label for="quick-prompt">新建自主任务</label></h3>
-          <button type="button" class="text-link" id="quick-records">任务记录 <svg class="icon" aria-hidden="true"><use href="/icons.svg#arrow-up-right"/></svg></button>
-        </div>
-        <div class="composer-input">
-          <textarea id="quick-prompt" maxlength="1500" rows="3" required placeholder="例如，把桌上的橙色泡棉方块放进纸盒"></textarea>
-          <div class="flex items-center justify-between gap-2">
-            <span class="inline-flex items-center gap-2"><svg class="icon" aria-hidden="true"><use href="/icons.svg#hand"/></svg> 双臂自动选择</span>
-            <output id="prompt-size" for="quick-prompt" aria-live="off">0 / 1500</output>
-          </div>
-        </div>
-        <div class="task-examples flex flex-wrap items-center gap-2" role="group" aria-label="填入示例任务">
-          <span>试试</span>
-          <button type="button" data-example="把桌上的橙色泡棉方块放进纸盒"><svg class="icon" aria-hidden="true"><use href="/icons.svg#box"/></svg> 方块入盒</button>
-          <button type="button" data-example="抓起桌上的水瓶，再平稳放回原处">抓取水瓶</button>
-          <button type="button" data-example="把桌上平铺的 T 恤向内对折">折叠衣物</button>
-        </div>
-        <div class="composer-end">
-          <p id="quick-note"><svg class="icon" aria-hidden="true"><use href="/icons.svg#shield-check"/></svg> 下一步检查现场与计划，不会启动动作</p>
-          <button class="act" type="submit">检查任务 <svg class="icon" aria-hidden="true"><use href="/icons.svg#arrow-right"/></svg></button>
-        </div>
-        <p id="quick-error" class="err" role="alert" hidden></p>
-      </form>
       <div class="instrument">
         <div class="robot-stage pose-stage">
-          <img src="/assets/kuavo-4-pro.png" alt="夸父机器人参考外观" onerror="this.remove()">
-          <canvas aria-label="机器人关节姿态示意" hidden></canvas>
-          <h3>Kuavo 4 Pro</h3>
-          <output class="pose-status">等待关节反馈</output>
-          <button type="button" class="open-device" data-open-tab="live" aria-label="查看设备现场"><svg class="icon" aria-hidden="true"><use href="/icons.svg#arrow-up-right"/></svg></button>
+          <span class="instrument-axis" aria-hidden="true"></span>
+          <span class="instrument-rings" aria-hidden="true"></span>
+          <img data-fallback="/assets/kuavo-4-pro.png" alt="夸父机器人参考外观" hidden>
+          <canvas aria-label="机器人关节姿态示意，拖动旋转" hidden></canvas>
+          <div class="device-caption">
+            <span class="device-label" aria-hidden="true">ROBOT VIEW</span>
+            <h3>Kuavo 4 Pro</h3>
+            <output class="pose-status">载入模型中</output>
+          </div>
+          <button type="button" class="open-device" data-open-tab="live" aria-label="查看设备现场" title="查看设备现场"><svg class="icon" aria-hidden="true"><use href="/icons.svg#arrow-up-right"/></svg></button>
+          <div class="pose-tools" role="group" aria-label="模型视角" hidden>
+            <button type="button" data-pose-view="reset" title="重置视角" aria-label="重置视角"><svg class="icon" aria-hidden="true"><use href="/icons.svg#rotate-ccw"/></svg></button>
+            <button type="button" data-pose-view="full" title="切换全身视图" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#scan"/></svg><span>全身</span></button>
+          </div>
         </div>
         <div class="device-cams">
           <button type="button" data-camera-target="head_cam_h"><svg class="icon" aria-hidden="true"><use href="/icons.svg#camera"/></svg> 头部</button>
@@ -99,29 +114,70 @@
           <button type="button" data-camera-target="wrist_cam_l"><svg class="icon" aria-hidden="true"><use href="/icons.svg#camera"/></svg> 右腕</button>
         </div>
       </div>
-    </div>
-    <div class="desk-lower">
+      <form class="card task-composer" id="quick-task">
+        <div class="desk-head">
+          <h3><span class="task-glyph"><svg class="icon" aria-hidden="true"><use href="/icons.svg#orbit"/></svg></span><label for="quick-prompt">新建自主任务</label></h3>
+          <button type="button" class="text-link" id="quick-records">任务记录 <svg class="icon" aria-hidden="true"><use href="/icons.svg#arrow-up-right"/></svg></button>
+        </div>
+        <div class="composer-input">
+          <textarea id="quick-prompt" maxlength="1500" rows="3" required placeholder="描述你希望机器人完成的任务…"></textarea>
+          <div>
+            <span><svg class="icon" aria-hidden="true"><use href="/icons.svg#hand"/></svg> 双臂自动选择</span>
+            <output id="prompt-size" for="quick-prompt" aria-live="off">0 / 1500</output>
+          </div>
+        </div>
+        <div class="task-examples" role="group" aria-label="填入示例任务">
+          <button type="button" data-example="把桌上的橙色泡棉方块放进纸盒"><svg class="icon" aria-hidden="true"><use href="/icons.svg#box"/></svg> 方块入盒</button>
+          <button type="button" data-example="抓起桌上的水瓶，再平稳放回原处"><svg class="icon" aria-hidden="true"><use href="/icons.svg#flask"/></svg> 抓取水瓶</button>
+          <button type="button" data-example="把桌上平铺的 T 恤向内对折"><svg class="icon" aria-hidden="true"><use href="/icons.svg#shirt"/></svg> 折叠衣物</button>
+        </div>
+        <div class="composer-end">
+          <p id="quick-note"><svg class="icon" aria-hidden="true"><use href="/icons.svg#shield-check"/></svg> 仅检查任务，不启动动作</p>
+          <button class="act" type="submit">检查任务 <svg class="icon" aria-hidden="true"><use href="/icons.svg#arrow-right"/></svg></button>
+        </div>
+        <p id="quick-error" class="err" role="alert" hidden></p>
+      </form>
       <div class="card flow-panel">
-        <div class="flow-head">
-          <h3>采集与训练流程</h3>
+        <div class="desk-head">
+          <h3>采集与训练流程 <small id="flow-count"></small></h3>
           <button class="text-link" type="button" id="flow-toggle" aria-expanded="false" aria-controls="flow">全部步骤 <svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron-down"/></svg></button>
         </div>
+        <ol id="flow-track" aria-label="主要环节"></ol>
         <div class="flow-current" id="flow-current">
           <p id="flow-status" role="status">正在读取各环节状态…</p>
-          <button class="act" id="flow-continue" type="button" hidden></button>
+          <button class="ghost" id="flow-continue" type="button" hidden></button>
         </div>
-        <ol id="flow-track" aria-label="主要环节"></ol>
         <ol id="flow" aria-label="从连接机器人到训练结果的完整步骤" hidden></ol>
       </div>
       <div class="card desk-stats">
-        <h3>本机概况</h3>
-        <button type="button" data-open-tab="datasets"><svg class="icon" aria-hidden="true"><use href="/icons.svg#database"/></svg> 数据集 <strong id="dataset-count">—</strong><svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron-right"/></svg></button>
-        <button type="button" data-open-tab="jobs"><svg class="icon" aria-hidden="true"><use href="/icons.svg#list-checks"/></svg> 训练任务 <strong id="job-count">—</strong><svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron-right"/></svg></button>
-        <button type="button" data-open-tab="jobs"><svg class="icon" aria-hidden="true"><use href="/icons.svg#activity"/></svg> 运行中 <strong id="running-count">—</strong><svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron-right"/></svg></button>
+        <div class="desk-head">
+          <h3>本机概况</h3>
+          <button type="button" class="text-link" id="overview-storage"><svg class="icon" aria-hidden="true"><use href="/icons.svg#hard-drive"/></svg> 存储</button>
+        </div>
+        <div class="stat-numbers">
+          <button type="button" data-open-tab="recordings"><span><svg class="icon" aria-hidden="true"><use href="/icons.svg#clapperboard"/></svg> 录制</span><strong id="episode-count">—</strong></button>
+          <button type="button" data-open-tab="datasets"><span><svg class="icon" aria-hidden="true"><use href="/icons.svg#database"/></svg> 数据集</span><strong id="dataset-count">—</strong></button>
+          <button type="button" data-local-jobs="all"><span><svg class="icon" aria-hidden="true"><use href="/icons.svg#list-checks"/></svg> 训练任务</span><strong id="job-count">—</strong></button>
+          <button type="button" data-local-jobs="running"><span><svg class="icon" aria-hidden="true"><use href="/icons.svg#activity"/></svg> 运行中</span><strong id="running-count">—</strong></button>
+        </div>
+        <div class="review-summary">
+          <div><span id="review-total">正在读取录制…</span><button type="button" class="text-link" id="review-next" hidden></button></div>
+          <div id="review-bar" aria-hidden="true"><span></span><span></span></div>
+          <div id="review-key"></div>
+        </div>
       </div>
     </div>
-
-
+    <div class="card recents">
+      <div class="desk-head">
+        <h3>最近活动</h3>
+        <div class="recent-scope" role="group" aria-label="显示最近活动">
+          <button type="button" data-recent="recordings" aria-pressed="true">录制</button>
+          <button type="button" data-recent="jobs" aria-pressed="false">训练</button>
+        </div>
+        <button class="text-link" id="recent-open" type="button">查看全部 <svg class="icon" aria-hidden="true"><use href="/icons.svg#arrow-up-right"/></svg></button>
+      </div>
+      <div id="recent-list"></div>
+    </div>
   </section>
 
   <section id="live" hidden aria-labelledby="live-title">
@@ -156,19 +212,19 @@
       <p id="robot-connection-status" class="robot-message" role="status">支持本机 SSH 密钥或永久保存密码。密码仅存于本机 0600 忽略文件，不进 Git。首次连接新 IP 自动登记主机公钥。</p>
     </div>
     <dl class="card live-health" aria-label="连接诊断与机器人状态">
-      <div><dt>SSH 连接</dt><dd id="diag-ssh">等待连接</dd></div>
-      <div><dt>ROS 主节点</dt><dd id="diag-ros">等待连接</dd></div>
-      <div><dt>关节反馈</dt><dd id="diag-joints">等待数据</dd></div>
-      <div><dt>硬件就绪标志</dt><dd id="live-ready">等待数据</dd></div>
-      <div><dt>手臂模式</dt><dd id="live-mode">等待数据</dd></div>
-      <div><dt>电机故障</dt><dd id="live-faults">等待数据</dd></div>
+      <div><dt><svg class="icon" aria-hidden="true"><use href="/icons.svg#cable"/></svg>SSH 连接</dt><dd id="diag-ssh">等待连接</dd></div>
+      <div><dt><svg class="icon" aria-hidden="true"><use href="/icons.svg#server"/></svg>ROS 主节点</dt><dd id="diag-ros">等待连接</dd></div>
+      <div><dt><svg class="icon" aria-hidden="true"><use href="/icons.svg#activity"/></svg>关节反馈</dt><dd id="diag-joints">等待数据</dd></div>
+      <div><dt><svg class="icon" aria-hidden="true"><use href="/icons.svg#circle-check"/></svg>硬件就绪标志</dt><dd id="live-ready">等待数据</dd></div>
+      <div><dt><svg class="icon" aria-hidden="true"><use href="/icons.svg#hand"/></svg>手臂模式</dt><dd id="live-mode">等待数据</dd></div>
+      <div><dt><svg class="icon" aria-hidden="true"><use href="/icons.svg#shield-check"/></svg>电机故障</dt><dd id="live-faults">等待数据</dd></div>
     </dl>
     <div class="robot-panel">
       <div class="card live-pose">
         <div class="robot-stage pose-stage" role="group" aria-label="三维姿态与视角">
           <canvas aria-label="Kuavo 4 Pro 三维姿态" hidden></canvas>
           <output class="pose-status">正在加载 3D 模型…</output>
-          <span class="live-model-label">Kuavo 4 Pro</span>
+          <span class="live-model-label">KUAVO 4 PRO</span>
           <div class="pose-tools" role="group" aria-label="三维视角" hidden>
             <button type="button" data-pose-view="front">正面</button>
             <button type="button" data-pose-view="side">侧面</button>
@@ -185,7 +241,7 @@
       <div class="card robot-controls" id="robot-controls">
         <div id="robot-actions">
           <div class="live-toolbar">
-            <h3>现场操作</h3>
+            <h3><svg class="icon" aria-hidden="true"><use href="/icons.svg#sliders-horizontal"/></svg> 现场操作</h3>
             <div class="row">
               <button class="ghost" type="button" data-robot-action="status" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#scan"/></svg> 检查状态</button>
               <button class="ghost live-stop" type="button" data-robot-action="stop-vr" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#power"/></svg> 关闭 VR</button>
@@ -241,45 +297,54 @@
         </div>
       </div>
       <div class="camera-grid" id="live-cameras">
-        <figure data-camera="head_cam_h">
+        <figure data-camera="head_cam_h" data-index="01">
           <div class="camera-image live-camera" id="preview-head_cam_h"><svg class="icon" aria-hidden="true"><use href="/icons.svg#video-off"/></svg> <span>预览已关闭</span></div>
           <figcaption>
             <div><span>头部相机</span><small id="diag-head_cam_h">预览关闭</small><small class="camera-timing"></small></div>
             <button class="ghost camera-toggle" type="button" aria-label="头部相机预览" aria-controls="preview-head_cam_h" aria-pressed="false">打开</button>
+            <button class="camera-enlarge icon-button" type="button" title="放大画面" aria-label="放大头部相机" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#zoom-in"/></svg></button>
           </figcaption>
         </figure>
-        <figure data-camera="wrist_cam_r">
+        <figure data-camera="wrist_cam_r" data-index="02">
           <div class="camera-image live-camera" id="preview-wrist_cam_r"><svg class="icon" aria-hidden="true"><use href="/icons.svg#video-off"/></svg> <span>预览已关闭</span></div>
           <figcaption>
             <div><span>左腕相机</span> <em>ROS 右路</em><small id="diag-wrist_cam_r">预览关闭</small><small class="camera-timing"></small></div>
             <button class="ghost camera-toggle" type="button" aria-label="物理左腕相机预览，ROS 右路" aria-controls="preview-wrist_cam_r" aria-pressed="false">打开</button>
+            <button class="camera-enlarge icon-button" type="button" title="放大画面" aria-label="放大左腕相机" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#zoom-in"/></svg></button>
           </figcaption>
         </figure>
-        <figure data-camera="wrist_cam_l">
+        <figure data-camera="wrist_cam_l" data-index="03">
           <div class="camera-image live-camera" id="preview-wrist_cam_l"><svg class="icon" aria-hidden="true"><use href="/icons.svg#video-off"/></svg> <span>预览已关闭</span></div>
           <figcaption>
             <div><span>右腕相机</span> <em>ROS 左路</em><small id="diag-wrist_cam_l">预览关闭</small><small class="camera-timing"></small></div>
             <button class="ghost camera-toggle" type="button" aria-label="物理右腕相机预览，ROS 左路" aria-controls="preview-wrist_cam_l" aria-pressed="false">打开</button>
+            <button class="camera-enlarge icon-button" type="button" title="放大画面" aria-label="放大右腕相机" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#zoom-in"/></svg></button>
           </figcaption>
         </figure>
       </div>
     </div>
-    <div class="card live-telemetry">
-      <h3><svg class="icon" aria-hidden="true"><use href="/icons.svg#activity"/></svg> 关节与指令</h3>
+    <dialog class="live-enlarged" aria-labelledby="live-enlarged-title" id="live-enlarged">
+      <div><strong id="live-enlarged-title"></strong><span id="live-enlarged-time"></span>
+        <button class="icon-button" type="button" id="live-enlarged-close" aria-label="关闭放大画面"><svg class="icon" aria-hidden="true"><use href="/icons.svg#x"/></svg></button>
+      </div>
+      <div id="live-enlarged-frame" class="camera-image"></div>
+    </dialog>
+    <details class="card live-telemetry" open>
+      <summary><svg class="icon" aria-hidden="true"><use href="/icons.svg#activity"/></svg> 关节与指令 <small>原始通道 · 条长按组内最大绝对值缩放</small></summary>
       <div class="live-grid">
         <div><h4>关节反馈 <span>rad</span></h4><output id="live-joints" aria-live="off">等待数据</output></div>
         <div><h4>手臂目标角 <span>°</span></h4><output id="live-arm-command" aria-live="off">等待数据</output></div>
         <div><h4>灵巧手反馈</h4><output id="live-hands" aria-live="off">等待数据</output></div>
         <div><h4>灵巧手指令</h4><output id="live-hand-command" aria-live="off">等待数据</output></div>
       </div>
-    </div>
+    </details>
   </section>
 
   <section id="recordings" hidden aria-labelledby="recordings-heading">
     <div class="page-heading">
       <div><h2 id="recordings-heading">录制与回放</h2><p>同步查看三路相机和关节动作，逐条复核抓取结果。</p></div>
       <div class="row">
-        <button type="button" class="ghost" id="recording-refresh"><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh-cw"/></svg>刷新</button>
+        <button type="button" class="ghost" id="recording-refresh" aria-label="刷新录制"><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh-cw"/></svg><span>刷新</span></button>
         <button type="button" class="act" id="recording-import" aria-controls="recording-tools" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#download"/></svg>下载与导入</button>
       </div>
     </div>
@@ -337,7 +402,7 @@
     <div class="recording-workspace">
       <aside class="card recording-sidebar" aria-label="复核队列">
         <div class="recording-sidebar-head">
-          <h3>复核队列 <small id="recording-count"></small></h3>
+          <h3><svg class="icon" aria-hidden="true"><use href="/icons.svg#clapperboard"/></svg>复核队列 <small id="recording-count"></small></h3>
           <span id="review-progress-label"></span>
         </div>
         <progress id="review-progress" value="0" max="1" aria-label="当前筛选结果的复核进度"></progress>
@@ -345,8 +410,17 @@
         <p id="recording-empty" hidden>暂无已导入的录制。</p>
         <button id="review-reset" class="ghost" type="button" hidden>清除筛选</button>
         <button id="review-remaining" class="ghost" type="button"><svg class="icon" aria-hidden="true"><use href="/icons.svg#list-checks"/></svg>复核下一条待处理录制</button>
-        <p class="recording-keys">↑ ↓ 切换录制　← → 逐帧　空格 播放<br>1 标记成功　2 标记失败</p>
+        <div class="recording-keys" aria-label="回放快捷键">
+          <span><kbd>↑</kbd><kbd>↓</kbd> 切换</span><span><kbd>←</kbd><kbd>→</kbd> 逐帧</span>
+          <span><kbd>1</kbd> 成功</span><span><kbd>2</kbd> 失败</span><span><kbd>空格</kbd> 播放</span>
+        </div>
       </aside>
+      <div class="card data-empty" id="recording-blank" hidden>
+        <div class="data-mark"><svg class="icon" aria-hidden="true"><use href="/icons.svg#video"/></svg></div>
+        <h3>还没有选中录制</h3>
+        <p>从复核队列选择录制，查看同步画面、手指和手臂动作。</p>
+        <button type="button" class="ghost" id="recording-blank-action">下载与导入</button>
+      </div>
       <article class="card recording-player" id="recording-player" hidden>
         <div class="recording-head">
           <div class="recording-head-text">
@@ -365,9 +439,21 @@
         <p id="frame-status" role="status" hidden></p>
         <div id="recording-media" hidden>
           <div class="camera-grid recording-cameras" id="recording-cameras"></div>
+          <div class="motion-rail">
+            <div class="motion-key">
+              <span>逐帧变化</span><span class="arm-key">手臂</span><span class="hand-key">手指</span>
+              <output id="recording-current" for="recording-position"></output>
+            </div>
+            <div id="recording-wave" title="两排分别表示各臂关节和手指相邻帧变化的最大值，各按本段峰值缩放。拖动可定位到对应帧。">
+              <canvas id="motion-plot" aria-hidden="true"></canvas>
+              <i id="motion-cursor" aria-hidden="true"></i>
+              <input id="recording-position" type="range" min="0" step="1" value="0" aria-label="回放进度">
+            </div>
+          </div>
           <div class="row playback">
+            <button class="ghost" id="recording-back-frame" type="button" title="上一帧（左方向键）" aria-label="上一帧"><svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron-left"/></svg></button>
             <button class="act" id="play-recording" type="button"><svg class="icon" aria-hidden="true"><use href="/icons.svg#play"/></svg><span>播放</span></button>
-            <input id="recording-position" type="range" min="0" step="1" value="0" aria-label="回放进度">
+            <button class="ghost" id="recording-ahead-frame" type="button" title="下一帧（右方向键）" aria-label="下一帧"><svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron-right"/></svg></button>
             <output id="recording-time" for="recording-position"></output>
             <select id="recording-speed" aria-label="播放速度">
               <option value=".25">0.25×</option><option value=".5">0.5×</option>
@@ -427,15 +513,30 @@
       <div><h2>数据集</h2><p>浏览本机已导出的演示，按需转换格式或同步到训练机。</p></div>
       <button class="act" type="button" data-open-tab="exports"><svg class="icon" aria-hidden="true"><use href="/icons.svg#file-output"/></svg>导出数据集</button>
     </div>
-    <div class="data-paths">
-      <p>本机目录 <code id="dsroot"></code></p>
-      <p id="sync-summary" role="status">正在读取训练机…</p>
+    <div class="card ds-overview">
+      <div id="ds-volume">
+        <div class="ds-volume-head">
+          <h3><svg class="icon" aria-hidden="true"><use href="/icons.svg#database"/></svg>本机数据规模</h3>
+          <small>含不同格式的副本</small>
+        </div>
+        <dl id="ds-totals"></dl>
+        <div class="ds-distribution" id="ds-distribution" aria-hidden="true"></div>
+        <div id="ds-legend" aria-label="按格式查看帧数"></div>
+      </div>
+      <div class="data-paths">
+        <div><svg class="icon" aria-hidden="true"><use href="/icons.svg#hard-drive"/></svg><div><h3>本机目录</h3><code id="dsroot"></code></div></div>
+        <div><svg class="icon" aria-hidden="true"><use href="/icons.svg#server"/></svg><div><h3>训练机同步 <span id="ds-verified" hidden></span></h3><p id="sync-summary" role="status">正在读取训练机…</p></div></div>
+      </div>
     </div>
     <div class="data-toolbar">
       <div class="row">
         <label class="data-picker">格式<select id="ds-format">
           <option value="all">全部格式</option><option value="v3.0">LeRobot v3</option>
           <option value="v2.1">GR00T v2.1</option><option value="other">其他格式</option>
+        </select></label>
+        <label class="data-picker">排序<select id="ds-sort">
+          <option value="default">默认顺序</option><option value="frames">帧数从多到少</option>
+          <option value="episodes">演示从多到少</option><option value="name">名称</option>
         </select></label>
         <output id="ds-count" for="ds-search ds-format"></output>
       </div>
@@ -451,7 +552,7 @@
     </div>
     <div class="data-export-layout">
       <div class="card export-config">
-        <h3>导出设置</h3>
+        <h3 class="data-head"><span class="data-mark"><svg class="icon" aria-hidden="true"><use href="/icons.svg#sliders-horizontal"/></svg></span>导出设置</h3>
       <form id="export-form">
         <label>目标格式<select id="export-format">
           <option value="lerobot-v3">LeRobot v3</option>
@@ -462,8 +563,8 @@
         <label>数据集名称<input id="export-name" type="text" maxlength="64" required pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,63}"></label>
         <p class="export-format-note">仅支持英文字母、数字、短横线和下划线。首位须为字母或数字，最多 64 个字符。</p>
         <p id="export-source-hint" hidden></p>
-        <div class="row">
-          <button class="act" id="export-submit" type="submit"><svg class="icon" aria-hidden="true"><use href="/icons.svg#download"/></svg>开始导出</button>
+        <div class="row export-actions">
+          <button class="act" id="export-submit" type="submit"><svg class="icon" aria-hidden="true"><use href="/icons.svg#file-output"/></svg><span>开始导出</span></button>
           <button class="ghost" id="export-show-datasets" type="button" hidden>查看数据集</button>
         </div>
       </form>
@@ -471,8 +572,18 @@
       <p id="export-error" class="err" role="alert" hidden></p>
       </div>
       <aside class="card export-summary">
-        <h3><svg class="icon" aria-hidden="true"><use href="/icons.svg#list-checks"/></svg>导出预检</h3>
+        <h3 class="data-head"><span class="data-mark"><svg class="icon" aria-hidden="true"><use href="/icons.svg#list-checks"/></svg></span>导出预检</h3>
+        <div class="export-flow">
+          <div><svg class="icon" aria-hidden="true"><use id="export-origin-icon" href="/icons.svg#video"/></svg>
+            <strong id="export-origin-title">录制</strong><small id="export-origin-meta"></small>
+          </div>
+          <svg class="icon" aria-hidden="true"><use href="/icons.svg#move-right"/></svg>
+          <div><svg class="icon" aria-hidden="true"><use href="/icons.svg#package"/></svg>
+            <strong id="export-output-title">LeRobot v3</strong><small id="export-output-meta"></small>
+          </div>
+        </div>
         <div id="export-preview" role="status"></div>
+        <button type="button" class="ghost" id="export-open-source" hidden>选择来源</button>
         <button class="ghost" id="export-review" type="button" hidden>回到这段录制复核<svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron-right"/></svg></button>
         <p id="export-preview-note"></p>
       </aside>
@@ -492,9 +603,9 @@
     </div>
     <div class="aspire-hero task-job-dock" id="aspire-job-dock" hidden><div><strong id="aspire-active-title"></strong><span>软件停止不能代替现场急停</span></div></div>
     <div class="aspire-viewtabs" role="tablist" aria-label="自主任务工具">
-      <button type="button" role="tab" id="aspire-tab-bench" data-aspire-view="bench" aria-controls="aspire-bench-view" aria-selected="true">任务工作台</button>
-      <button type="button" role="tab" id="aspire-tab-caltool" data-aspire-view="caltool" aria-controls="aspire-caltool-view" aria-selected="false">相机标定</button>
-      <button type="button" role="tab" id="aspire-tab-prompts" data-aspire-view="prompts" aria-controls="aspire-prompts-view" aria-selected="false">系统提示词</button>
+      <button type="button" role="tab" id="aspire-tab-bench" data-aspire-view="bench" aria-controls="aspire-bench-view" aria-selected="true"><svg class="icon" aria-hidden="true"><use href="/icons.svg#layout-dashboard"/></svg> 任务工作台</button>
+      <button type="button" role="tab" id="aspire-tab-caltool" data-aspire-view="caltool" aria-controls="aspire-caltool-view" aria-selected="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#crosshair"/></svg> 相机标定</button>
+      <button type="button" role="tab" id="aspire-tab-prompts" data-aspire-view="prompts" aria-controls="aspire-prompts-view" aria-selected="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#square-terminal"/></svg> 系统提示词</button>
     </div>
     <div id="aspire-bench-view" role="tabpanel" aria-labelledby="aspire-tab-bench">
       <div class="aspire-studio task-studio">
@@ -510,9 +621,10 @@
             </div>
             <div class="task-input">
               <textarea id="aspire-task-prompt" class="aspire-prompt" maxlength="1500" rows="3" aria-describedby="aspire-input-hint" placeholder="例如，把桌上的橙色泡棉方块放进敞口纸盒，确认方块留在盒内。"></textarea>
-              <div class="row task-input-meta"><span id="aspire-input-hint">Ctrl / ⌘ + Enter 预演</span><span id="aspire-char-count">0 / 1500</span></div>
+              <div class="row task-input-meta"><span id="aspire-input-hint"><kbd>Ctrl / ⌘</kbd> + <kbd>Enter</kbd> 预演</span><span id="aspire-char-count">0 / 1500</span></div>
             </div>
           </div>
+          <div class="task-example-title">选择示例填入指令</div>
           <div class="aspire-presets" id="aspire-presets" role="group" aria-label="填入任务示例"></div>
           <div class="aspire-form-row-3 task-fields">
             <label>规划方式
@@ -1037,7 +1149,7 @@
     <div class="page-heading">
       <div>
         <h2 id="workflow-heading">工作流编排</h2>
-        <p>Dify 风格可视化编排具身感知、多模型规划、3D Mesh ICP、人工闸门与安全闭环。</p>
+        <p>连接感知、规划和策略编译节点，逐步检查输入与输出。</p>
       </div>
       <span class="aspire-badge" id="wf-run-badge">空闲</span>
     </div>
@@ -1047,17 +1159,19 @@
         <select id="wf-select" aria-label="选择工作流或模板"></select>
         <input id="wf-name-input" type="text" maxlength="80" placeholder="工作流名称" aria-label="工作流名称">
         <button type="button" class="ghost" id="wf-btn-save"><svg class="icon" aria-hidden="true"><use href="/icons.svg#check"/></svg> 保存</button>
-        <button type="button" class="ghost" id="wf-btn-clone"><svg class="icon" aria-hidden="true"><use href="/icons.svg#copy"/></svg> 复制</button>
-        <button type="button" class="ghost" id="wf-btn-delete" disabled>删除</button>
-        <button type="button" class="ghost" id="wf-btn-layout">自动排版</button>
-        <button type="button" class="ghost" id="wf-btn-validate">校验</button>
+        <details class="wf-files">
+          <summary class="ghost" aria-label="更多文件操作" title="复制、导入、导出或删除"><svg class="icon" aria-hidden="true"><use href="/icons.svg#ellipsis"/></svg></summary>
+          <div>
+            <button type="button" id="wf-btn-clone"><svg class="icon" aria-hidden="true"><use href="/icons.svg#copy"/></svg> 复制</button>
+            <button type="button" id="wf-btn-export"><svg class="icon" aria-hidden="true"><use href="/icons.svg#download"/></svg> 导出</button>
+            <button type="button" id="wf-btn-import"><svg class="icon" aria-hidden="true"><use href="/icons.svg#cloud-upload"/></svg> 导入</button>
+            <input id="wf-import-file" type="file" accept=".json" hidden>
+            <button type="button" id="wf-btn-delete" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#x"/></svg> 删除</button>
+          </div>
+        </details>
       </div>
       <div class="wf-topbar-right">
-        <button type="button" class="ghost" id="wf-btn-export"><svg class="icon" aria-hidden="true"><use href="/icons.svg#download"/></svg> 导出</button>
-        <label class="ghost" style="display:inline-flex;align-items:center;gap:5px;padding:6px 10px;border-radius:8px;border:1px solid var(--line);cursor:pointer;font-size:13px;margin:0">
-          <svg class="icon" aria-hidden="true"><use href="/icons.svg#cloud-upload"/></svg> 导入
-          <input id="wf-import-file" type="file" accept=".json" hidden>
-        </label>
+        <button type="button" class="ghost" id="wf-btn-validate"><svg class="icon" aria-hidden="true"><use href="/icons.svg#badge-check"/></svg> 校验</button>
         <button type="button" class="act" id="wf-btn-dry-run"><svg class="icon" aria-hidden="true"><use href="/icons.svg#play"/></svg> 预演运行</button>
         <button type="button" class="ghost" id="wf-btn-live-run">真机运行</button>
         <button type="button" class="ghost" id="wf-btn-stop" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#square"/></svg> 停止</button>
@@ -1065,18 +1179,19 @@
     </div>
 
     <div class="wf-status-strip">
-      <p id="wf-status-msg" class="wf-status-msg" role="status">正在初始化可视化工作流引擎…</p>
-      <span style="font-size:12px;color:var(--muted)">安全内核：预演模式不驱动真机 · 单节点试跑自动复用历史上下文</span>
+      <p id="wf-status-msg" class="wf-status-msg" role="status">正在读取工作流…</p>
+      <div class="wf-runs-box">
+        <label for="wf-runs-select"><svg class="icon" aria-hidden="true"><use href="/icons.svg#clock"/></svg> 运行记录</label>
+        <select id="wf-runs-select" aria-label="历史工作流运行记录"><option value="">暂无运行记录</option></select>
+      </div>
     </div>
 
     <div class="wf-studio">
-      <aside class="card wf-palette" aria-label="节点库与运行历史">
-        <h3 style="margin:0;font-size:14px">原子节点库（点击或拖入）</h3>
+      <aside class="card wf-palette" id="wf-palette" aria-label="节点库">
+        <h3><svg class="icon" aria-hidden="true"><use href="/icons.svg#puzzle"/></svg> 节点库 <small>点击或拖入</small></h3>
+        <label class="wf-search"><svg class="icon" aria-hidden="true"><use href="/icons.svg#search"/></svg><input type="search" id="wf-search" aria-label="搜索节点" placeholder="搜索节点"></label>
         <div id="wf-palette-list" class="wf-palette-scroll"></div>
-        <div class="wf-runs-box">
-          <label for="wf-runs-select">运行记录 / 单节点试跑上下文</label>
-          <select id="wf-runs-select" aria-label="历史工作流运行记录"><option value="">暂无运行记录</option></select>
-        </div>
+        <p id="wf-no-match" hidden>没有匹配的节点</p>
       </aside>
 
       <div class="wf-canvas-shell" id="wf-canvas-shell" aria-label="工作流可视化画布">
@@ -1098,20 +1213,26 @@
           </div>
         </div>
 
+        <div class="wf-canvas-tools">
+          <button type="button" class="ghost" id="wf-palette-toggle" aria-expanded="true" aria-controls="wf-palette"><svg class="icon" aria-hidden="true"><use href="/icons.svg#panel-left"/></svg> 节点库</button>
+          <button type="button" class="ghost" id="wf-btn-layout"><svg class="icon" aria-hidden="true"><use href="/icons.svg#workflow"/></svg> 自动排版</button>
+          <button type="button" class="ghost" id="wf-inspector-toggle" aria-expanded="true" aria-controls="wf-inspector"><svg class="icon" aria-hidden="true"><use href="/icons.svg#sliders-horizontal"/></svg> 属性</button>
+        </div>
         <div class="wf-viewport" id="wf-viewport">
           <svg class="wf-edges-svg" id="wf-edges-svg"></svg>
           <div id="wf-nodes-layer"></div>
         </div>
 
         <div class="wf-canvas-hud">
-          <button type="button" class="ghost" id="wf-zoom-out" title="缩小"><svg class="icon" aria-hidden="true"><use href="/icons.svg#zoom-out"/></svg></button>
+          <button type="button" class="ghost" id="wf-zoom-out" title="缩小" aria-label="缩小"><svg class="icon" aria-hidden="true"><use href="/icons.svg#zoom-out"/></svg></button>
           <span id="wf-zoom-label">92%</span>
-          <button type="button" class="ghost" id="wf-zoom-in" title="放大"><svg class="icon" aria-hidden="true"><use href="/icons.svg#zoom-in"/></svg></button>
-          <button type="button" class="ghost" id="wf-zoom-fit" title="适配画布">适配视野</button>
+          <button type="button" class="ghost" id="wf-zoom-in" title="放大" aria-label="放大"><svg class="icon" aria-hidden="true"><use href="/icons.svg#zoom-in"/></svg></button>
+          <button type="button" class="ghost" id="wf-zoom-fit" title="适配画布"><svg class="icon" aria-hidden="true"><use href="/icons.svg#scan"/></svg> 适配</button>
+          <select id="wf-locate" aria-label="定位节点" title="定位到指定节点"><option value="">定位节点</option></select>
         </div>
       </div>
 
-      <aside class="card wf-inspector" aria-label="节点属性与输出检查器">
+      <aside id="wf-inspector" class="card wf-inspector" aria-label="节点属性与输出检查器">
         <div class="wf-insp-tabs" role="tablist">
           <button type="button" role="tab" id="wf-tab-config" aria-selected="true">节点配置</button>
           <button type="button" role="tab" id="wf-tab-output" aria-selected="false">输出与预览</button>
@@ -1125,17 +1246,59 @@
     </div>
   </section>
 
+  <section id="experiments" hidden>
+    <div class="page-heading">
+      <div><h2>实验室</h2><p id="xp-description">对比同一评测协议下的模型表现，回放双臂轨迹。</p></div>
+      <button id="xp-refresh" class="ghost" type="button"><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh-cw"/></svg>重新读取</button>
+    </div>
+    <div class="xp-tabs" role="group" aria-label="实验视图">
+      <button data-xp="compare" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="/icons.svg#activity"/></svg>模型对比</button>
+      <button data-xp="map" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#crosshair"/></svg>补采地图</button>
+      <button data-xp="manifest" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#database"/></svg>实验划分</button>
+      <button data-xp="trials" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#clipboard-list"/></svg>试验复核</button>
+    </div>
+    <p role="status" id="xp-status"></p>
+    <div class="xp-layout">
+      <div id="xp-content"></div>
+      <div id="xp-timeline" hidden>
+        <div class="card" id="xp-model">
+          <div class="xp-heading">
+            <h3>双臂回放</h3>
+            <label class="xp-overlay" title="实体为记录动作，橙色为叠影。头部与腿部保持参考姿态。">叠影<select id="xp-ghost" aria-label="叠影来源"></select></label>
+          </div>
+          <div class="pose-stage" data-twin>
+            <canvas aria-label="离线双臂关节回放"></canvas>
+            <span class="pose-status">等待轨迹</span>
+            <span id="xp-pose-phase"></span>
+            <div class="pose-tools">
+              <button data-pose-view="front">正视</button><button data-pose-view="side">侧视</button>
+              <button data-pose-view="closer" aria-label="放大双臂视图"><svg class="icon" aria-hidden="true"><use href="/icons.svg#zoom-in"/></svg></button>
+              <button data-pose-view="farther" aria-label="缩小双臂视图"><svg class="icon" aria-hidden="true"><use href="/icons.svg#zoom-out"/></svg></button>
+              <button data-pose-view="reset" aria-label="复位双臂视图"><svg class="icon" aria-hidden="true"><use href="/icons.svg#rotate-ccw"/></svg></button>
+            </div>
+          </div>
+          <div id="xp-transport"></div>
+        </div>
+        <div class="card" id="xp-chart"></div>
+        <div id="xp-phases"></div>
+      </div>
+    </div>
+  </section>
   <section id="train" hidden>
     <div class="page-heading">
       <div><h2>新建训练</h2><p>选择运行位置和模型，核对训练参数及显卡占用情况。</p></div>
       <button class="ghost" type="button" data-open-tab="jobs"><svg class="icon" aria-hidden="true"><use href="/icons.svg#activity"/></svg>训练任务</button>
     </div>
     <div class="card training-connection">
-      <div class="row" style="justify-content:space-between">
-        <h3>训练机连接</h3>
+      <div class="training-host">
+        <span class="data-mark"><svg class="icon" aria-hidden="true"><use href="/icons.svg#server"/></svg></span>
+        <div>
+          <h3>训练机连接 <span class="data-badge" id="training-host-state">读取中</span></h3>
+          <p class="status-line" id="training-status" role="status">正在读取训练机设置…</p>
+        </div>
+        <div id="training-memory" hidden></div>
         <button class="ghost" id="training-edit" type="button" aria-expanded="false" aria-controls="training-form">修改连接</button>
       </div>
-      <p class="status-line" id="training-status" role="status">正在读取训练机设置…</p>
       <form id="training-form" hidden>
         <div class="training-fields">
           <label>SSH 用户与主机<input id="training-ssh" type="text" required maxlength="320" placeholder="用户@主机" spellcheck="false"></label>
@@ -1152,16 +1315,18 @@
     </div>
     <div class="train-layout">
     <form class="card" id="form">
-      <h3>训练配置</h3>
-      <label>运行位置<select id="train-target"><option value="remote">训练机</option><option value="local">本机</option></select></label>
+      <h3 class="data-head"><span class="data-mark"><svg class="icon" aria-hidden="true"><use href="/icons.svg#settings-2"/></svg></span>训练配置</h3>
+      <div class="train-inputs">
+        <label>运行位置<select id="train-target"><option value="remote">训练机</option><option value="local">本机</option></select></label>
+        <label>模型<select id="tpl"></select></label>
+      </div>
       <p class="status-line" id="train-gpu" hidden></p>
-      <label>模型<select id="tpl"></select></label>
       <p class="note" id="tplnote" hidden></p>
       <label id="dswrap">数据集<select id="ds"></select></label>
       <p class="status-line" id="train-dataset-note" hidden></p>
-      <div class="row">
-        <label style="flex:1;min-width:140px">训练步数<input id="steps" type="number" min="1" max="5000000" required value="20000"></label>
-        <label style="flex:1;min-width:140px">批量大小<input id="batch" type="number" min="1" max="1024" required value="32"></label>
+      <div class="train-inputs">
+        <label>训练步数<input id="steps" type="number" min="1" max="5000000" required value="20000"></label>
+        <label>批量大小<input id="batch" type="number" min="1" max="1024" required value="32"></label>
       </div>
       <div id="opts"></div>
       <div class="row train-actions">
@@ -1171,11 +1336,16 @@
       <p class="err" id="formerr" role="alert" hidden></p>
     </form>
     <aside class="card training-preview">
-      <h3><svg class="icon" aria-hidden="true"><use href="/icons.svg#list-checks"/></svg>启动前核对</h3>
+      <h3 class="data-head"><span class="data-mark"><svg class="icon" aria-hidden="true"><use href="/icons.svg#list-checks"/></svg></span>启动前核对</h3>
+      <div id="train-scale" hidden>
+        <div><span>训练步数</span><strong id="scale-steps"></strong></div><span>×</span>
+        <div><span>批量大小</span><strong id="scale-batch"></strong></div><span>=</span>
+        <div><span>估算样本数</span><strong id="scale-count"></strong></div>
+      </div>
       <dl id="training-summary" class="data-summary"></dl>
       <p id="train-guidance"></p>
       <button type="button" class="text-link" data-open-tab="datasets">管理数据集 <svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron-right"/></svg></button>
-      <div class="command-header"><h3>命令预览</h3><button type="button" id="train-copy" class="text-link" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#copy"/></svg>复制</button></div>
+      <div class="command-header"><h3><svg class="icon" aria-hidden="true"><use href="/icons.svg#square-terminal"/></svg>命令预览</h3><button type="button" id="train-copy" class="text-link" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#copy"/></svg>复制</button></div>
       <p id="train-preview-note" role="status">点击「预览命令」查看当前参数生成的命令，预览不会启动训练。</p>
       <pre id="cmd" tabindex="0" hidden></pre>
     </aside>
@@ -1191,15 +1361,17 @@
       <div class="row">
         <label class="data-picker">来源<select id="job-source"><option value="local">本机</option><option value="remote">训练机</option></select></label>
         <label class="data-picker">状态<select id="job-filter">
-          <option value="all">全部状态</option><option value="running">运行中</option>
+          <option value="all">全部状态</option><option value="queued">排队中</option><option value="preparing">准备中</option>
+          <option value="running">运行中</option><option value="stopping">停止中</option>
           <option value="finished">已完成</option><option value="failed">失败</option>
-          <option value="stopped">已停止</option><option value="lost">已中断</option>
+          <option value="stopped">已停止</option><option value="lost">状态未知</option>
         </select></label>
         <output id="job-count-view" for="job-filter job-search"></output>
       </div>
       <label class="recording-search"><svg class="icon" aria-hidden="true"><use href="/icons.svg#search"/></svg><input type="search" id="job-search" placeholder="搜索任务、模型或数据集" aria-label="搜索任务、模型或数据集"></label>
     </div>
     <p id="remote-job-status" role="status"></p>
+    <div id="job-distribution" aria-label="任务状态筛选" hidden></div>
     <div id="joblist"></div>
     <p class="err" id="job-read-error" role="alert" hidden></p>
     <div class="card" id="detail" hidden>
@@ -1208,18 +1380,31 @@
         <span class="st" id="dstatus"></span>
         <button class="ghost" type="button" id="stop" hidden>停止任务</button>
       </div>
-      <progress id="job-progress" aria-label="训练进度" hidden></progress>
-      <dl class="job-result" id="job-result"></dl>
-      <div class="chart" id="chart"></div>
+      <div class="job-observation">
+        <div class="job-chart-wrap">
+          <div class="job-chart-title">
+            <h3><svg class="icon" aria-hidden="true"><use href="/icons.svg#activity"/></svg>损失曲线</h3>
+            <output id="loss-readout"></output>
+          </div>
+          <div class="chart" id="chart"></div>
+        </div>
+        <div class="job-metrics">
+          <progress id="job-progress" aria-label="训练进度" hidden></progress>
+          <dl class="job-result" id="job-result"></dl>
+        </div>
+      </div>
       <p class="err" id="job-failure" hidden></p>
+      <p id="job-identity" hidden></p>
       <p id="dcheckpoint" hidden></p>
       <div id="job-eval" hidden>
+        <p id="job-eval-counts"></p>
         <h2>离线推理检查</h2>
         <p class="status-line">用检查点对数据集里的首、中、尾三帧预测 50 步动作，与记录的动作比较。训练用的帧不代表泛化效果。</p>
         <div class="scroll"><table class="eval-table" id="job-eval-table"></table></div>
       </div>
       <details class="job-command"><summary>查看执行命令</summary><pre id="dcmd" tabindex="0"></pre></details>
-      <h3>最近日志</h3><pre id="dlog" tabindex="0"></pre>
+      <div class="command-header"><h3><svg class="icon" aria-hidden="true"><use href="/icons.svg#square-terminal"/></svg>最近日志</h3><button class="text-link" id="job-last-log" type="button">跳到末尾<svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron-down"/></svg></button></div>
+      <pre id="dlog" tabindex="0"></pre>
     </div>
   </section>
 </main>
@@ -1228,6 +1413,7 @@
         <h2 id="help-title">操作指南</h2><button class="icon-button" type="button" data-dismiss aria-label="关闭操作指南"><svg class="icon" aria-hidden="true"><use href="/icons.svg#x"/></svg></button>
       </div>
       <ol class="help-list">
+        <li><strong>快速查找</strong><p>按 ⌘ K 或 Ctrl K 查找页面、录制、数据集和本机训练任务，用上下键选择，回车打开。右上角可以切换深浅外观。</p></li>
         <li><strong>连接设备</strong><p>在「设备现场」核对下位机、关节反馈和三路相机。本地服务在线只表示浏览器能连接训练台。</p></li>
         <li><strong>选择采集方式</strong><p>自主任务先输入目标、预演路径，再按现场条件确认执行。手动示教请从「设备现场」进入 VR 与录制。</p></li>
         <li><strong>复核与导出</strong><p>「录制与回放」用于检查 Bag 与标记结果。「导出数据」可构建 LeRobot 或 GR00T 数据集。</p></li>
@@ -1263,856 +1449,12 @@
     </dialog>
 </div>
 </div>
-<script>
-const $ = id => document.getElementById(id);
-const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const STATUS = {running:"运行中", finished:"已完成", failed:"失败", stopped:"已停止", lost:"中断（服务重启，结果未知）"};
-let data = null, selected = null, timer = null, remoteJobs = [];
-
-async function api(path, body) {
-  if (body && document.documentElement.dataset.preview === "true") {
-    throw new Error("隔离预览仅使用示例数据，写入和执行操作均已关闭。");
-  }
-  const res = await fetch(path, body ? {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)} : {});
-  const json = await res.json();
-  if (!res.ok) throw new Error(json.error || "请求失败");
-  return json;
-}
-const fmtTime = t => t ? new Date(t * 1000).toLocaleString("zh-CN", {hour12:false}) : "";
-const quote = a => /^[\w@%+=:,./-]+$/.test(a) ? a : "'" + a.replace(/'/g, "'\\''") + "'";
-
-function showTab(name, historyMode = "push") {
-  if (!tabExists(name)) return;
-  const change = $(name).hidden;
-  document.querySelectorAll("main > section").forEach(s => {
-    s.hidden = s.id !== name;
-    s.setAttribute("role", "tabpanel");
-    s.setAttribute("aria-labelledby", "tab-" + s.id);
-  });
-  document.querySelectorAll("#workspace-nav [data-tab]").forEach(b => {
-    const active = b.dataset.tab === name;
-    b.setAttribute("aria-selected", active);
-    b.tabIndex = active ? 0 : -1;
-    if (active) {
-      const title = b.textContent.trim();
-      $("page-location").textContent = title;
-      document.title = title + " · Robot Harness";
-    }
-  });
-  if (change) window.scrollTo(0, 0);
-  if (location.hash !== "#" + name) {
-    history[historyMode === "push" ? "pushState" : "replaceState"](null, "", "#" + name);
-  }
-  try { localStorage.setItem("tab", name); } catch (e) {}
-  document.dispatchEvent(new CustomEvent("kuavo-tab", {detail: name}));
-  refresh();
-}
-document.querySelectorAll("#workspace-nav [data-tab]").forEach(b => b.onclick = () => showTab(b.dataset.tab));
-document.querySelectorAll("[data-open-tab]").forEach(b => b.onclick = () => showTab(b.dataset.openTab));
-document.querySelectorAll("[data-camera-target]").forEach(button => {
-  button.onclick = () => {
-    showTab("live");
-    const camera = $("live-cameras").querySelector(`[data-camera="${button.dataset.cameraTarget}"]`);
-    document.dispatchEvent(new CustomEvent("kuavo-camera-open", {detail: button.dataset.cameraTarget}));
-    camera.tabIndex = -1;
-    camera.focus({preventScroll: true});
-    camera.scrollIntoView({block: "nearest"});
-  };
-});
-
-let overviewRequest = 0;
-async function refresh() {
-  const request = ++overviewRequest;
-  try {
-    const result = await api("/api/overview");
-    if (request !== overviewRequest) return;
-    data = result;
-    $("fatal").hidden = true;
-    $("service-state").dataset.state = "online";
-    $("service-state").textContent = "本地服务在线";
-  } catch (e) {
-    if (request !== overviewRequest) return;
-    $("service-state").dataset.state = "offline";
-    $("service-state").textContent = "本地服务不可用";
-    $("fatal").textContent = "无法读取服务状态：" + e.message; $("fatal").hidden = false; return;
-  }
-  renderOverview(); renderDatasets(); renderForm();
-  document.dispatchEvent(new CustomEvent("kuavo-overview", {detail: data}));
-  if (["train", "datasets", "jobs"].some(id => !$(id).hidden)) refreshRemote();
-  if (!$("jobs").hidden) await refreshJobs();
-}
-
-function showStorageForm(open) {
-  $("storage-form").hidden = !open;
-  $("storage-edit").setAttribute("aria-expanded", String(open));
-  $("storage-edit").disabled = open;
-  if (open) {
-    $("storage-datasets").value = data.datasets_path;
-    $("storage-runs").value = data.runs_path;
-    $("storage-status").hidden = true;
-    $("storage-datasets").focus();
-  } else {
-    $("storage-edit").focus();
-  }
-}
-
-async function saveStorage(body) {
-  const status = $("storage-status");
-  const controls = [...$("storage-form").querySelectorAll("input, button")];
-  controls.forEach(control => { control.disabled = true; });
-  status.hidden = false;
-  status.classList.remove("err");
-  status.textContent = "正在保存…";
-  try {
-    const paths = await api("/api/storage", body);
-    Object.assign(data, paths);
-    selected = null;
-    showStorageForm(false);
-    status.textContent = body.reset ? "已恢复默认目录。" : "已保存，新目录已生效。";
-    await refresh();
-  } catch (error) {
-    status.classList.add("err");
-    status.textContent = error.message;
-  } finally {
-    controls.forEach(control => { control.disabled = false; });
-  }
-}
-
-$("storage-edit").onclick = () => showStorageForm(true);
-$("storage-cancel").onclick = () => {
-  showStorageForm(false);
-  $("storage-status").hidden = true;
-};
-$("storage-reset").onclick = () => saveStorage({reset: true});
-$("storage-form").onsubmit = event => {
-  event.preventDefault();
-  saveStorage({datasets_root: $("storage-datasets").value, runs_root: $("storage-runs").value});
-};
-
-function renderOverview() {
-  const e = data.env;
-  $("env").innerHTML =
-    `<dt>Python</dt><dd>${esc(e.python)}（${esc(e.platform)}）</dd>` +
-    `<dt>显卡</dt><dd>${e.gpus.length ? e.gpus.map(esc).join("<br>") : "本机没有 NVIDIA 显卡，模型训练在训练机上进行"}</dd>` +
-    `<dt>训练命令</dt><dd>${e.lerobot_train ? esc(e.lerobot_train) : "本机未安装（SmolVLA 用训练机的 lerobot 环境）"}</dd>`;
-  const running = data.jobs.filter(j => j.status === "running").length;
-  $("dataset-count").textContent = data.datasets.length;
-  $("job-count").textContent = data.jobs.length;
-  $("running-count").textContent = running;
-  $("running-count").dataset.empty = String(!running);
-  $("counts").innerHTML =
-    `<dt>数据集</dt><dd><code>${esc(data.datasets_path)}</code></dd>` +
-    `<dt>训练输出</dt><dd><code>${esc(data.runs_path)}</code></dd>`;
-  $("storage-edit").disabled = !$("storage-form").hidden;
-}
-
-function updateDataTable(root, html) {
-  if (root.dataset.html === html) return;
-  const focus = root.contains(document.activeElement) ? document.activeElement.dataset.focusKey : null;
-  const scroll = [...root.querySelectorAll(".table-scroll")].map(el => el.scrollLeft);
-  root.dataset.html = html;
-  root.innerHTML = html;
-  root.querySelectorAll(".table-scroll").forEach((el, index) => { el.scrollLeft = scroll[index] || 0; });
-  if (focus) [...root.querySelectorAll("[data-focus-key]")].find(b => b.dataset.focusKey === focus)?.focus({preventScroll:true});
-}
-
-function renderDatasets() {
-  if (!data) return;
-  $("dsroot").textContent = data.datasets_path;
-  $("sync-summary").textContent = syncSummary();
-  const term = $("ds-search").value.trim().toLowerCase(), format = $("ds-format").value;
-  const rows = data.datasets.filter(d => {
-    const kind = ["v3.0","v2.1"].includes(d.version) ? d.version : "other";
-    return (format === "all" || format === kind)
-      && [d.name, d.robot_type].some(v => String(v || "").toLowerCase().includes(term));
-  });
-  $("ds-count").textContent = "共 " + rows.length + " 个数据集";
-  if (!rows.length) {
-    const none = !data.datasets.length;
-    updateDataTable($("dslist"), `<div class="card data-empty">
-      <h3>${none ? "本机暂无数据集" : "没有符合筛选条件的数据集"}</h3>
-      <p>${none ? "从已通过数据检查的录制导出 LeRobot v3，或核对本机数据集目录。" : "试试其他名称或格式。"}</p>
-      <button type="button" id="ds-empty-action" class="ghost">${none ? "选择录制导出" : "清除筛选"}</button></div>`);
-    $("ds-empty-action").onclick = () => {
-      if (none) showTab("exports");
-      else { $("ds-search").value = ""; $("ds-format").value = "all"; renderDatasets(); }
-    };
-    return;
-  }
-  function options(d) {
-    const v3 = d.version === "v3.0";
-    const name = esc(d.name);
-    const canTrain = [remote.overview, data].some(source =>
-      Object.values(source?.templates || {}).some(t => t.needs_dataset && t.dataset_version === d.version));
-    const action = (mode, label) => `<button type="button" data-dataset="${name}" data-action="${mode}"
-      data-focus-key="${mode}:${name}" class="text-link" aria-label="${label} · ${name}">${label}</button>`;
-    const links = [
-      canTrain && action("train", "配置训练"),
-      v3 && action("groot-v2.1", "转 GR00T"),
-      v3 && d.state_dim?.[0] === 26 && action("lerobot-v3-grip", "转 16 维"),
-    ];
-    return links.filter(Boolean).join("") || "—";
-  }
-  const groups = [
-    ["LeRobot v3", rows.filter(d => d.version === "v3.0")],
-    ["GR00T v2.1", rows.filter(d => d.version === "v2.1")],
-    ["其他格式", rows.filter(d => !["v3.0", "v2.1"].includes(d.version))],
-  ];
-  const html = groups.filter(([,items]) => items.length).map(([label, items]) =>
-    `<div class="card data-table-card">
-      <h3>${label} <small>${items.length}</small></h3>
-      <div class="table-scroll"><table class="data-table" aria-label="${label} 数据集">
-        <thead><tr><th>数据集 / 机器人</th><th>演示 / 帧数</th><th>相机 / 帧率</th>
-        <th>状态 / 动作</th><th>训练机</th><th>操作</th></tr></thead><tbody>` +
-    items.map(d => `<tr>
-        <td data-label="数据集"><strong>${esc(d.name)}</strong><small>${esc(d.robot_type || "未知机器人")} · ${esc(d.version || "未知格式")}</small></td>
-        <td data-label="演示 / 帧数">${esc(d.episodes ?? "—")} 段<small>${esc(d.frames?.toLocaleString("zh-CN") ?? "—")} 帧</small></td>
-        <td data-label="相机 / 帧率">${esc(d.cameras?.length ?? "—")} 路<small>${esc(d.fps ?? "—")} Hz</small></td>
-        <td data-label="状态 / 动作">${esc(d.state_dim?.join(" × ") || "—")} / ${esc(d.action_dim?.join(" × ") || "—")} 维</td>
-        <td data-label="训练机">${syncCell(d.name)}</td>
-        <td data-label="操作"><div class="dataset-actions">${options(d)}</div></td>
-      </tr>`).join("") + "</tbody></table></div></div>").join("");
-  updateDataTable($("dslist"), html);
-}
-
-$("ds-search").oninput = renderDatasets;
-$("ds-format").onchange = renderDatasets;
-$("dslist").onclick = event => {
-  const button = event.target.closest("button");
-  if (!button) return;
-  if (button.dataset.sync) { startSync(button.dataset.sync); return; }
-  const {dataset:name, action} = button.dataset;
-  if (!name) return;
-  if (action === "train") { configureTraining(name); return; }
-  showTab("exports");
-  document.dispatchEvent(new CustomEvent("kuavo-export-dataset", {detail:{name, format:action}}));
-};
-
-// 训练机：设置、远端训练台概况和数据集同步状态。
-const remote = {settings: null, overview: null, error: "", at: 0, sync: Object.create(null)};
-let remoteRequest = 0, choseTrainingTarget = false, choseJobSource = false;
-const fmtGpu = line => {
-  const [name, total, used] = String(line).split(",").map(part => part.trim());
-  const gb = text => (parseFloat(text) / 1024).toFixed(1);
-  return total && used ? `${name} · 已用 ${gb(used)} / ${gb(total)} GB` : String(line);
-};
-const fmtBytes = n => n >= 1e9 ? (n / 1e9).toFixed(2) + " GB" : (n / 1e6).toFixed(1) + " MB";
-
-async function refreshRemote(force = false) {
-  if (!force && Date.now() - remote.at < 10000) return;
-  remote.at = Date.now();
-  const request = ++remoteRequest;
-  try {
-    const settings = await api("/api/training/settings");
-    if (request !== remoteRequest) return;
-    remote.settings = settings;
-    if (!remote.settings.configured && !remote.settings.tunnel) {
-      remote.overview = null;
-      remote.error = "还没有填写训练机连接。";
-    } else {
-      const overview = await api("/api/training/overview");
-      if (request !== remoteRequest) return;
-      remote.overview = overview;
-      remote.error = "";
-    }
-  } catch (e) {
-    if (request !== remoteRequest) return;
-    remote.overview = null;
-    remote.error = e.message;
-  }
-  if (!remote.defaulted && remote.settings) {
-    // 首次读取时按是否配置了训练机选默认的运行位置和任务来源，之后尊重手动选择。
-    remote.defaulted = true;
-    const configured = remote.settings.configured || remote.settings.tunnel;
-    if (!choseTrainingTarget) $("train-target").value = configured ? "remote" : "local";
-    if (configured && !selected && !choseJobSource) $("job-source").value = "remote";
-    if (!$("jobs").hidden) refreshJobs();
-  }
-  renderTrainingSettings();
-  if (data) { renderDatasets(); renderForm(); }
-}
-
-function syncSummary() {
-  if (remote.overview) return "训练机数据集目录 " + remote.overview.datasets_path + "。同步只新增，不覆盖训练机上已有的数据。";
-  return remote.error ? "训练机：" + remote.error : "正在读取训练机…";
-}
-
-function syncCell(name) {
-  const state = remote.sync[name];
-  const there = remote.overview?.datasets.some(item => item.name === name);
-  if (state?.state === "running") {
-    const pct = state.total ? Math.min(100, state.sent / state.total * 100) : 0;
-    return `<div class="sync-cell"><progress aria-label="数据集同步进度" max="100" value="${pct.toFixed(1)}"></progress>` +
-      `<small>${esc(state.phase)} · ${esc(fmtBytes(state.sent))} / ${esc(fmtBytes(state.total))}</small></div>`;
-  }
-  if (state?.state === "failed") {
-    return `<div class="sync-cell"><small class="err">${esc(state.error)}</small>` +
-      `<button class="ghost" type="button" data-sync="${esc(name)}">重试同步</button></div>`;
-  }
-  if (there) return `<div class="sync-cell"><span class="st done">已在训练机</span>` +
-    (state?.state === "done" ? `<small>${esc(state.phase)}</small>` : "") + `</div>`;
-  if (!remote.overview) return `<div class="sync-cell"><small>${esc(remote.error || "读取中…")}</small></div>`;
-  return `<div class="sync-cell"><button class="ghost" type="button" data-sync="${esc(name)}">同步到训练机</button></div>`;
-}
-
-async function startSync(name) {
-  if (remote.sync[name]?.state === "running") return;
-  if (!confirm("确认将数据集同步到训练机？\n" + name + "\n目标目录 " + (remote.overview?.datasets_path || "训练机数据目录")
-    + "\n仅新增文件，不覆盖已有数据。")) return;
-  remote.sync[name] = {state:"running", total:0, sent:0, phase:"准备同步"};
-  renderDatasets();
-  try {
-    remote.sync[name] = (await api("/api/training/sync", {name})).sync;
-  } catch (e) {
-    remote.sync[name] = {state: "failed", error: e.message};
-  }
-  renderDatasets();
-  pollSync(name);
-}
-
-async function pollSync(name) {
-  while (remote.sync[name]?.state === "running") {
-    await new Promise(resolve => setTimeout(resolve, 800));
-    try { remote.sync[name] = (await api("/api/training/sync?name=" + encodeURIComponent(name))).sync; }
-    catch (e) { remote.sync[name] = {state: "failed", error: e.message}; }
-    if (!$("datasets").hidden) renderDatasets();
-  }
-  if (remote.sync[name]?.state === "done") await refreshRemote(true);
-}
-
-function renderTrainingSettings() {
-  const s = remote.settings, status = $("training-status");
-  if (!s) {
-    status.textContent = remote.error || "正在读取训练机设置…";
-    return;
-  }
-  status.classList.toggle("ok", !!remote.overview);
-  status.classList.toggle("err", !!remote.error && s.configured);
-  status.textContent = !s.configured && !s.tunnel ? "还没有填写训练机连接。填写后可同步数据集并在训练机上启动训练。"
-    : remote.overview ? `已连接 ${s.ssh || "转发端口"}:${s.dir || ""} · 显卡 ${(remote.overview.gpus || []).map(fmtGpu).join("；") || "未检测到"}`
-    : s.ssh + " · " + remote.error;
-  if ($("training-form").hidden) {
-    $("training-ssh").value = s.ssh; $("training-ssh-port").value = s.ssh_port;
-    $("training-dir").value = s.dir; $("training-remote-port").value = s.remote_port;
-  }
-}
-
-function showTrainingForm(open) {
-  $("training-form").hidden = !open;
-  $("training-edit").setAttribute("aria-expanded", String(open));
-  $("training-edit").disabled = open;
-  if (open) $("training-ssh").focus();
-}
-$("training-edit").onclick = () => showTrainingForm(true);
-$("training-cancel").onclick = () => { showTrainingForm(false); renderTrainingSettings(); };
-$("training-form").onsubmit = async event => {
-  event.preventDefault();
-  const controls = [...$("training-form").querySelectorAll("input, button")];
-  controls.forEach(control => { control.disabled = true; });
-  $("training-status").textContent = "正在保存并连接训练机…";
-  try {
-    await api("/api/training/settings", {
-      ssh: $("training-ssh").value.trim(), ssh_port: Number($("training-ssh-port").value),
-      dir: $("training-dir").value.trim(), remote_port: Number($("training-remote-port").value),
-    });
-    showTrainingForm(false);
-    await refreshRemote(true);
-  } catch (e) {
-    $("training-status").classList.add("err");
-    $("training-status").textContent = e.message;
-  } finally {
-    controls.forEach(control => { control.disabled = false; });
-  }
-};
-
-// 新建训练的模板和数据集来自所选运行位置的训练台。
-function trainSource() {
-  return $("train-target").value === "remote" ? remote.overview : data;
-}
-const trainDrafts = new Map();
-const chosenTemplate = Object.create(null);
-const draftStore = "workbench.trainingDrafts";
-let activeDraft = "", previewKey = "", previewRequest = 0, trainingBusy = false;
-// 仅在当前标签页记住模型参数，不保存 SSH 设置、命令、日志或启动状态。
-try {
-  const saved = JSON.parse(sessionStorage.getItem(draftStore) || "{}");
-  for (const target of ["local","remote"]) {
-    if (typeof saved.chosen?.[target] === "string") chosenTemplate[target] = saved.chosen[target];
-  }
-  for (const [key, draft] of saved.drafts || []) {
-    if (typeof key === "string" && typeof draft?.steps === "string" && typeof draft?.batch === "string") {
-      trainDrafts.set(key, draft);
-    }
-  }
-  if (["local","remote"].includes(saved.target)) {
-    $("train-target").value = saved.target;
-    choseTrainingTarget = true;
-  }
-} catch {}
-function storeTrainingDrafts() {
-  try {
-    sessionStorage.setItem(draftStore, JSON.stringify({
-      chosen: chosenTemplate, drafts: [...trainDrafts],
-      target: choseTrainingTarget ? $("train-target").value : null,
-    }));
-  } catch {}
-}
-function trainContext() {
-  return JSON.stringify([$("train-target").value,
-    $("train-target").value === "remote" ? [remote.settings?.ssh, remote.settings?.dir] : "local", formBody()]);
-}
-function rememberDraft() {
-  if (!activeDraft) return;
-  trainDrafts.set(activeDraft, formBody());
-  storeTrainingDrafts();
-}
-function clearPreview(message = "点击「预览命令」查看当前参数生成的命令，预览不会启动训练。") {
-  ++previewRequest;
-  previewKey = "";
-  $("cmd").hidden = $("train-copy").hidden = true;
-  $("cmd").textContent = "";
-  $("train-preview-note").textContent = message;
-}
-function configureTraining(name) {
-  const dataset = data?.datasets.find(d => d.name === name);
-  if (!dataset) return;
-  const source = remote.overview?.datasets.some(d => d.name === name && d.version === dataset.version)
-    ? "remote" : "local";
-  const host = source === "remote" ? remote.overview : data;
-  const template = Object.entries(host.templates).find(([, t]) => t.needs_dataset && t.dataset_version === dataset.version);
-  if (!template || trainingBusy) {
-    showTab("train");
-    formError(trainingBusy ? "正在提交任务，请稍候。" : "当前运行位置没有兼容模板。");
-    return;
-  }
-  rememberDraft();
-  choseTrainingTarget = true;
-  $("train-target").value = source;
-  chosenTemplate[source] = template[0];
-  activeDraft = "";
-  clearPreview();
-  formError();
-  renderForm();
-  $("ds").value = name;
-  rememberDraft();
-  trainingSummary();
-  showTab("train");
-}
-
-function renderForm() {
-  if (trainingBusy) return;
-  const source = trainSource(), tpl = $("tpl"), target = $("train-target").value;
-  const remoteTarget = target === "remote";
-  $("train-gpu").hidden = !remoteTarget;
-  $("train-gpu").textContent = remote.overview
-    ? "训练机显卡 · " + ((remote.overview.gpus || []).map(fmtGpu).join("；") || "未检测到")
-    : "训练机 · " + (remote.error || "正在读取…");
-  const options = Object.entries(source?.templates || {}).map(([k,t]) => `<option value="${esc(k)}">${esc(t.label)}</option>`).join("");
-  if (!options) {
-    $("form").querySelectorAll("button, select:not(#train-target), input").forEach(control => { control.disabled = true; });
-    tpl.replaceChildren(new Option("暂无可用模板", ""));
-    $("ds").replaceChildren();
-    $("opts").replaceChildren();
-    $("tplnote").hidden = $("train-dataset-note").hidden = $("dswrap").hidden = true;
-    activeDraft = "";
-    clearPreview();
-    trainingSummary();
-    return;
-  }
-  if (tpl.dataset.options !== options || !tpl.value) {
-    tpl.innerHTML = options;
-    tpl.dataset.options = options;
-  }
-  if (Object.hasOwn(source.templates, chosenTemplate[target])) tpl.value = chosenTemplate[target];
-  chosenTemplate[target] = tpl.value;
-  onTemplate();
-}
-function onTemplate() {
-  const source = trainSource();
-  const template = $("tpl").value;
-  const t = source?.templates[template]; if (!t) return;
-  const target = $("train-target").value;
-  const key = JSON.stringify([target,template]);
-  const saved = trainDrafts.get(key);
-  const changed = activeDraft !== key;
-  activeDraft = key;
-  $("tplnote").textContent = t.note || ""; $("tplnote").hidden = !t.note;
-  $("dswrap").hidden = !t.needs_dataset;
-  const compatible = t.needs_dataset ? source.datasets.filter(item => !t.dataset_version || item.version === t.dataset_version) : [];
-  const dataset = $("ds");
-  const requested = changed ? saved?.dataset : dataset.value;
-  const missing = requested && !compatible.some(d => d.name === requested);
-  const html = incompatibleLabel() + compatible.map(d => `<option>${esc(d.name)}</option>`).join("");
-  function incompatibleLabel() {
-    if (!compatible.length) return '<option value="">暂无兼容的数据集</option>';
-    if (missing || (!changed && !dataset.value)) return '<option value="">请选择数据集</option>';
-    return "";
-  }
-  if (dataset.dataset.html !== html || !dataset.options.length) {
-    dataset.innerHTML = html;
-    dataset.dataset.html = html;
-    if (requested && !missing) dataset.value = requested;
-  } else if (changed) {
-    if (requested && !missing) dataset.value = requested;
-    else dataset.selectedIndex = 0;
-  }
-  if (changed) {
-    $("steps").value = saved?.steps ?? t.default_steps;
-    $("batch").value = saved?.batch ?? t.default_batch;
-    $("opts").innerHTML = Object.entries(t.options || {}).map(([k, o]) =>
-      `<label class="check"><input type="checkbox" data-opt="${esc(k)}" ${(saved?.options?.[k] ?? o.default) ? "checked" : ""}>${esc(o.label)}</label>`).join("");
-  }
-  $("form").querySelectorAll("button, select, input").forEach(control => { control.disabled = false; });
-  dataset.disabled = !compatible.length;
-  dataset.required = Boolean(t.needs_dataset);
-  trainingSummary();
-}
-
-function formBody() {
-  const options = {};
-  $("opts").querySelectorAll("input[data-opt]").forEach(i => options[i.dataset.opt] = i.checked);
-  return {template: $("tpl").value, dataset: $("ds").value, steps: $("steps").value, batch: $("batch").value, options};
-}
-function formError(msg) { $("formerr").textContent = msg || ""; $("formerr").hidden = !msg; }
-function trainingSummary() {
-  const body = formBody(), source = trainSource(), t = source?.templates?.[body.template];
-  const remoteTarget = $("train-target").value === "remote";
-  const dataset = t?.needs_dataset ? source.datasets.find(row => row.name === body.dataset) : null;
-  const missing = t?.needs_dataset && !dataset;
-  const needsData = Boolean(t?.needs_dataset);
-  $("start-training").querySelector("span").textContent = t && !needsData ? "运行自检" : "开始训练";
-  $("start-training").disabled = $("preview").disabled = !t || !!missing || trainingBusy;
-  $("train-dataset-note").hidden = !missing;
-  $("train-dataset-note").textContent = missing ? "请先选择兼容的 " + (t.dataset_version || "") + " 数据集。"
-    + (remoteTarget ? "本机数据集需要先同步到训练机。" : "") : "";
-  const summary = [
-    ["运行位置", remoteTarget ? (remote.settings?.ssh || "训练机") : "本机"],
-    ["模板", t?.label || "不可用"],
-    ["数据集", dataset?.name || (needsData ? "待选择" : "—")],
-    ...(dataset ? [["格式与规模", [dataset.version, (dataset.episodes ?? "—") + " 段", (dataset.frames ?? "—") + " 帧"].join(" · ")]] : []),
-    ["步数 / 批量", (body.steps || "—") + " / " + (body.batch || "—")],
-  ];
-  const html = summary.map(([k,v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("");
-  if ($("training-summary").dataset.html !== html) {
-    $("training-summary").dataset.html = html;
-    $("training-summary").innerHTML = html;
-  }
-  $("train-guidance").textContent = !t ? (remote.error || "读取运行环境后即可配置任务。")
-    : !needsData ? "管线自检只输出模拟日志，不训练模型。"
-    : remoteTarget ? "训练会占用共享显卡。请先确认已获授权，显存充足且不会影响其他任务。"
-    : "当前任务将在本机运行。请确认模型、训练环境和算力均已就绪。";
-  if (previewKey && previewKey !== trainContext()) clearPreview("参数已变化，请重新预览当前命令。");
-}
-
-$("train-target").onchange = () => {
-  choseTrainingTarget = true;
-  rememberDraft(); formError(); clearPreview(); renderForm();
-  storeTrainingDrafts();
-};
-$("tpl").onchange = () => {
-  chosenTemplate[$("train-target").value] = $("tpl").value;
-  onTemplate(); formError(); clearPreview();
-  rememberDraft();
-};
-$("form").addEventListener("input", ev => {
-  if (["tpl","train-target"].includes(ev.target.id) || trainingBusy) return;
-  rememberDraft(); formError(); trainingSummary();
-});
-const trainRoute = name => ($("train-target").value === "remote" ? "/api/training/" : "/api/") + name;
-$("preview").onclick = async () => {
-  if (trainingBusy || !$("form").reportValidity()) return;
-  formError();
-  clearPreview("正在生成命令…");
-  const key = trainContext(), request = previewRequest;
-  previewKey = key;
-  try {
-    const r = await api(trainRoute("preview"), formBody());
-    if (previewRequest !== request || key !== trainContext()) return;
-    $("cmd").textContent = "cd " + quote(r.cwd) + "\n" + r.argv.map(quote).join(" ");
-    $("cmd").hidden = $("train-copy").hidden = false;
-    $("train-preview-note").textContent = "已生成预览，尚未提交任务。";
-  } catch (e) {
-    if (previewRequest !== request) return;
-    formError(e.message); clearPreview("预览失败，请检查运行环境和参数。");
-  }
-};
-$("train-copy").onclick = async () => {
-  if ($("cmd").hidden) return;
-  try {
-    await navigator.clipboard.writeText($("cmd").textContent);
-    $("train-preview-note").textContent = "已复制当前命令。";
-  } catch {
-    $("train-preview-note").textContent = "无法自动复制，请选中下方命令后手动复制。";
-  }
-};
-$("form").onsubmit = async ev => {
-  ev.preventDefault();
-  if (trainingBusy || $("start-training").disabled) return;
-  formError();
-  const target = $("train-target").value, body = formBody();
-  const t = trainSource()?.templates[body.template];
-  if (!t) { formError("当前运行位置没有可用的模板。"); return; }
-  if (t.needs_dataset) {
-    const host = target === "remote" ? "训练机 " + (remote.settings?.ssh || "") : "本机";
-    const warning = target === "remote" ? "将在训练机上启动训练并占用显卡。\n" + $("train-gpu").textContent
-      : "将在本机启动训练并占用计算资源。";
-    if (!confirm([warning, host + " · " + t.label, "数据集 " + body.dataset,
-      "训练 " + body.steps + " 步，批量 " + body.batch, "确认启动？"].join("\n"))) return;
-  }
-  const route = trainRoute("start");
-  rememberDraft();
-  trainingBusy = true;
-  $("form").querySelectorAll("button, input, select").forEach(node => { node.disabled = true; });
-  $("start-training").querySelector("span").textContent = "正在启动…";
-  try {
-    const r = await api(route, body);
-    choseJobSource = true;
-    $("job-source").value = target;
-    $("job-filter").value = "all";
-    $("job-search").value = "";
-    selected = r.job.id;
-    $("detail").hidden = true;
-    showTab("jobs");
-  } catch (e) { formError(e.message); }
-  finally {
-    trainingBusy = false;
-    $("train-target").disabled = false;
-    renderForm();
-  }
-};
-
-let jobsRequest = 0, jobReadError = "", detailRequest = 0;
-async function refreshJobs() {
-  const source = $("job-source").value, request = ++jobsRequest;
-  if (source === "remote") {
-    try {
-      const result = await api("/api/training/jobs");
-      if (request !== jobsRequest || $("job-source").value !== source) return;
-      jobReadError = "";
-      remoteJobs = result.jobs;
-      $("remote-job-status").textContent = (result.gpus || []).map(fmtGpu).join(" · ");
-    } catch (e) {
-      if (request !== jobsRequest || $("job-source").value !== source) return;
-      remoteJobs = [];
-      jobReadError = e.message;
-      $("remote-job-status").textContent = e.message;
-    }
-  } else {
-    jobReadError = "";
-    $("remote-job-status").textContent = "";
-  }
-  if (request !== jobsRequest || $("job-source").value !== source) return;
-  $("remote-job-status").classList.toggle("err", Boolean(jobReadError));
-  renderJobs();
-  if (selected && visibleJobs().some(j => j.id === selected)) loadDetail();
-}
-
-$("job-source").onchange = () => {
-  choseJobSource = true;
-  selected = null;
-  $("detail").hidden = true;
-  $("joblist").dataset.html = "";
-  $("joblist").textContent = "正在读取任务…";
-  $("job-read-error").hidden = true;
-  refreshJobs();
-};
-function visibleJobs() {
-  const raw = $("job-source").value === "remote" ? remoteJobs : data?.jobs || [];
-  const term = $("job-search").value.trim().toLowerCase(), filter = $("job-filter").value;
-  return raw.filter(j => (filter === "all" || j.status === filter) &&
-    [j.id, j.label, j.params?.dataset].some(value => String(value || "").toLowerCase().includes(term)));
-}
-function renderJobs() {
-  const jobs = visibleJobs();
-  const filtered = $("job-filter").value !== "all" || $("job-search").value.trim();
-  $("job-count-view").textContent = "共 " + jobs.length + " 项";
-  if (!jobs.some(j => j.id === selected)) {
-    $("detail").hidden = true;
-    $("stop").hidden = true;
-    $("job-read-error").hidden = true;
-  }
-  if (!jobs.length) {
-    const heading = jobReadError ? "无法读取训练机任务" : filtered ? "没有符合筛选条件的任务" : "还没有训练任务";
-    const text = jobReadError ? "请核对训练机的连接设置。" : filtered ? "试试其他状态或搜索关键词。" : "可先运行管线自检，检查任务和日志流程。";
-    const action = jobReadError ? "重试" : filtered ? "清除筛选" : "新建训练";
-    updateDataTable($("joblist"), `<div class="card data-empty"><h3>${heading}</h3>
-      <p>${text}</p><button class="ghost" type="button" id="job-empty-action">${action}</button></div>`);
-    $("job-empty-action").onclick = () => {
-      if (jobReadError) refreshJobs();
-      else if (filtered) { $("job-search").value = ""; $("job-filter").value = "all"; filterJobs(); }
-      else showTab("train");
-    };
-    return;
-  }
-  const html = `<div class="card data-table-card"><div class="table-scroll">
-    <table class="data-table" aria-label="训练任务"><thead><tr>
-    <th>任务</th><th>模型</th><th>数据集</th><th>步数</th><th>开始时间</th><th>状态</th></tr></thead><tbody>` +
-    jobs.map(j => `<tr class="pick ${j.id === selected ? "on" : ""}" data-id="${esc(j.id)}">
-      <td data-label="任务"><button type="button" class="text-link" data-focus-key="job:${esc(j.id)}" aria-pressed="${j.id === selected}">${esc(j.id)}</button></td>
-      <td data-label="模型">${esc(j.label)}</td><td data-label="数据集">${esc(j.params?.dataset || "无")}</td>
-      <td data-label="步数">${esc(j.params?.steps ?? "—")}</td><td data-label="开始时间">${esc(fmtTime(j.started) || "—")}</td>
-      <td data-label="状态"><span class="st ${esc(j.status)}">${esc(STATUS[j.status] || j.status)}</span></td></tr>`).join("") + "</tbody></table></div></div>";
-  updateDataTable($("joblist"), html);
-}
-function filterJobs() {
-  renderJobs();
-  if (selected && visibleJobs().some(j => j.id === selected)) loadDetail();
-}
-$("job-search").oninput = filterJobs;
-$("job-filter").onchange = filterJobs;
-$("joblist").onclick = event => {
-  const tr = event.target.closest("tr[data-id]");
-  if (!tr) return;
-  selected = tr.dataset.id;
-  $("detail").hidden = true;
-  $("stop").hidden = true;
-  renderJobs();
-  loadDetail(true);
-};
-
-async function loadDetail(focus = false) {
-  let d;
-  const id = selected, source = $("job-source").value, request = ++detailRequest;
-  const current = () => request === detailRequest && id === selected
-    && source === $("job-source").value && visibleJobs().some(job => job.id === id);
-  const route = source === "remote" ? "/api/training/job" : "/api/job";
-  try {
-    d = await api(route + "?id=" + encodeURIComponent(id));
-    if (d.job?.id !== id) throw new Error("任务编号与请求不一致");
-  } catch (e) {
-    if (current()) {
-      $("detail").hidden = true;
-      $("job-read-error").textContent = "读取任务详情失败，" + e.message;
-      $("job-read-error").hidden = false;
-    }
-    return;
-  }
-  if (!current()) return;
-  const j = d.job;
-  $("detail").hidden = false;
-  $("job-read-error").hidden = true;
-  $("detail").dataset.jobId = id;
-  $("detail").dataset.source = source;
-  if (focus) $("dtitle").focus({preventScroll:true});
-  $("dtitle").textContent = j.label + " · " + j.id;
-  $("dstatus").className = "st " + j.status;
-  $("dstatus").textContent = (STATUS[j.status] || j.status) + (j.returncode != null ? `（退出码 ${j.returncode}）` : "");
-  $("stop").hidden = j.status !== "running";
-  $("dcmd").textContent = "cd " + quote(j.cwd) + "\n" + j.argv.map(quote).join(" ");
-  const log = $("dlog"), atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 30;
-  log.textContent = d.log || "（暂无输出）";
-  if (atEnd) log.scrollTop = log.scrollHeight;
-  jobPoints = d.points || [];
-  $("chart").innerHTML = chart(jobPoints);
-  const result = d.summary || {};
-  const progress = $("job-progress");
-  progress.hidden = !(Number.isFinite(result.steps) && Number(result.total_steps) > 0);
-  if (!progress.hidden) {
-    progress.max = result.total_steps;
-    progress.value = result.steps;
-  }
-  const stats = [
-    ["训练进度", result.steps == null ? "未报告步数" : result.steps + " / " + result.total_steps],
-    ["最新 loss", result.latest_loss == null ? "未记录" : result.latest_loss],
-    ["学习率", result.learning_rate ?? "未记录"],
-    ["总耗时", result.seconds == null ? "—" : result.seconds.toFixed(1) + " 秒"],
-  ];
-  $("job-result").innerHTML = stats.map(([key, value]) => "<div><dt>" + esc(key) + "</dt><dd>" + esc(value) + "</dd></div>").join("");
-  if (focus) $("dtitle").scrollIntoView({block:"nearest"});
-  $("job-failure").hidden = !result.error;
-  $("job-failure").textContent = result.error || "";
-  const where = source === "remote" ? "训练机 " : "";
-  const missing = !d.checkpoint && d.expects_checkpoint && j.status === "finished";
-  $("dcheckpoint").hidden = !d.checkpoint && !missing;
-  $("dcheckpoint").textContent = d.checkpoint ? "检查点（" + where + "第 " + (d.checkpoint_step ?? "?") + " 步）" + d.checkpoint
-    : "任务已完成，但没有找到检查点。";
-  $("dcheckpoint").classList.toggle("err", missing);
-  const evaluation = d.evaluation;
-  $("job-eval").hidden = !evaluation;
-  if (evaluation) {
-    const groups = [["left_arm", "左臂"], ["left_hand", "左手"], ["right_arm", "右臂"], ["right_hand", "右手"]];
-    const cell = value => value == null ? "—" : value.toFixed(4);
-    $("job-eval-table").innerHTML = "<tr><th>帧</th><th>输出形状</th><th>有限值</th>" +
-      groups.map(([, label]) => "<th>" + label + "</th>").join("") + "</tr>" +
-      evaluation.rows.map(row => "<tr><td>" + esc(row.frame) + "</td><td>(" + esc(row.shape) + ")</td><td>" + (row.finite ? "是" : "否") + "</td>" +
-        groups.map(([key]) => "<td>" + cell(row.errors[key]) + "</td>").join("") + "</tr>").join("") +
-      "<tr><th colspan=\"3\">平均绝对误差</th>" + groups.map(([key]) => "<th>" + cell(evaluation.mean[key]) + "</th>").join("") + "</tr>";
-  }
-}
-$("stop").onclick = async () => {
-  const source = $("job-source").value;
-  const id = selected;
-  if (!id || $("detail").dataset.jobId !== id || $("detail").dataset.source !== source
-      || $("detail").hidden || $("stop").hidden || $("stop").disabled) return;
-  const running = visibleJobs().find(job => job.id === id && job.status === "running");
-  if (!running) { refreshJobs(); return; }
-  const where = source === "remote" ? "训练机 " + (remote.settings?.ssh || "") : "本机";
-  if (!confirm("确认停止这个训练任务？\n" + where + " · " + id + "\n" + running.label
-    + "\n未保存的训练进度可能丢失。")) return;
-  const route = source === "remote" ? "/api/training/stop" : "/api/stop";
-  $("stop").disabled = true;
-  try {
-    await api(route, {id});
-    await refresh();
-  } catch (e) {
-    if (selected === id && $("job-source").value === source) {
-      $("job-read-error").textContent = "停止任务失败，" + e.message;
-      $("job-read-error").hidden = false;
-    }
-  } finally { $("stop").disabled = false; }
-};
-
-let jobPoints = [], chartWidth = 0;
-new ResizeObserver(() => {
-  const width = $("chart").clientWidth;
-  if (width && width !== chartWidth) {
-    chartWidth = width;
-    $("chart").innerHTML = chart(jobPoints);
-  }
-}).observe($("chart"));
-
-document.addEventListener("kuavo-manual-refresh", () => {
-  if (["train", "datasets", "jobs"].some(id => !$(id).hidden)) refreshRemote(true);
-});
-
-function chart(pts) {
-  pts = pts.filter(p => Number.isFinite(p[0]) && Number.isFinite(p[1]));
-  if (!pts.length) return `<div class="empty" style="border:0">这次任务还没有 loss 记录。</div>`;
-  const W = Math.max(284, Math.min(720, $("chart").clientWidth - 16));
-  const H = W < 480 ? 208 : 264, L = W < 480 ? 44 : 52, R = 24, T = 14, B = 54;
-  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
-  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(0, ...ys), y1 = Math.max(...ys) * 1.05 || 1;
-  const sx = x => L + (x - x0) / (x1 - x0 || 1) * (W - L - R), sy = y => T + (1 - (y - y0) / (y1 - y0 || 1)) * (H - T - B);
-  let g = "";
-  const splits = W < 480 ? 3 : 4;
-  for (let i = 0; i <= splits; i++) {
-    const y = y0 + (y1 - y0) * i / splits, x = x0 + (x1 - x0) * i / splits;
-    g += `<line x1="${L}" x2="${W - R}" y1="${sy(y)}" y2="${sy(y)}" stroke="var(--line)"/>` +
-         `<text x="${L - 8}" y="${sy(y) + 4}" text-anchor="end">${y.toFixed(2)}</text>` +
-         `<text x="${sx(x)}" y="${H - 34}" text-anchor="middle">${Math.round(x)}</text>`;
-  }
-  const path = pts.map((p, i) => (i ? "L" : "M") + sx(p[0]).toFixed(1) + " " + sy(p[1]).toFixed(1)).join(" ");
-  const last = pts[pts.length - 1];
-  const legend = W < 480 ? "训练步数 / loss" : `训练步数 / loss　最新 ${last[1].toFixed(4)}（第 ${Math.round(last[0])} 步）`;
-  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="loss 曲线">${g}` +
-    `<path d="${path}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round"/>` +
-    `<circle cx="${sx(last[0])}" cy="${sy(last[1])}" r="3.5" fill="var(--accent)"/>` +
-    `<text x="${L}" y="${H - 8}">${legend}</text></svg>`;
-}
-
-timer = setInterval(() => { if (!document.hidden) refresh(); }, 2500);
-function tabExists(name) { return [...document.querySelectorAll("#workspace-nav [data-tab]")].some(b => b.dataset.tab === name); }
-let first = "overview";
-try { first = localStorage.getItem("tab") || first; } catch (e) {}
-if (tabExists(location.hash.slice(1))) first = location.hash.slice(1);
-showTab(tabExists(first) ? first : "overview", "replace");
-window.addEventListener("hashchange", () => {
-  const name = location.hash.slice(1);
-  if (name === "workspace-content") return;
-  const page = tabExists(name) ? name : "overview";
-  if ($(page).hidden) showTab(page, "replace");
-});
-</script>
+<script src="/console.js"></script>
+<script src="/datasets.js"></script>
+<script src="/training.js"></script>
+<script src="/jobs.js"></script>
+<script src="/comparison.js" defer></script>
+<script src="/experiments.js" defer></script>
 <script src="/recordings.js" defer></script>
 <script src="/exports.js" defer></script>
 <script src="/live.js" defer></script>
@@ -2130,9 +1472,11 @@ window.addEventListener("hashchange", () => {
   </form>
 </dialog>
 <script src="/robot.js" defer></script>
+<script src="/aspire-timeline.js" defer></script>
 <script src="/aspire.js" defer></script>
 <script src="/workflow.js" defer></script>
 <script src="/workbench.js" defer></script>
+<script src="/overview.js" defer></script>
 <script type="module" src="/pose.js"></script>
 </body>
 </html>

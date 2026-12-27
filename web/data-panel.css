@@ -6,9 +6,9 @@
 :is(#recordings,#exports,#datasets,#train,#jobs) [data-tone="bad"] { color: var(--bad); }
 :is(#recordings,#exports,#datasets,#train,#jobs) [data-tone="good"] { color: var(--ok); }
 .data-badge, #recording-list .outcome { display: inline-flex; align-items: center; gap: 6px; flex: none; width: fit-content; padding: 3px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; color: var(--muted); background: var(--bg); }
-.data-badge[data-tone="good"], #recording-list .outcome[data-outcome="success"] { background: var(--soft); color: var(--ok); }
-.data-badge[data-tone="warn"], #recording-list .outcome[data-outcome="unreviewed"] { background: #fff4db; color: var(--warn); }
-.data-badge[data-tone="bad"], #recording-list .outcome[data-outcome="failure"] { background: #fceced; color: var(--bad); }
+.data-badge[data-tone="good"], #recording-list .outcome[data-outcome="success"] { background: color-mix(in srgb,var(--ok) 10%,var(--panel)); color: var(--ok); }
+.data-badge[data-tone="warn"], #recording-list .outcome[data-outcome="unreviewed"] { background: color-mix(in srgb,var(--warn) 10%,var(--panel)); color: var(--warn); }
+.data-badge[data-tone="bad"], #recording-list .outcome[data-outcome="failure"] { background: color-mix(in srgb,var(--bad) 10%,var(--panel)); color: var(--bad); }
 #recordings .recording-tools:not([open]) { display: none; }
 #recordings .recording-tools { margin-bottom: 16px; padding: 0; }
 #recordings .recording-tools-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 24px; padding: 8px 20px 20px; }
@@ -39,14 +39,14 @@
 #recording-list:empty { display: none; }
 #recording-list .folder { margin: 0 0 4px 4px; font: 12px var(--mono); }
 #recordings #recording-list button.ghost { display: grid; grid-template-columns: minmax(0,1fr) max-content; justify-content: initial; align-items: start; gap: 4px; border-color: transparent; padding: 12px; font-size: 14px; text-align: left; }
-#recordings #recording-list button.ghost[aria-pressed="true"] { background: var(--soft); border-color: #9bcfc2; color: var(--accent); }
+#recordings #recording-list button.ghost[aria-pressed="true"] { background: var(--soft); border-color: color-mix(in srgb,var(--accent) 30%,var(--line)); color: var(--accent); }
 #recording-list .recording-filename { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #recording-list small { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; font-variant-numeric: tabular-nums; grid-column: 1/-1; }
 #recording-list .queue-issue { color: var(--bad); }
 #recording-list .outcome { font-size: 11px; line-height: 1.35; padding: 3px 6px; }
 #review-remaining { color: var(--accent); font-size: 13px; }
 #recordings .recording-keys { padding: 12px 0 0; margin: 0; border-top: 1px solid var(--line); line-height: 1.9; font-size: 12px; }
-#recordings .recording-player { padding: 16px; }
+#recordings .recording-player { padding: 20px; }
 #recordings .recording-player .recording-head { align-items: center; gap: 12px; }
 .recording-title-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 #recording-title { margin: 0; max-width: 100%; font-size: 18px; }
@@ -57,7 +57,7 @@
 #recording-index { min-width: 44px; font-family: var(--mono); }
 #recording-cameras { grid-template-columns: minmax(0,2fr) minmax(0,1fr); gap: 8px; margin: 16px 0 0; }
 #recording-cameras figure { grid-column: auto; grid-row: auto; order: 0; min-height: 0; border: 0; border-radius: 10px; }
-#recording-cameras .camera-image { height: auto; aspect-ratio: 4/3; background: #14262c; }
+#recording-cameras .camera-image { height: auto; aspect-ratio: 4/3; background: #101729; }
 #recording-cameras figure.primary-view { grid-row: span 2; order: -1; }
 #recording-cameras figure.primary-view .camera-image { aspect-ratio: auto; height: 100%; }
 #recording-cameras figure:only-child { grid-column: 1 / -1; }
@@ -66,13 +66,13 @@
 #recording-cameras figcaption { top: 0; left: 0; width: 100%; height: 100%; padding: 0; background: none; }
 #recording-cameras button { display: flex; width: 100%; height: 100%; align-items: start; padding: 8px; background: transparent; font-size: 0; color: white; border: 0; }
 #recording-cameras button::before { content: attr(data-camera-label); background: rgb(15 31 37 / .88); font-size: 12px; padding: 4px 8px; border-radius: 6px; }
-#recording-cameras button:is(:focus-visible,:hover) { outline: 2px solid #9ae4d0; outline-offset: -3px; border-radius: 10px; }
-#recordings .playback { margin: 12px 0 16px; gap: 12px; }
-#recording-position { padding: 0; cursor: pointer; min-height: 28px; flex: 1; accent-color: var(--accent); }
-#recording-speed { width: auto; font-size: 13px; padding: 6px 8px; }
-#recording-time { min-width: 12ch; font: 12px var(--mono); }
+#recording-cameras button:is(:focus-visible,:hover) { outline: 2px solid var(--accent); outline-offset: -3px; border-radius: 10px; }
+#recordings .playback { margin: 10px 0 16px; gap: 6px; }
+#recording-position { margin: 0; padding: 0; cursor: ew-resize; position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
+#recording-speed { width: auto; margin-left: auto; font-size: 13px; padding: 6px 8px; }
+#recording-time { margin-left: 6px; min-width: 12ch; font-variant-numeric: tabular-nums; font: 12px var(--mono); }
 #play-recording { min-width: 76px; padding: 8px 12px; }
-#recording-review { max-width: none; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 16px 0; padding: 12px 0; border-block: 1px solid var(--line); }
+#recording-review { max-width: none; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 16px 0; padding: 12px; background: var(--surface,var(--bg)); border-radius: 12px; }
 #recording-review label { display: inline-flex; align-items: center; gap: 8px; color: var(--ink); }
 #review-follow { margin: 0; width: 16px; height: 16px; accent-color: var(--accent); }
 #recording-outcome { width: auto; }
@@ -93,14 +93,14 @@
 #recording-topics table { min-width: max-content; }
 #recording-summary { margin-block: 12px; }
 
-.data-export-layout { display: grid; grid-template-columns: minmax(0,1.25fr) minmax(300px,1fr); gap: 16px; align-items: start; }
+.data-export-layout { display: grid; grid-template-columns: minmax(0,1.18fr) minmax(330px,1fr); gap: 20px; align-items: start; }
 #exports h3 { margin: 0 0 20px; display: flex; align-items: center; gap: 8px; font-size: 16px; }
 #export-form { display: grid; grid-template-columns: minmax(0,1fr); gap: 16px; }
 #export-form label { gap: 8px; }
 #export-form .export-format-note { margin: -8px 0 0; font-size: 12px; }
 #export-source-hint { margin: 0; background: var(--bg); color: var(--ink); border-radius: 8px; padding: 12px; }
 #export-preview { color: var(--muted); font-size: 14px; }
-#export-preview > strong { display: block; padding: 12px; background: var(--soft); color: var(--accent); border-radius: 8px; overflow-wrap: anywhere; }
+#export-preview > strong { display: block; color: var(--ink); font-size: 15px; overflow-wrap: anywhere; }
 #export-preview dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: baseline; gap: 12px 20px; margin: 16px 0; }
 #export-preview dd { margin: 0; text-align: right; color: var(--ink); overflow-wrap: anywhere; }
 #export-preview dd[data-tone=good] { color: var(--ok); }
@@ -140,7 +140,7 @@
 }
 @media (max-width: 480px) {
   #recordings .recording-head-text { flex-basis: 100%; }
-  #recording-position { order: -1; flex-basis: 100%; }
+  #recording-time { order: 1; flex-basis: 100%; text-align: center; margin: 0; }
   #recordings .playback { justify-content: space-between; }
   #recordings .recording-nav { justify-content: space-between; width: 100%; }
   #recordings #export-recording { width: 100%; }
@@ -148,15 +148,15 @@
 }
 
 /* 数据集、训练配置与任务共享的表格和状态。 */
-.data-toolbar, .data-picker, .data-paths { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
-.data-toolbar, .data-paths { justify-content: space-between; margin-bottom: 16px; }
+.data-toolbar, .data-picker { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.data-toolbar { justify-content: space-between; margin-bottom: 16px; }
 .data-toolbar .row { gap: 16px; }
 .data-toolbar output, .data-paths p, #remote-job-status { font-size: 13px; color: var(--muted); }
 .data-picker { gap: 8px; color: var(--ink); }
 .data-picker select { width: auto; }
-.data-paths { padding-block: 12px; border-block: 1px solid var(--line); }
+
 .data-paths p { overflow-wrap: anywhere; margin: 0; }
-.data-paths code { color: var(--ink); }
+.data-paths code { color: var(--muted); background: none; padding: 0; }
 .data-toolbar input[type=search] { width: 100%; padding-left: 40px; }
 #datasets .data-table-card, #jobs .data-table-card { padding: 0; overflow: hidden; }
 .data-table-card + .data-table-card { margin-top: 16px; }
@@ -186,7 +186,7 @@
 #training-status { margin: 4px 0 0; }
 #training-form { max-width: none; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
 #training-form .training-fields { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,160px); gap: 12px; }
-.train-layout { display: grid; grid-template-columns: minmax(0,1.25fr) minmax(288px,1fr); align-items: start; gap: 16px; }
+.train-layout { display: grid; grid-template-columns: minmax(0,1.18fr) minmax(330px,1fr); align-items: start; gap: 20px; }
 #train #form { max-width: none; margin: 0; display: grid; grid-template-columns: minmax(0,1fr); gap: 16px; }
 #form h3, #train .training-preview h3 { display: flex; align-items: center; gap: 8px; margin: 0; }
 #form label { color: var(--ink); gap: 8px; }
@@ -209,29 +209,25 @@
 #joblist .data-table .pick.on td { background: var(--soft); }
 #jobs .st { display: inline-flex; align-items: center; gap: 6px; white-space: normal; font-weight: 600; }
 #jobs .st::before { content: ""; width: 6px; height: 6px; flex: none; border-radius: 50%; background: currentColor; }
-#jobs .st.finished, #jobs .st.running { color: var(--ok); background: var(--soft); }
+#jobs .st.finished { color: var(--ok); background: color-mix(in srgb,var(--ok) 10%,var(--panel)); }
 #jobs .st.running { color: var(--warn); background: color-mix(in srgb,var(--warn) 10%,var(--panel)); }
 #jobs .st.failed, #jobs .st.lost { background: color-mix(in srgb,var(--bad) 10%,var(--panel)); }
 #detail .job-detail-head { margin-bottom: 12px; gap: 12px; }
 #dtitle { margin: 0; font-size: 18px; overflow-wrap: anywhere; flex: 1; min-width: min(192px,100%); }
 #detail #stop { color: var(--bad); }
 #job-progress { display: block; height: 6px; width: 100%; }
-#job-result { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; margin-block: 16px; }
-#job-result > div { padding: 12px 16px; background: var(--bg); border-radius: 10px; }
+#job-result { display: grid; grid-template-columns: minmax(0,1fr); margin: 0; }
+#job-result > div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px; padding: 15px 0; }
 #job-result dt { color: var(--muted); font-size: 12px; }
-#job-result dd { margin: 4px 0 0; font: 600 16px var(--mono); overflow-wrap: anywhere; }
-#detail .chart { max-width: 100%; overflow: auto; padding: 8px; }
+#job-result dd { margin: 0; font-size: 17px; font-variant-numeric: tabular-nums; letter-spacing: -.02em; font-weight: 650; overflow-wrap: anywhere; }
+#detail .chart { max-width: 100%; overflow: hidden; padding: 0; border: 0; background: transparent; cursor: crosshair; touch-action: pan-y; }
 #detail .chart svg { display: block; max-height: 340px; min-width: 0; }
-#detail .chart text { font: 12px var(--mono); }
+#detail .chart text { font: 11px var(--mono); }
 #dcheckpoint { padding-block: 12px; color: var(--ink); font-size: 13px; overflow-wrap: anywhere; }
 #dcheckpoint.err { color: var(--bad); }
 .job-command { padding-block: 12px; border-block: 1px solid var(--line); margin: 12px 0; }
 .job-command summary { font-weight: 600; }
 #detail > h3 { margin-top: 16px; }
-@media (prefers-color-scheme: dark) {
-  .data-badge[data-tone="warn"], #recording-list .outcome[data-outcome="unreviewed"] { background: color-mix(in srgb,var(--warn) 10%,var(--panel)); }
-  .data-badge[data-tone="bad"], #recording-list .outcome[data-outcome="failure"] { background: color-mix(in srgb,var(--bad) 10%,var(--panel)); }
-}
 @media (max-width: 1200px) {
   .data-table th, .data-table td { padding: 12px; }
 }
@@ -262,11 +258,10 @@
   .data-toolbar .data-picker { flex-wrap: nowrap; gap: 4px; font-size: 12px; }
   .data-toolbar .data-picker select { font-size: 14px; }
   #job-result { gap: 8px; }
-  #job-result > div { padding: 8px; }
+  #job-result > div { padding: 8px 0; }
 }
 
 #train .train-layout .card.training-preview { margin-top: 0; }
-#recording-cameras figure:not(.primary-view) button { align-items: end; }
 @media (max-width: 960px) {
   #recording-list { flex-direction: row; max-height: none; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x proximity; }
   #recording-list li { flex: 0 0 min(216px, 84%); scroll-snap-align: start; }
@@ -274,4 +269,302 @@
   #recordings #recording-list button.ghost { padding: 8px 12px; border-color: var(--line); }
   #recordings #recording-list button.ghost[aria-pressed=true] { border-color: var(--accent); }
   #recordings .recording-sidebar { gap: 8px; }
+}
+
+/* 录制复核与多段导出 */
+#capture-review, #capture-batch, #batch-checks { font-size: 13px; min-width: 0; }
+#capture-review { padding-top: 4px; }
+#capture-review [data-tone=good], #batch-checks [data-tone=good] { color: var(--ok); }
+#capture-review [data-tone=bad], #batch-checks [data-tone=bad], #capture-events [data-kind=gap] { color: var(--bad); }
+#capture-ready { overflow-wrap: anywhere; }
+#capture-origins { color: var(--muted); }
+#capture-review button, #capture-batch button, #batch-checks button { font-size: 12px; padding: 5px 9px; min-height: 32px; }
+#capture-events, #batch-rows, #batch-checks { max-height: 340px; overflow: auto; }
+#capture-events [data-kind=marked] { background: var(--soft); color: var(--accent); }
+#capture-events [data-kind=repeat] { color: var(--warn); }
+.capture-track { position: relative; height: 7px; margin: 10px 0; background: var(--line); overflow: hidden; border-radius: 3px; }
+.capture-track span { position: absolute; width: 3px; height: 100%; background: var(--accent); }
+.capture-track [data-kind=gap] { background: var(--bad); }
+.capture-track [data-kind=repeat] { background: var(--warn); }
+.capture-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(128px,100%),1fr)); gap: 10px; margin: 10px 0; }
+.capture-grid :is(input, select), .clip-row input { width: 100%; padding: 6px; min-width: 0; }
+.capture-grid button { margin-top: 4px; width: 100%; }
+#capture-review summary { cursor: pointer; }
+#capture-review #capture-interval { font-family: var(--mono); }
+#batch-content { padding-top: 10px; }
+#batch-rows { margin: 8px 0; }
+#batch-checks { display: grid; gap: 8px; margin-top: 12px; }
+#batch-checks button { justify-content: start; overflow-wrap: anywhere; text-align: left; }
+.clip-row { display: grid; align-items: center; grid-template-columns: minmax(0,1fr) 76px 76px max-content; gap: 6px; border-top: 1px solid var(--line); padding: 8px 0; }
+.clip-row span { overflow-wrap: anywhere; }
+.clip-review { grid-column: 1 / -1; display: flex; gap: 6px; min-width: 0; }
+.clip-review select { width: auto; flex: none; padding: 6px; }
+#capture-rgb-rows > div { display: grid; grid-template-columns: 112px repeat(3,minmax(0,1fr)); gap: 8px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); }
+#capture-rgb-rows span { font-size: 12px; line-height: 1.6; }
+#capture-rgb-rows [data-tone="warn"] { color: var(--warn); }
+@media (max-width: 900px) {
+  #capture-rgb-rows > div { grid-template-columns: 1fr; justify-items: start; gap: 3px; }
+}
+#capture-saved:empty, #batch-note:empty, #batch-checks:empty { display: none; }
+@media (max-width: 740px) {
+  .clip-row { grid-template-columns: minmax(0,1fr) minmax(0,1fr) max-content; }
+  .clip-row span { grid-column: 1 / -1; }
+}
+
+/* 数据页统一使用紧凑的标题图标和辅助说明。 */
+:is(#recordings,#exports,#datasets,#train,#jobs) {
+  --data-hover: color-mix(in srgb, var(--accent) 4%, var(--panel));
+  --data-surface: var(--surface,var(--bg));
+  font-variant-numeric: tabular-nums;
+}
+:is(#recordings,#exports,#datasets,#train,#jobs) .card { border-radius: 16px; }
+:is(#recordings,#exports,#datasets,#train,#jobs) :is(input,select):not([type=range]):focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb,var(--accent) 13%, transparent);
+}
+:is(#exports,#train) :is(.export-config,.export-summary,.training-preview,#form) { padding: 24px; }
+:is(#exports,#train) .data-head { gap: 11px; font-size: 17px; }
+:is(#exports,#train) :is(#form,#export-form) { gap: 18px; }
+:is(#exports,#train) :is(#form,#export-form) label { color: var(--ink); font-weight: 550; }
+:is(#exports,#train) :is(#form,#export-form) :is(select,input[type=number],input[type=text]) { font-size: 14px; min-height: 42px; font-weight: 450; }
+:is(#exports,#train) .data-head + label { margin-top: 2px; }
+.data-mark { display: inline-grid; place-items: center; background: var(--soft); color: var(--accent); border-radius: 10px; width: 34px; height: 34px; flex: none; }
+.data-empty .data-mark { width: 56px; height: 56px; margin-bottom: 6px; border-radius: 18px; }
+:is(#recordings,#datasets,#jobs) .data-empty .icon { width: 27px; height: 27px; }
+:is(#recordings,#datasets,#jobs) .data-empty { padding-block: clamp(40px,7vw,88px); gap: 8px; }
+:is(#recordings,#datasets,#jobs) .data-empty p { margin: 0 0 12px; }
+:is(#recordings,#datasets,#jobs) .data-empty h3 { margin: 0; }
+:is(#recordings,#datasets,#jobs,#train) progress {
+  appearance: none; border: 0; display: block; overflow: hidden; border-radius: 99px; background: var(--line);
+}
+:is(#recordings,#datasets,#jobs,#train) progress::-webkit-progress-bar { background: var(--line); }
+:is(#recordings,#datasets,#jobs,#train) progress::-webkit-progress-value { background: var(--accent); border-radius: 99px; }
+
+/* 回放时间线使用两条独立量纲的关节变化曲线，拖动区仍为原生滑块。 */
+#recordings { --motion-hand: #169e99; }
+html[data-theme=dark] #recordings { --motion-hand: #56d2c9; }
+#recordings .recording-sidebar-head .icon { color: var(--accent); }
+#recordings .recording-sidebar-head h3 { font-size: 15px; }
+#recordings #recording-list .ghost { border-radius: 11px; }
+#recordings #recording-list button.ghost[aria-pressed="true"] { box-shadow: inset 3px 0 0 var(--accent); }
+#recording-list .folder { padding: 5px 0; }
+#recordings .recording-keys { display: flex; flex-wrap: wrap; gap: 7px 14px; }
+#recordings .recording-keys kbd { padding: 2px 4px; background: var(--data-surface); border: 1px solid var(--line); border-radius: 5px; color: var(--ink); margin-right: 2px; }
+#recording-cameras { background: #121b2b; border-radius: 14px; padding: 6px; gap: 6px; }
+#recording-cameras button::before { background: #111b2ed9; font-weight: 550; border: 1px solid #ffffff24; backdrop-filter: blur(12px); }
+#recording-cameras button[aria-pressed=true]::before { background: #111b2ee6; border-color: #ffffff45; }
+#recording-cameras figure button { align-items: end; }
+#recording-cameras figure:not(.primary-view) button:hover::after { content: "设为主画面"; align-self: end; margin-left: auto; color: white; background: #10182bbf; padding: 4px 8px; border-radius: 6px; font-size: 12px; }
+#recording-media .motion-rail { margin-top: 14px; }
+.motion-key { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; margin-bottom: 7px; font-size: 12px; color: var(--muted); }
+.motion-key span:first-child { font-weight: 600; color: var(--ink); }
+.motion-key :is(.arm-key,.hand-key)::before, #job-distribution button::before, #ds-legend button::before, #dslist h3::before {
+  content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--series-color,var(--accent)); flex: none;
+}
+.motion-key .arm-key::before, .motion-key .hand-key::before { margin-right: 6px; vertical-align: middle; }
+.motion-key .hand-key { --series-color: var(--motion-hand); }
+#recording-current { margin-left: auto; font: 12px var(--mono); }
+#recording-wave { height: 46px; border-radius: 8px; background: var(--data-surface); position: relative; }
+#recording-wave:focus-within { box-shadow: 0 0 0 2px var(--accent); }
+#motion-plot { width: 100%; height: 100%; display: block; }
+#motion-cursor { position: absolute; top: 0; bottom: 0; width: 2px; left: 0; transform: translateX(-1px); background: var(--ink); }
+#motion-cursor::before { content:""; position:absolute; top:0; left:-3px; width:8px; height:7px; background:var(--ink); border-radius:1px 1px 4px 4px; }
+#recordings .playback button.ghost { height: 36px; min-height: 36px; width: 36px; padding: 0; }
+#recordings #play-recording { min-height: 36px; }
+#capture-review { border-top: 1px solid var(--line); padding-top: 14px; }
+#capture-review .capture-track:not(:has(span)), #capture-events:empty { display: none; }
+#capture-review #capture-events:not(:empty) { margin-top: 10px; }
+#recordings .recording-player #capture-review details { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; }
+#capture-review details[open] summary { margin-bottom: 12px; }
+#recordings .series-panel canvas { margin-top: 12px; }
+#recordings .recording-tools-grid > div:first-child { background: var(--data-surface); border-radius: 12px; padding: 18px; align-self: start; }
+#recordings .recording-tools > summary { padding-block: 18px; }
+
+/* 转换和训练共用参数区和右侧预览，屏幕较窄时预览区排到参数下方。 */
+.export-flow, #train-scale {
+  background: linear-gradient(105deg,var(--soft),color-mix(in srgb,var(--accent) 4%,var(--panel)));
+  padding: 18px; border-radius: 13px; display: grid; align-items: center; text-align: center; gap: 10px;
+  color: var(--muted); margin-bottom: 18px;
+}
+.export-flow { grid-template-columns: minmax(0,1fr) auto minmax(0,1fr); }
+.export-flow > div { min-width: 0; display: grid; justify-items: center; gap: 3px; }
+#exports .export-flow > div .icon { width: 23px; height: 23px; margin-bottom: 6px; color: var(--accent); }
+#exports .export-flow > .icon { color: var(--muted); width: 24px; height: 24px; }
+.export-flow strong { color: var(--ink); font-size: 14px; }
+.export-flow small { font-size: 12px; }
+#exports .export-actions { padding-top: 16px; border-top: 1px solid var(--line); justify-content: end; }
+#exports #export-source-hint { font-size: 13px; color: var(--warn); background: color-mix(in srgb,var(--warn) 8%,var(--panel)); }
+#export-open-source { margin-top: 10px; }
+#batch-content .clip-row { padding: 12px 0; gap: 8px; }
+#capture-batch .icon { width: 15px; height: 15px; }
+#capture-batch #batch-add { background: var(--soft); border-color: transparent; color: var(--accent); }
+#capture-batch #batch-content p, #batch-checks p { font-size: 13px; }
+#batch-content .batch-use { padding-bottom: 8px; }
+#batch-checks button { padding: 9px 12px; }
+#train .training-host { display: flex; gap: 14px; align-items: center; }
+#train .training-host > div:first-of-type { flex: 1; min-width: 0; }
+#train .training-host h3 { display: flex; gap: 10px; align-items: center; margin: 0; font-size: 15px; }
+#train .training-host .data-mark { width: 42px; height: 42px; }
+#train .training-host .data-mark svg { width: 22px; height: 22px; }
+#train .training-host p { font-size: 13px; }
+#training-memory { display: grid; gap: 8px; min-width: 190px; max-width: 38%; padding: 0 12px; }
+#training-memory > div { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 4px 12px; font-size: 12px; color: var(--muted); }
+#training-memory progress { width: 100%; grid-column: 1 / -1; height: 6px; }
+#train .train-inputs { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px; }
+#form > .train-inputs:first-of-type { grid-template-columns: minmax(122px,1fr) minmax(0,2fr); }
+#opts { display: grid; gap: 8px; }
+#opts :is(label,input) { cursor: pointer; }
+#opts input { margin: 0; width: 16px; height: 16px; }
+#train #train-scale { margin: 20px 0; grid-template-columns: minmax(0,1fr) auto minmax(0,.8fr) auto minmax(0,1.4fr); font-size: 12px; }
+#train-scale > div { display: grid; gap: 4px; }
+#train-scale strong { font-size: clamp(15px,1.4vw,20px); color: var(--ink); letter-spacing: -.03em; overflow-wrap: anywhere; }
+#train-scale > div:last-child strong { color: var(--accent); }
+#train #train-guidance { margin: 12px 0 4px; }
+#cmd, #detail pre { background: #111c30; color: #dce5f6; border: 1px solid #ffffff1a; font-size: 12.5px; }
+#train .training-preview, #exports .export-summary { position: sticky; top: calc(var(--bar) + 16px); }
+
+/* 本机规模按数据集统计，图例可切换格式筛选。 */
+#datasets .ds-overview { display: grid; grid-template-columns: minmax(0,1.45fr) minmax(260px,1fr); align-items: center; padding: 22px 24px; gap: 24px; margin-bottom: 22px; }
+#ds-volume { min-width: 0; }
+.ds-volume-head, .ds-volume-head h3, .data-paths h3 { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.ds-volume-head { justify-content: space-between; }
+.ds-volume-head small { color: var(--muted); font-size: 12px; }
+#datasets .ds-volume-head h3 { margin: 0; }
+#datasets .ds-overview .icon { color: var(--accent); }
+#ds-totals { display: flex; align-items: baseline; margin: 16px 0; gap: clamp(26px,5.5vw,95px); }
+#ds-totals dt { color: var(--muted); font-size: 13px; }
+#ds-totals dd { margin: 3px 0 0; font-size: clamp(22px,2.2vw,30px); letter-spacing: -.035em; font-weight: 650; line-height: 1.2; overflow-wrap: anywhere; }
+#datasets [data-series="v2.1"] { --series-color: #12a398; }
+#datasets [data-series="other"] { --series-color: #9570d6; }
+html[data-theme=dark] #datasets [data-series="v2.1"] { --series-color: #55ccb9; }
+.ds-distribution { display: flex; overflow: hidden; height: 9px; border-radius: 10px; gap: 3px; }
+.ds-distribution:empty { background: var(--line); }
+.ds-distribution span { background: var(--series-color,var(--accent)); }
+#ds-legend { display: flex; gap: 2px 10px; flex-wrap: wrap; margin: 7px 0 -6px -6px; }
+#ds-legend button, #job-distribution button { display: inline-flex; gap: 7px; align-items: center; padding: 5px 7px; color: var(--muted); font-size: 12px; font-weight: 500; border-radius: 7px; }
+#ds-legend b, #job-distribution b { font-weight: 600; color: var(--ink); }
+#ds-legend button:is(:hover,[aria-pressed=true]), #job-distribution button:is(:hover,[aria-pressed=true]) { background: var(--soft); color: var(--accent); }
+.data-paths { display: grid; gap: 18px; min-width: 0; border-left: 1px solid var(--line); padding: 6px 0 6px 24px; }
+.data-paths > div { display: flex; align-items: baseline; gap: 10px; }
+.data-paths > div > div { min-width: 0; }
+#datasets .data-paths h3 { font-size: 14px; margin: 0 0 2px; }
+#datasets .data-paths .icon { color: var(--muted); transform: translateY(3px); }
+#datasets .data-paths p { font-size: 13px; margin: 0; }
+#ds-verified { font-size: 12px; font-weight: 500; color: var(--muted); }
+#dslist .data-table-card h3 small { background: var(--data-surface); padding: 3px 7px; border-radius: 6px; }
+:is(#dslist,#joblist) .data-table thead th { background: var(--data-surface); font-size: 12px; font-weight: 550; color: var(--muted); }
+:is(#dslist,#joblist) .data-table td { line-height: 1.5; }
+:is(#dslist,#joblist) .data-table tbody tr:not(.on):hover td { background: var(--data-hover); }
+#dslist .sync-cell { width: fit-content; }
+#dslist .sync-cell button { padding: 6px 10px; border-radius: 8px; font-size: 12px; min-height: 32px; }
+#dslist .sync-cell [data-sync] { color: var(--accent); border-color: transparent; background: var(--soft); }
+#dslist .dataset-actions { max-width: 214px; }
+#dslist .dataset-actions button { font-size: 12.5px; }
+#dslist .data-table td { font-weight: 500; }
+#dslist .data-table td > strong { font-weight: 610; }
+
+/* 任务状态、损失曲线和训练日志。 */
+#job-distribution { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin-bottom: 14px; }
+#job-distribution [data-status=all]::before { display: none; }
+#job-distribution [data-status=finished] { --series-color: var(--ok); }
+#job-distribution :is([data-status=failed],[data-status=lost]) { --series-color: var(--bad); }
+#job-distribution [data-status=running] { --series-color: var(--warn); }
+#joblist .pick.on td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+#jobs #detail { padding: 22px 24px; }
+#detail .job-detail-head { margin-bottom: 20px; }
+#dtitle:focus { outline: 0; }
+.job-observation { display: grid; grid-template-columns: minmax(0,1fr) clamp(226px,23vw,314px); align-items: stretch; gap: 24px; }
+.job-chart-wrap { min-width: 0; }
+.job-chart-title, .job-chart-title h3, #jobs .command-header h3 { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.job-chart-title { justify-content: space-between; margin-bottom: 10px; }
+#detail :is(.job-chart-title,.command-header) h3 { margin: 0; font-size: 15px; }
+#detail .job-chart-title .icon, #loss-readout { color: var(--accent); }
+#loss-readout { font: 12px var(--mono); }
+#detail .chart .empty { display: grid; place-items: center; min-height: 180px; cursor: default; }
+#detail .chart:focus-visible { outline-offset: 1px; }
+.job-metrics { min-width: 0; background: var(--data-surface); padding: 18px; border-radius: 12px; }
+#job-result > div + div { border-top: 1px solid var(--line); }
+#job-result > div:last-child { padding-bottom: 0; }
+#job-result > div:first-child dd { color: var(--accent); }
+#jobs #job-failure { padding: 12px; background: color-mix(in srgb,var(--bad) 8%,var(--panel)); border-radius: 10px; margin-top: 16px; }
+#detail #dcheckpoint { margin-top: 16px; padding: 10px 14px; border-radius: 8px; background: var(--data-surface); }
+#jobs .job-command { border-bottom: 0; padding-bottom: 0; }
+#job-identity { font-size: 12px; color: var(--muted); margin: 12px 0; }
+#detail .job-command summary { font-size: 13px; }
+
+@media (max-width: 1200px) {
+  #recordings .recording-keys { display: none; }
+  #recordings .recording-sidebar-head .icon { display: none; }
+  #datasets .ds-overview { gap: 18px; }
+  #dslist .dataset-actions { max-width: 146px; }
+}
+@media (max-width: 960px) {
+  #recordings .recording-sidebar-head .icon { display: inline-block; }
+  #train .training-preview, #exports .export-summary { position: static; }
+  #datasets .ds-overview { grid-template-columns: minmax(0,1fr); padding: 18px; }
+  .data-paths { padding: 14px 0 0; border-left: 0; border-top: 1px solid var(--line); gap: 12px; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  #dslist .data-table th, #dslist .data-table td { padding-inline: 9px; }
+  #dslist .data-table td:first-child { min-width: 125px; }
+  .job-observation { grid-template-columns: minmax(0,1fr); gap: 16px; }
+  .job-metrics { padding: 14px; }
+  #job-result { gap: 12px; margin-top: 10px; }
+  #job-result > div, #job-result > div + div { padding: 0; border: 0; flex-direction: column; }
+  #train .training-host { flex-wrap: wrap; }
+  #training-memory { flex-basis: 100%; max-width: 100%; order: 1; padding: 0; }
+}
+@media (max-width: 720px) {
+  :is(#exports,#train) :is(.export-config,.export-summary,.training-preview,#form), #jobs #detail { padding: 16px; }
+  :is(#exports,#train) :is(#form,#export-form) { gap: 15px; }
+  #form > .train-inputs:first-of-type { grid-template-columns: minmax(0,1fr); }
+  #train .training-host { align-items: start; }
+  #train .training-host .data-mark { display: none; }
+  #train #train-scale, .export-flow { gap: 8px; padding: 14px 10px; }
+  .data-paths { grid-template-columns: minmax(0,1fr); }
+  #ds-totals { gap: 15px; justify-content: space-between; }
+  #ds-totals dt { font-size: 12px; }
+  #ds-totals dd { font-size: 22px; }
+  #dslist .data-table td:first-child, #dslist .data-table td { min-width: 0; padding: 0; }
+  #dslist .dataset-actions { max-width: none; }
+  #dslist .data-table .sync-cell { width: auto; max-width: min(65vw,270px); }
+  #joblist .pick.on td:first-child { box-shadow: none; }
+  #joblist .pick.on { box-shadow: inset 3px 0 0 var(--accent); }
+  #recording-cameras { border-radius: 12px; padding: 4px; gap: 4px; }
+  #recordings .recording-nav { width: auto; }
+  .data-toolbar .row { width: 100%; }
+  .data-toolbar output { margin-left: auto; }
+  #datasets .data-toolbar .row, #jobs .data-toolbar .row { gap: 8px; }
+  #jobs .data-toolbar .data-picker, #datasets .data-toolbar .data-picker { min-width: 0; flex-wrap: nowrap; }
+  #datasets .data-toolbar .data-picker select, #jobs .data-toolbar .data-picker select { width: auto; padding-inline: 6px; max-width: 35vw; }
+  #datasets .data-toolbar .recording-search, #jobs .data-toolbar .recording-search { flex-basis: 100%; }
+  #job-result dd { font-size: 15px; }
+  #recordings .recording-filters { flex-wrap: nowrap; overflow-x: auto; }
+  #recordings .recording-filters button { flex: none; }
+}
+@media (max-width: 460px) {
+  #train .training-host > div:first-of-type { flex: 1 1 100%; }
+  #recordings .recording-head { gap: 9px; }
+  #recordings .recording-head-text { flex-basis: 100%; }
+  #recordings .playback { flex-wrap: wrap; }
+  #recordings .recording-nav { width: 100%; }
+  #recording-time { font-size: 12px; }
+  .data-toolbar output { margin-left: 0; }
+  #exports .export-actions button { width: 100%; }
+}
+@media (min-width: 721px) {
+  #dslist table { table-layout: fixed; min-width: 734px; }
+  #dslist th:first-child { width: 26%; }
+  #dslist th:is(:nth-child(2),:nth-child(3),:nth-child(4)) { width: 12%; }
+  #dslist th:nth-child(5) { width: 16%; }
+  #dslist .data-table .sync-cell { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+  #dslist .data-table td:first-child { min-width: 0; }
+  #dslist .data-table td:first-child small { white-space: normal; }
+}
+@media (max-width: 570px) {
+  :is(#recordings,#datasets,#train,#jobs,#exports) .page-heading { gap: 8px; }
+  :is(#recordings,#datasets,#train,#jobs,#exports) .page-heading p,
+  #recording-refresh > span { display: none; }
+  :is(#recordings,#datasets,#train,#jobs,#exports) .page-heading button { font-size: 13px; padding-inline: 10px; }
+  #recordings .page-heading h2 { font-size: 21px; }
+  #recordings .recording-filters button { min-height: 38px; }
+  #jobs .data-toolbar input, #datasets .data-toolbar input { font-size: 16px; }
 }

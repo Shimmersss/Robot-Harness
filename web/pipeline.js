@@ -9,7 +9,8 @@
     ["连接", ["robot"]], ["采集", ["record", "download"]],
     ["复核", ["import", "review"]], ["数据", ["export", "sync"]], ["训练", ["train", "result"]],
   ];
-  let timer, request = 0, snapshot = "";
+  const icons = ["cable", "video", "list-checks", "database", "brain-circuit"];
+  let timer, request = 0, snapshot = "", chosen = null;
 
   function setExpanded(open) {
     list.hidden = !open;
@@ -36,33 +37,49 @@
     if (snapshot === signature) return;
     snapshot = signature;
     const next = steps.find(item => item.state !== "done");
-    const selected = next || steps[steps.length - 1];
-    const title = document.createElement("strong");
-    const state = {todo: "下一步", active: "继续", error: "需处理"};
-    title.textContent = next ? state[next.state] + " · " + next.title : "全部环节已完成";
-    $("flow-current").dataset.state = selected.state;
-    status.classList.remove("err");
-    status.replaceChildren(title, document.createTextNode(selected.detail || ""));
-    target(link, selected);
-    track.replaceChildren(...phases.map(([name, keys], index) => {
-      const group = steps.filter(step => keys.includes(step.key));
-      const state = group.find(s => s.state === "error")?.state ||
-        group.find(s => s.state !== "done")?.state || (group.length === keys.length ? "done" : "todo");
-      const li = document.createElement("li");
-      li.dataset.state = state;
-      li.setAttribute("aria-label", name + "，" + labels[state]);
-      if (keys.includes(next?.key)) li.setAttribute("aria-current", "step");
-      const symbol = document.createElement("span");
-      symbol.className = "flow-symbol";
-      symbol.setAttribute("aria-hidden", "true");
-      if (state === "done") {
-        symbol.innerHTML = '<svg class="icon"><use href="/icons.svg#check"/></svg>';
-      } else {
-        symbol.textContent = state === "error" ? "!" : String(index + 1);
+    const groups = phases.map(([name, keys], index) => {
+      const items = steps.filter(step => keys.includes(step.key));
+      const item = items.find(s => s.state === "error") ||
+        items.find(s => s.state !== "done") || items.at(-1);
+      const state = item?.state === "done" && items.length !== keys.length ? "todo" : item?.state || "todo";
+      let li = track.children[index];
+      if (!li) {
+        li = document.createElement("li");
+        li.innerHTML = '<button type="button"><span class="flow-symbol" aria-hidden="true"></span><span></span></button>';
+        track.append(li);
       }
-      li.append(symbol, name);
-      return li;
-    }));
+      li.dataset.state = state;
+      const button = li.firstChild;
+      button.disabled = !item;
+      button.lastChild.textContent = name;
+      button.setAttribute("aria-label", name + "，" + labels[state]);
+      const icon = state === "done" ? "check" : state === "error" ? "triangle-alert" : icons[index];
+      button.firstChild.innerHTML = '<svg class="icon"><use href="/icons.svg#' + icon + '"/></svg>';
+      if (keys.includes(next?.key)) li.setAttribute("aria-current", "step");
+      else li.removeAttribute("aria-current");
+      button.onclick = () => {
+        chosen = chosen === index ? null : index;
+        showDetail();
+      };
+      return {button, item, keys};
+    });
+    const completed = steps.filter(step => step.state === "done").length;
+    $("flow-count").textContent = completed + " / " + steps.length + " 完成";
+    function showDetail() {
+      if (!groups[chosen]?.item) chosen = null;
+      const selected = groups[chosen]?.item || next || steps.at(-1);
+      groups.forEach(({button, keys}) => {
+        button.setAttribute("aria-pressed", String(keys.includes(selected.key)));
+      });
+      const title = document.createElement("strong");
+      const label = chosen === null && selected.state === "todo" ? "下一步" : labels[selected.state];
+      title.textContent = !next && chosen === null ? "全部环节已完成" : label + " · " + selected.title;
+      $("flow-current").dataset.state = selected.state;
+      status.classList.remove("err");
+      status.replaceChildren(title, document.createTextNode(selected.detail || ""));
+      target(link, selected);
+    }
+    showDetail();
 
     // 步骤按钮保留在原 DOM 中，局部更新文字和事件，不让定时刷新抢走键盘焦点。
     steps.forEach((item, index) => {
@@ -105,6 +122,8 @@
       link.hidden = false;
       link.textContent = "重新读取";
       link.onclick = load;
+      $("flow-count").textContent = "";
+      chosen = null;
       track.replaceChildren();
       if (list.contains(document.activeElement) || document.activeElement === toggle) link.focus({preventScroll: true});
       setExpanded(false);

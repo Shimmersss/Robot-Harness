@@ -6,7 +6,6 @@ import base64
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
-import time
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
@@ -14,6 +13,7 @@ from urllib.request import Request
 import numpy as np
 
 from pipeline.aspire import agent_api
+from pipeline.aspire.policy_reply import parse_l2_model_reply
 from pipeline.aspire.memory_store import ReflectionMemoryStore
 from pipeline.aspire.mesh_objects import MeshAssetStore, locate_mesh_in_rgbd, segment_3d_with_sam
 from pipeline.aspire.real_perception import load_camera_calibration_full
@@ -121,7 +121,7 @@ NODE_CATALOG: list[dict[str, Any]] = [
         "description": "独立选择 API 配置/模型/思考强度，看图生成 Python 策略代码或结构化 JSON 决策。",
         "inputs": ["in"],
         "outputs": ["out"],
-        "output_fields": ["action", "policy_code", "summary", "reasoning", "decision", "model_used"],
+        "output_fields": ["action", "policy_code", "summary", "reasoning", "decision", "model_used", "reply_error", "reflection", "lesson_learned"],
         "config_fields": [
             {"key": "profile_id", "label": "API 配置（留空用当前默认）", "kind": "profile_select", "default": ""},
             {"key": "model_override", "label": "覆盖模型 ID（可选）", "kind": "text", "default": ""},
@@ -130,6 +130,7 @@ NODE_CATALOG: list[dict[str, Any]] = [
             {"key": "task_prompt", "label": "任务提示词", "kind": "textarea", "default": "{{sys.task_prompt}}"},
             {"key": "image_path", "label": "主视觉图路径", "kind": "text", "default": "{{cap_1.grid_img}}"},
             {"key": "extra_image_path", "label": "辅助对比图路径（可选）", "kind": "text", "default": ""},
+            {"key": "reflection_memory", "label": "反思记忆（可选）", "kind": "text", "default": ""},
             {"key": "compile_feedback", "label": "编译/人工反馈注入（可选）", "kind": "text", "default": ""},
             {"key": "system_prompt_override", "label": "自定义系统提示词（留空用默认 L2）", "kind": "textarea", "default": ""},
         ],
@@ -159,7 +160,7 @@ NODE_CATALOG: list[dict[str, Any]] = [
         "category_label": "安全",
         "label": "策略沙盒编译",
         "icon": "shield-check",
-        "description": "使用 GuardedPolicyCompiler 与 MuJoCo 逆解校验 Python 策略代码并输出安全动作程序。",
+        "description": "使用 ASPIRE 编译器和 MuJoCo 逆解校验策略，输出动作程序和航点预演图。",
         "inputs": ["in"],
         "outputs": ["out"],
         "output_fields": ["compile_ok", "program_path", "step_count", "arms_used", "max_ik_err_mm", "logs", "error"],
@@ -192,7 +193,7 @@ NODE_CATALOG: list[dict[str, Any]] = [
         "category_label": "执行",
         "label": "真机动作执行",
         "icon": "bot",
-        "description": "在非预演模式下把通过沙盒编译的 action_program_v1 下发至 Kuavo 4 Pro 真机执行。",
+        "description": "预演时读取动作程序并统计步数。训练台的工作流真机下发接口尚未接通。",
         "inputs": ["in"],
         "outputs": ["out"],
         "output_fields": ["exec_ok", "dry_run", "summary_grid_path", "wrist_grasp_path", "final_head_path", "hand_events"],
@@ -207,7 +208,7 @@ NODE_CATALOG: list[dict[str, Any]] = [
         "category_label": "执行",
         "label": "自动重标定",
         "icon": "crosshair",
-        "description": "当检测到头部外参漂移时触发双臂 6 点手眼标定（仅在非预演且明确授权时执行）。",
+        "description": "预演时跳过标定。训练台的工作流自动重标定服务尚未接通。",
         "inputs": ["in"],
         "outputs": ["out"],
         "output_fields": ["cal_ok", "dry_run", "table_z_m", "message"],
@@ -456,6 +457,13 @@ def _exec_start(ctx: Any, cfg: dict[str, Any], node_dir: Path) -> NodeResult:
     )
 
 
+def _snapshot_camera(ctx: Any, node_dir: Path) -> Path:
+    source = Path(ctx.services["camera_cal_path"])
+    target = node_dir / "camera_cal.json"
+    target.write_bytes(source.read_bytes())
+    return target
+
+
 def _exec_capture_rgbd(ctx: Any, cfg: dict[str, Any], node_dir: Path) -> NodeResult:
     from pipeline.aspire.real_agent_loop import check_head_pose_drift, render_grid_overlay_image
 
@@ -464,7 +472,7 @@ def _exec_capture_rgbd(ctx: Any, cfg: dict[str, Any], node_dir: Path) -> NodeRes
     est_table = _as_bool(cfg.get("estimate_table_z"), True)
     chk_drift = _as_bool(cfg.get("check_head_drift"), True)
 
-    cal_path = Path(ctx.services["camera_cal_path"])
+    cal_path = _snapshot_camera(ctx, node_dir)
     intr, t_c2b, cam_meta = load_camera_calibration_full(cal_path)
     depth_scale = float(cam_meta.get("depth_scale", 1.0))
     cal_table_z = float(cam_meta.get("table_z_base_m") or 0.1347)
@@ -536,7 +544,7 @@ def _exec_sam2_segment(ctx: Any, cfg: dict[str, Any], node_dir: Path) -> NodeRes
     v = _as_float(cfg.get("v_1000"), 500.0)
     sam_url = str(cfg.get("sam_base_url") or "").strip() or None
 
-    intr, t_c2b, cam_meta = load_camera_calibration_full(Path(ctx.services["camera_cal_path"]))
+    intr, t_c2b, cam_meta = load_camera_calibration_full(_snapshot_camera(ctx, node_dir))
     depth_scale = float(cam_meta.get("depth_scale", 1.0))
     table_z = _as_float(cfg.get("table_z"), float(ctx.sys_vars.get("table_z") or cam_meta.get("table_z_base_m") or 0.1347))
     depth_m = np.load(depth_npy).astype(np.float64) / 1000.0
@@ -597,7 +605,7 @@ def _exec_mesh_icp(ctx: Any, cfg: dict[str, Any], node_dir: Path) -> NodeResult:
     v = _as_float(cfg.get("v_1000"), 500.0)
     sam_url = str(cfg.get("sam_base_url") or "").strip() or None
 
-    intr, t_c2b, cam_meta = load_camera_calibration_full(Path(ctx.services["camera_cal_path"]))
+    intr, t_c2b, cam_meta = load_camera_calibration_full(_snapshot_camera(ctx, node_dir))
     depth_scale = float(cam_meta.get("depth_scale", 1.0))
     table_z = _as_float(cfg.get("table_z"), float(ctx.sys_vars.get("table_z") or cam_meta.get("table_z_base_m") or 0.1347))
     depth_m = np.load(depth_npy).astype(np.float64) / 1000.0
@@ -657,11 +665,8 @@ def _exec_mesh_icp(ctx: Any, cfg: dict[str, Any], node_dir: Path) -> NodeResult:
 
 
 def _exec_vlm_plan(ctx: Any, cfg: dict[str, Any], node_dir: Path) -> NodeResult:
-    from pipeline.aspire.real_code_policy import CODE_AS_POLICIES_SYSTEM_PROMPT
-
     task_prompt = str(cfg.get("task_prompt") or ctx.sys_vars.get("task_prompt") or "").strip()
     output_mode = str(cfg.get("output_mode") or "policy_code").strip()
-    sys_prompt = str(cfg.get("system_prompt_override") or "").strip() or CODE_AS_POLICIES_SYSTEM_PROMPT
     feedback = str(cfg.get("compile_feedback") or "").strip()
 
     images: list[tuple[str, Path]] = []
@@ -672,22 +677,32 @@ def _exec_vlm_plan(ctx: Any, cfg: dict[str, Any], node_dir: Path) -> NodeResult:
             if p.is_file():
                 images.append((lbl, p))
 
-    mesh_store = MeshAssetStore(ctx.services["mesh_store_dir"])
+    if ctx.services.get("offline_replay"):
+        return plan_result(ctx.services["saved_reply"], output_mode, node_dir, prompt=task_prompt, images=images)
+
+    previous = ctx.node_outputs.get(ctx.current_node_id) or {}
+    if feedback and previous.get("reply_error"):
+        feedback = f"{previous['reply_error']}。{feedback}"
     payload = {
         "task_prompt": task_prompt,
         "output_mode": output_mode,
         "table_z": ctx.sys_vars.get("table_z"),
         "arm_preference": ctx.sys_vars.get("arm_preference", "auto"),
         "dry_run": ctx.sys_vars.get("dry_run", True),
-        "meshes": mesh_store.summary_for_prompt(),
+        "meshes": _mesh_summary(ctx),
+        "reflection_memory": cfg.get("reflection_memory") or [],
         "feedback_from_previous_step": feedback,
     }
-    user_text = "请根据当前现场图像与上下文 JSON 输出严格 JSON 决策：\n" + json.dumps(payload, ensure_ascii=False, indent=2)
+    instruction = "请按系统提示中的决策与策略格式回复。" if output_mode == "policy_code" else "请返回一个 JSON 对象。"
+    user_text = instruction + "\n" + json.dumps(payload, ensure_ascii=False, indent=2)
 
-    mock_vlm = ctx.services.get("vlm_fn")
-    if callable(mock_vlm):
-        resp = mock_vlm(node_type="vlm_plan", cfg=cfg, payload=payload, images=images)
+    vlm_fn = ctx.services.get("vlm_fn")
+    if callable(vlm_fn):
+        resp = vlm_fn(node_type="vlm_plan", cfg=cfg, payload=payload, images=images)
     else:
+        from pipeline.aspire.real_code_policy import CODE_AS_POLICIES_SYSTEM_PROMPT
+
+        sys_prompt = str(cfg.get("system_prompt_override") or "").strip() or CODE_AS_POLICIES_SYSTEM_PROMPT
         resp = _call_chat_multimodal(
             system_prompt=sys_prompt,
             user_text=user_text,
@@ -697,30 +712,52 @@ def _exec_vlm_plan(ctx: Any, cfg: dict[str, Any], node_dir: Path) -> NodeResult:
             reasoning_effort=str(cfg.get("reasoning_effort") or "auto_max"),
         )
 
-    raw_text = str(resp.get("text") or "")
-    reasoning = str(resp.get("reasoning") or "")
+    return plan_result(resp, output_mode, node_dir, prompt=task_prompt, images=images)
+
+
+def _mesh_summary(ctx: Any) -> list[dict[str, Any]]:
+    if "saved_meshes" in ctx.services:
+        return ctx.services["saved_meshes"]
+    return MeshAssetStore(ctx.services["mesh_store_dir"]).summary_for_prompt()
+
+
+def _reply(resp: dict[str, Any]) -> tuple[dict[str, Any], str, str]:
+    text = str(resp.get("text") or "")
     decision = resp.get("decision")
-    if not isinstance(decision, dict):
-        try:
-            decision = agent_api.extract_json_block(raw_text)
-        except Exception:
-            decision = {"action": "run_code", "summary": raw_text[:200], "policy_code": ""}
+    if isinstance(decision, dict):
+        return decision, text or json.dumps(decision, ensure_ascii=False), ""
+    try:
+        return parse_l2_model_reply(text), text, ""
+    except ValueError as exc:
+        return {}, text, f"模型回复解析失败：{exc}"
 
-    policy_code = str(decision.get("policy_code") or "")
-    action = str(decision.get("action") or ("run_code" if policy_code else "finish"))
-    summary = str(decision.get("summary") or decision.get("reason") or "")
+
+def plan_result(resp: dict[str, Any], output_mode: str, node_dir: Path, *,
+                prompt: str, images: list[tuple[str, Path]]) -> NodeResult:
+    decision, raw_text, error = _reply(resp)
+    policy_code = decision.get("policy_code") or ""
+    if not isinstance(policy_code, str):
+        policy_code, error = "", "回复中的 policy_code 必须是文本"
+    action = str(decision.get("action") or ("run_code" if policy_code else "")).strip()
+    if not error and output_mode == "policy_code" and action in ("", "run_code") and not policy_code.strip():
+        error = "模型未返回可编译的 policy_code"
     (node_dir / "vlm_decision.json").write_text(json.dumps(decision, ensure_ascii=False, indent=2), encoding="utf-8")
-
     return NodeResult(
         outputs={
             "action": action,
             "policy_code": policy_code,
-            "summary": summary,
-            "reasoning": reasoning[:2000],
+            "summary": str(decision.get("summary") or decision.get("reason") or decision.get("task_stage") or ""),
+            "reflection": str(decision.get("reflection") or decision.get("diagnosis") or ""),
+            "lesson_learned": str(decision.get("lesson_learned") or ""),
+            "reasoning": str(resp.get("reasoning") or "")[:2000],
             "decision": decision,
-            "model_used": str(resp.get("model") or "mock"),
+            "model_used": str(resp.get("model") or "未记录"),
+            "raw_reply": raw_text,
+            "prompt": prompt,
+            "reply_error": error,
         },
-        logs=[f"模型 {resp.get('model') or 'default'} 规划完成：action={action}, code_len={len(policy_code)}"],
+        logs=[error or f"模型 {resp.get('model') or 'default'} 规划完成，action={action}, code_len={len(policy_code)}"],
+        preview_images=[{"label": label, "path": str(path)} for label, path in images],
     )
 
 
@@ -734,6 +771,9 @@ def _exec_vlm_judge(ctx: Any, cfg: dict[str, Any], node_dir: Path) -> NodeResult
             if p.is_file():
                 images.append((lbl, p))
 
+    if ctx.services.get("offline_replay"):
+        return judge_result(ctx.services["saved_reply"], criteria=criteria, images=images)
+
     sys_prompt = (
         "你是具身机器人任务视觉验收裁判。只根据给定前后实拍图与验收标准给出客观结论。"
         "必须严格输出单个 JSON 对象：{\"passed\": true/false, \"confidence\": 0.0-1.0, "
@@ -741,9 +781,9 @@ def _exec_vlm_judge(ctx: Any, cfg: dict[str, Any], node_dir: Path) -> NodeResult
     )
     user_text = f"验收标准：{criteria}\n当前任务：{ctx.sys_vars.get('task_prompt', '')}"
 
-    mock_vlm = ctx.services.get("vlm_fn")
-    if callable(mock_vlm):
-        resp = mock_vlm(node_type="vlm_judge", cfg=cfg, payload={"criteria": criteria}, images=images)
+    vlm_fn = ctx.services.get("vlm_fn")
+    if callable(vlm_fn):
+        resp = vlm_fn(node_type="vlm_judge", cfg=cfg, payload={"criteria": criteria}, images=images)
     else:
         resp = _call_chat_multimodal(
             system_prompt=sys_prompt,
@@ -754,35 +794,45 @@ def _exec_vlm_judge(ctx: Any, cfg: dict[str, Any], node_dir: Path) -> NodeResult
             reasoning_effort=str(cfg.get("reasoning_effort") or "low"),
         )
 
-    parsed = resp.get("decision")
-    if not isinstance(parsed, dict):
-        try:
-            parsed = agent_api.extract_json_block(str(resp.get("text") or ""))
-        except Exception:
-            parsed = {"passed": False, "confidence": 0.0, "reason": "裁判未返回有效 JSON", "next_suggestion": ""}
+    return judge_result(resp, criteria=criteria, images=images)
 
-    passed = _as_bool(parsed.get("passed"), False)
-    conf = _as_float(parsed.get("confidence"), 0.0)
-    reason = str(parsed.get("reason") or "")
-    suggestion = str(parsed.get("next_suggestion") or "")
+
+def judge_result(resp: dict[str, Any], *, criteria: str, images: list[tuple[str, Path]]) -> NodeResult:
+    parsed, raw_text, error = _reply(resp)
+    passed = parsed.get("passed")
+    if not error and not isinstance(passed, bool):
+        error = "裁判回复缺少布尔值 passed"
+    conf = _as_float(parsed.get("confidence"), float("nan"))
+    if not error and "confidence" in parsed and not 0 <= conf <= 1:
+        error = "裁判置信度应在 0 与 1 之间"
+    reason = str(parsed.get("reason") or error)
     return NodeResult(
         outputs={
-            "passed": passed,
-            "confidence": round(conf, 3),
+            "passed": passed if not error else False,
+            "confidence": round(conf, 3) if 0 <= conf <= 1 else None,
             "reason": reason,
-            "next_suggestion": suggestion,
-            "model_used": str(resp.get("model") or "mock"),
+            "next_suggestion": str(parsed.get("next_suggestion") or error),
+            "model_used": str(resp.get("model") or "未记录"),
+            "raw_reply": raw_text,
+            "prompt": criteria,
+            "reply_error": error,
         },
-        logs=[f"视觉验收：passed={passed}, conf={conf:.2f}, reason={reason[:80]}"],
+        logs=[error or f"视觉验收 passed={passed}，{reason[:80]}"],
+        preview_images=[{"label": label, "path": str(path)} for label, path in images],
     )
 
 
 def _exec_code_compile(ctx: Any, cfg: dict[str, Any], node_dir: Path) -> NodeResult:
     from pipeline.aspire.handeye_calibration import HandCalibrationParams
-    from pipeline.aspire.real_code_policy import PolicySafetyError, compile_policy_code
+    from pipeline.aspire.real_code_policy import PolicySafetyError, compile_scene_policy, render_code_policy_preview
 
     policy_code = str(cfg.get("policy_code") or "").strip()
     if not policy_code:
+        # 回复缺失也保留当时的标定，便于离线补写策略并与失败步骤对照。
+        if ctx.services.get("camera_cal_path") and Path(ctx.services["camera_cal_path"]).is_file():
+            _snapshot_camera(ctx, node_dir)
+        if ctx.services.get("hand_cal_path"):
+            HandCalibrationParams.load(Path(ctx.services["hand_cal_path"])).save(node_dir / "hand_cal.json")
         return NodeResult(
             outputs={
                 "compile_ok": False,
@@ -798,7 +848,7 @@ def _exec_code_compile(ctx: Any, cfg: dict[str, Any], node_dir: Path) -> NodeRes
 
     raw_rgb = _resolve_path(cfg.get("raw_rgb"), ctx.root)
     depth_npy = _resolve_path(cfg.get("depth_npy"), ctx.root)
-    intr, t_c2b, cam_meta = load_camera_calibration_full(Path(ctx.services["camera_cal_path"]))
+    intr, t_c2b, cam_meta = load_camera_calibration_full(_snapshot_camera(ctx, node_dir))
     depth_scale = float(cam_meta.get("depth_scale", 1.0))
     cal_table_z = float(cam_meta.get("table_z_base_m") or 0.1347)
     table_z = _as_float(cfg.get("table_z"), cal_table_z)
@@ -809,6 +859,7 @@ def _exec_code_compile(ctx: Any, cfg: dict[str, Any], node_dir: Path) -> NodeRes
 
     depth_m = np.load(depth_npy).astype(np.float64) / 1000.0
     hand_cal = HandCalibrationParams.load(Path(ctx.services["hand_cal_path"]))
+    hand_cal.save(node_dir / "hand_cal.json")
     mesh_store = MeshAssetStore(ctx.services["mesh_store_dir"])
     kin = ctx.services["get_kin"]()
 
@@ -817,13 +868,14 @@ def _exec_code_compile(ctx: Any, cfg: dict[str, Any], node_dir: Path) -> NodeRes
         "grasp_z_above_table_m": round(float(hand_cal.grasp_z_above_table_m), 5),
         "surface_ray_offset_m": round(float(hand_cal.surface_ray_offset_m), 5),
         "arm_preference": ctx.sys_vars.get("arm_preference", "auto"),
-        "meshes": mesh_store.summary_for_prompt(),
+        "meshes": _mesh_summary(ctx),
     }
 
+    (node_dir / "scene.json").write_text(json.dumps(scene_dict, ensure_ascii=False, indent=2), encoding="utf-8")
     try:
-        program = compile_policy_code(
-            policy_code,
-            kin=kin,
+        program = compile_scene_policy(
+            policy_code, kin, scene_dict,
+            offline=bool(ctx.services.get("offline_replay")),
             raw_rgb_path=raw_rgb,
             depth_m=depth_m,
             intr=intr,
@@ -831,7 +883,6 @@ def _exec_code_compile(ctx: Any, cfg: dict[str, Any], node_dir: Path) -> NodeRes
             depth_scale=depth_scale,
             table_z_m=table_z,
             hand_cal=hand_cal,
-            scene_dict=scene_dict,
             table_floor_z_m=table_floor_z,
             mesh_store=mesh_store,
         )
@@ -849,6 +900,10 @@ def _exec_code_compile(ctx: Any, cfg: dict[str, Any], node_dir: Path) -> NodeRes
             logs=[f"沙盒编译退回：{exc}"],
         )
 
+    preview = render_code_policy_preview(
+        raw_rgb, node_dir / "waypoints.jpg", intr=intr, t_c2b=t_c2b,
+        waypoints_3d=program["waypoints_3d"], task_stage="", arms_used=program["arms_used"],
+    )
     prog_path = node_dir / "action_program.json"
     prog_path.write_text(json.dumps(program, ensure_ascii=False, indent=2), encoding="utf-8")
     return NodeResult(
@@ -858,11 +913,12 @@ def _exec_code_compile(ctx: Any, cfg: dict[str, Any], node_dir: Path) -> NodeRes
             "step_count": len(program.get("steps") or []),
             "arms_used": program.get("arms_used") or [],
             "max_ik_err_mm": program.get("max_ik_err_mm", 0.0),
-            "min_wrist_above_table_cm": program.get("min_wrist_above_table_cm"),
+            "min_wrist_above_table_cm": round(program["wrist_above_table_m"] * 100, 2),
             "waypoints_3d": program.get("waypoints_3d") or [],
-            "logs": program.get("logs") or [],
+            "logs": program.get("policy_logs") or [],
             "error": "",
         },
+        preview_images=[{"label": "MuJoCo 航点预演", "path": str(preview)}],
         logs=[f"沙盒编译通过：{len(program.get('steps') or [])} 步，max_ik_err={program.get('max_ik_err_mm')}mm"],
     )
 
@@ -1030,6 +1086,7 @@ def _exec_loop_control(ctx: Any, cfg: dict[str, Any], node_dir: Path) -> NodeRes
             "iteration": cur_iter,
             "max_iterations": max_iter,
             "should_continue": should_continue,
+            "exhausted": not should_continue and not stop_hit,
             "reason": reason,
         },
         branch="continue" if should_continue else "done",
@@ -1060,7 +1117,9 @@ def execute_node(node: dict[str, Any], ctx: Any, node_dir: Path) -> NodeResult:
     if fn is None:
         raise ValueError(f"不支持的节点类型：{ntype}")
     raw_cfg = node.get("config") or {}
-    resolved_cfg = resolve_template(raw_cfg, sys_vars=ctx.sys_vars, node_outputs=ctx.node_outputs)
+    resolved_cfg = raw_cfg if getattr(ctx, "services", {}).get("offline_replay") else resolve_template(
+        raw_cfg, sys_vars=ctx.sys_vars, node_outputs=ctx.node_outputs
+    )
     node_dir.mkdir(parents=True, exist_ok=True)
     try:
         return fn(ctx, resolved_cfg, node_dir)

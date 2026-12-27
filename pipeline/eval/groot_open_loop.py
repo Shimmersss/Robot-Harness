@@ -22,7 +22,11 @@ import time
 import numpy as np
 
 
-GROUPS = ["left_arm", "left_hand", "right_arm", "right_hand"]
+if __package__ in ("", None):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from pipeline.eval.metrics import GROUPS, group_error, hold_still, phase_errors, weighted_errors, window_counts
+from pipeline.gr00t.experiment import load_manifest, select_episodes
 
 
 def register_modality(path: str) -> None:
@@ -53,7 +57,9 @@ def run_episode(policy, loader, traj_id, embodiment_tag, horizon):
         times.append(time.time() - t0)
         for j in range(horizon):
             preds.append(np.concatenate([np.atleast_1d(chunk[k][0][j]) for k in GROUPS]))
-    stack = lambda cols: np.concatenate([np.vstack(list(traj[c])) for c in cols], axis=-1)
+    def stack(cols):
+        return np.concatenate([np.vstack(list(traj[c])) for c in cols], axis=-1)
+
     gt = stack([f"action.{k}" for k in GROUPS])
     state = stack([f"state.{k}" for k in GROUPS])
     pred = np.array(preds)[:length]
@@ -67,6 +73,7 @@ def plot(state, gt, pred, slices, title, path, horizon):
     from matplotlib import pyplot as plt
 
     fig, axes = plt.subplots(7, 4, figsize=(20, 18), sharex=True)
+    hold = hold_still(state, horizon)
     for col, g in enumerate(GROUPS):
         a, b = slices[g]
         for row in range(7):
@@ -76,6 +83,7 @@ def plot(state, gt, pred, slices, title, path, horizon):
                 ax.axis("off")
                 continue
             ax.plot(state[:, d], color="0.7", lw=1, label="state")
+            ax.plot(hold[:, d], color="C2", lw=0.8, label="hold")
             ax.plot(gt[:, d], color="C0", lw=1.2, label="record")
             ax.plot(pred[:, d], color="C1", lw=1.2, label="pred")
             for x in range(0, len(gt), horizon):
@@ -90,18 +98,70 @@ def plot(state, gt, pred, slices, title, path, horizon):
     plt.close(fig)
 
 
+def resolve_inputs(args, out):
+    manifest = None
+    if args.manifest:
+        if not args.datasets_root or any(v is not None for v in (args.episodes, args.execution_horizon, args.denoising_steps)):
+            raise ValueError("请指定 --datasets-root，清单模式下不另行指定片段、执行窗口或去噪步数")
+        manifest = load_manifest(args.manifest, args.datasets_root)
+        saved = Path(args.model_path).parent / "experiment.json"
+        if not saved.is_file() or json.loads(saved.read_text()) != manifest:
+            raise ValueError("检查点的训练清单缺失或与评测清单不符")
+        args.dataset_path = [str(Path(args.datasets_root) / name) for name in manifest["eval_datasets"]]
+        args.episodes, args.execution_horizon = manifest["requested"], manifest["horizon"]
+        args.denoising_steps = manifest["denoising_steps"]
+    if args.execution_horizon is None:
+        args.execution_horizon = 16
+    if args.denoising_steps is None:
+        args.denoising_steps = 4
+    if not 1 <= args.execution_horizon <= 16 or args.denoising_steps < 1:
+        raise ValueError("执行窗口应为 1 至 16，去噪步数应为正整数")
+
+    info = [json.loads((Path(d) / "meta/info.json").read_text()) for d in args.dataset_path]
+    if len({(d["fps"], d["features"]["action"]["shape"][0]) for d in info}) != 1:
+        raise ValueError("不同布局或帧率不能合并评测")
+    available = [f"{di}:{ep}" for di, d in enumerate(info) for ep in range(d["total_episodes"])]
+    found, missing = select_episodes(args.episodes, available)
+    report = {"requested": args.episodes or available, "matched": found, "missing": missing}
+    (out / "selection.json").write_text(json.dumps(report, indent=2))
+    if missing or not found:
+        raise ValueError(f"评测清单命中 {len(found)} 条，缺少 {missing}")
+    return manifest, report, info
+
+
+def episode_metrics(state, gt, pred, horizon, markers):
+    valid, counts = window_counts(state, gt, pred, horizon)
+    hold = hold_still(state, horizon)
+    phases, origin = phase_errors(gt, pred, hold, markers, valid)
+    return {
+        **counts, "mae": group_error(gt[valid], pred[valid]) or dict.fromkeys(GROUPS),
+        "baseline": group_error(gt[valid], hold[valid]), "markers": markers,
+        "phase_source": origin, "phases": phases,
+    }
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model-path", required=True)
-    ap.add_argument("--dataset-path", nargs="+", required=True)
-    ap.add_argument("--episodes", nargs="*", default=None,
-                    help="只评这些示范，写成 <数据集序号>:<episode>，如 0:3 1:5；缺省评全部")
+    source = ap.add_mutually_exclusive_group(required=True)
+    source.add_argument("--dataset-path", nargs="+")
+    source.add_argument("--manifest")
+    ap.add_argument("--datasets-root")
+    ap.add_argument("--episodes", nargs="+", help="只评这些示范，如 0:3 1:5，缺省评全部")
     ap.add_argument("--modality-config-path", required=True)
     ap.add_argument("--out-dir", required=True)
-    ap.add_argument("--execution-horizon", type=int, default=16)
-    ap.add_argument("--denoising-steps", type=int, default=4)
+    ap.add_argument("--execution-horizon", type=int)
+    ap.add_argument("--denoising-steps", type=int)
     ap.add_argument("--label", default="")
     args = ap.parse_args()
+    out = Path(args.out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    if (out / "summary.json").exists():
+        ap.error("输出目录已有评测报告，请选择新的目录")
+    try:
+        manifest, selection, info = resolve_inputs(args, out)
+    except (ValueError, KeyError, OSError) as exc:
+        ap.error(str(exc))
 
     logging.basicConfig(level=logging.WARNING)
     register_modality(args.modality_config_path)
@@ -115,58 +175,71 @@ def main() -> None:
                          device="cuda" if torch.cuda.is_available() else "cpu")
     policy.model.action_head.num_inference_timesteps = args.denoising_steps
     modality = policy.get_modality_config()
-
-    wanted = None
-    if args.episodes:
-        wanted = {tuple(int(x) for x in e.split(":")) for e in args.episodes}
-
-    out = Path(args.out_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    rows, all_err, all_times = [], [], []
+    wanted = set(selection["matched"])
+    resolved = {(e["dataset_index"], e["episode"]): e for e in manifest["evaluation"]} if manifest else {}
+    rows, all_times, measured = [], [], []
     for di, dpath in enumerate(args.dataset_path):
         loader = LeRobotEpisodeLoader(dataset_path=dpath, modality_configs=modality)
-        meta = json.loads((Path(dpath) / "meta" / "modality.json").read_text())["action"]
+        meta = json.loads((Path(dpath) / "meta/modality.json").read_text())["action"]
         slices = {g: (meta[g]["start"], meta[g]["end"]) for g in GROUPS}
-        src = json.loads((Path(dpath) / "meta" / "kuavo_source.json").read_text())
-        clips = {e["episode_index"]: e.get("clip_id", "") for e in src.get("episodes", [])}
+        prov = Path(dpath) / "meta/kuavo_source.json"
+        src = json.loads(prov.read_text()) if prov.is_file() else {}
+        clips = {e["episode_index"]: e for e in src.get("episodes", [])}
         for ep in range(len(loader)):
-            if wanted is not None and (di, ep) not in wanted:
+            if f"{di}:{ep}" not in wanted:
                 continue
             state, gt, pred, times = run_episode(policy, loader, ep, tag, args.execution_horizon)
             err = np.abs(gt - pred)
-            all_err.append(err)
-            all_times += times[1:]
-            row = {"dataset": Path(dpath).name, "dataset_index": di, "episode": ep,
-                   "clip": clips.get(ep, ""), "frames": len(gt),
-                   "mae": {g: float(err[:, a:b].mean()) for g, (a, b) in slices.items()},
-                   "max_abs": {g: float(err[:, a:b].max()) for g, (a, b) in slices.items()},
+            all_times += times
+            clip = clips.get(ep, {})
+            name = f"d{di}-ep{ep:02d}"
+            row = {**resolved.get((di, ep), {}), "dataset": Path(dpath).name, "dataset_index": di, "episode": ep,
+                   "clip": clip.get("clip_id") or f"{Path(dpath).name}#{ep}", "frames": len(gt), "fps": info[di]["fps"],
+                   "trace_file": name + ".npz", "holdout": True if manifest else None,
+                   **episode_metrics(state, gt, pred, args.execution_horizon, clip.get("markers") or {}),
+                   "max_abs": {g: float(err[:, a:b].max()) if np.isfinite(err[:, a:b]).all() else None
+                               for g, (a, b) in slices.items()},
                    "record_range": {g: float(np.ptp(gt[:, a:b], axis=0).max()) for g, (a, b) in slices.items()}}
+            if manifest and len(gt) != resolved[(di, ep)]["frames"]:
+                raise ValueError(f"{di}:{ep} 的实测帧数与清单不一致")
             rows.append(row)
-            name = f"d{di}-ep{ep:02d}-{row['clip'] or 'clip'}"
+            measured.append(f"{di}:{ep}")
             plot(state, gt, pred, slices, f"{args.label} {Path(dpath).name} ep{ep} {row['clip']}",
                  out / f"{name}.png", args.execution_horizon)
-            np.savez_compressed(out / f"{name}.npz", state=state, record=gt, pred=pred)
+            np.savez_compressed(out / row["trace_file"], state=state, record=gt, pred=pred)
             print(name, json.dumps(row["mae"]), flush=True)
 
-    err = np.concatenate(all_err)
+    selection.update(matched=measured, missing=sorted(wanted - set(measured)))
+    (out / "selection.json").write_text(json.dumps(selection, indent=2))
+    if selection["missing"]:
+        ap.error(f"实际读取器缺少 {selection['missing']}")
     summary = {
-        "model_path": args.model_path, "label": args.label,
+        "model_path": args.model_path, "label": args.label, "experiment": manifest["id"] if manifest else None,
         "execution_horizon": args.execution_horizon, "denoising_steps": args.denoising_steps,
-        "episodes": rows,
-        "overall_mae": {g: float(err[:, slices[g][0]:slices[g][1]].mean()) for g in GROUPS},
-        "infer_ms_mean": float(np.mean(all_times) * 1000) if all_times else None,
+        "episodes": rows, **selection,
+        "overall_mae": weighted_errors(rows), "overall_baseline": weighted_errors(rows, "baseline"),
+        "infer_ms_mean": float(np.mean(all_times[1:] or all_times) * 1000),
     }
-    (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2))
-    lines = [f"# 开环评测 {args.label}", "", f"- 检查点：`{args.model_path}`",
-             f"- 每 {args.execution_horizon} 帧推理一次，去噪 {args.denoising_steps} 步；单次推理平均 {summary['infer_ms_mean']:.0f} ms", "",
-             "| 数据集 | 示范 | 帧数 | 左臂 | 左手 | 右臂 | 右手 |", "| --- | --- | --- | --- | --- | --- | --- |"]
+
+    def cells(values):
+        return " | ".join(f"{values[g]:.4f}" if values[g] is not None else "—" for g in GROUPS)
+
+    lines = [f"# 开环评测 {args.label}", "", f"- 检查点为 `{Path(args.model_path).name}`",
+             f"- 每 {args.execution_horizon} 帧推理一次，去噪 {args.denoising_steps} 步，"
+             f"单次推理平均 {summary['infer_ms_mean']:.0f} ms", "",
+             "| 数据集 | 示范 | 有效帧 | 左臂 | 左手 | 右臂 | 右手 |", "| --- | --- | --- | --- | --- | --- | --- |"]
     for r in rows:
-        lines.append(f"| {r['dataset']} | {r['episode']} {r['clip']} | {r['frames']} | "
-                     + " | ".join(f"{r['mae'][g]:.4f}" for g in GROUPS) + " |")
-    lines.append("| 全部 |  | " + str(len(err)) + " | "
-                 + " | ".join(f"{summary['overall_mae'][g]:.4f}" for g in GROUPS) + " |")
-    lines += ["", "数值是平均绝对误差，手臂单位为弧度，手指与数据集中记录的单位相同。"]
+        lines.append(f"| {r['dataset']} | {r['episode']} {r['clip']} | {r['valid_frames']} / {r['frames']} | "
+                     + cells(r["mae"]) + " |")
+    total = sum(r["valid_frames"] for r in rows)
+    lines += [f"| 全部 |  | {total} | {cells(summary['overall_mae'])} |",
+              f"| 保持段首状态 |  | {total} | {cells(summary['overall_baseline'])} |",
+              "", "数值是平均绝对误差，手臂单位为弧度，手指与数据集中记录的单位相同。"]
     (out / "summary.md").write_text("\n".join(lines) + "\n")
+    # 汇总最后发布，监看器仅把写完的报告认作已完成。
+    pending = out / ".summary.json.tmp"
+    pending.write_text(json.dumps(summary, ensure_ascii=False, indent=2, allow_nan=False))
+    pending.replace(out / "summary.json")
     print(json.dumps(summary["overall_mae"]), "infer_ms", summary["infer_ms_mean"])
 
 
