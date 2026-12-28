@@ -12,6 +12,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from pipeline.convert.provenance import capture_profile
 from pipeline.collect import export, import_bag, label, model_client, motion, runtime, segments, watch
 from pipeline.collect.recorder import REMOTE, RecorderError, RemoteRecorder
 from pipeline.convert.bag_episode import CAMERA_KEYS
@@ -469,10 +470,8 @@ def make_episode(root, name="a", *, seconds=40, moves=((5, 15), (22, 32)), gap=N
     root.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(root / f"{episode_id}.sqlite3") as db:
         db.executescript(episodes.SCHEMA)
-        for i in range(int(seconds * 15)):
-            t = i / 15
-            if gap and gap[0] < t < gap[1]:
-                continue
+        times = [n / 15 for n in range(int(seconds * 15)) if not (gap and gap[0] < n / 15 < gap[1])]
+        for i, t in enumerate(times):  # 真实索引缺帧时编号仍连续，只有时间会跳
             angle = sum(min(t, end) - begin for begin, end in moves if t > begin) * 0.1
             hand = CLOSED if any(begin + 3 < t < end - 3 for begin, end in moves) else OPEN
             state = json.dumps(pose(left=angle, left_hand=hand))
@@ -579,17 +578,16 @@ class ExportTest(unittest.TestCase):
 
     def test_segment_is_resampled_and_gaps_are_refused(self):
         with sqlite3.connect(self.root / f"{self.id}.sqlite3") as db:
-            rows, indices = export.segment_rows(db, self.items[0])
-            self.assertAlmostEqual(len(indices), 11.5 * 15, delta=2)
-            self.assertAlmostEqual(rows[indices[0]][1] / 1e9, 4.5, delta=0.1)
+            plan = export.segment_plan(db, self.items[0])
+            self.assertAlmostEqual(len(plan.indices), 11.5 * 15, delta=2)
+            self.assertAlmostEqual(plan.rows[plan.indices[0]][1] / 1e9, 4.5, delta=0.1)
             with self.assertRaises(export.ExportError):
-                export.segment_rows(db, self.items[1])
+                export.segment_plan(db, self.items[1])
         db.close()
 
     def test_hand_channels_match_the_deployed_profile(self):
         used = json.loads((runtime.ROOT / "pipeline/deploy/groot/profiles/foam-box-20261207.json").read_text())["hand_channel_mapping"]
-        swapped = {"left_hand": "right", "right_hand": "left"}
-        self.assertEqual({f"physical_{side}": export.CHANNELS[swapped[f"{side}_hand"]] for side in ("left", "right")}, used)
+        self.assertEqual(capture_profile({"hand_profile": "swapped_hands"})["hand_channel_mapping"], used)
 
 
 class ImportTest(unittest.TestCase):

@@ -1,6 +1,8 @@
 """只在本机验收前端。静态白名单、虚构数据、无设备依赖，不导入真实服务。"""
 
 import argparse
+import ast
+from functools import lru_cache
 import gzip
 import json
 import math
@@ -8,6 +10,11 @@ import mimetypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+
+if __package__:
+    from .web_assets import STATIC_TYPES
+else:
+    from web_assets import STATIC_TYPES
 
 WEB = Path(__file__).resolve().parent
 CAMERAS = ["head_cam_h", "wrist_cam_l", "wrist_cam_r"]
@@ -17,30 +24,9 @@ ASSETS = {
     "/assets/kuavo-4-pro.png": WEB.parent
     / "docs/kuavo-basic/official/assets/kuavo_4pro-cf84d43f1c370666c6e810d2807ae3e4.png",
     "/assets/kuavo-s45/meshes.bin": WEB / "assets/kuavo-s45/meshes.bin.gz",
-    **{
-        "/" + name: WEB / name
-        for name in (
-            "assets/kuavo-s45/model.json",
-            "assets/three/viewer.min.js",
-            "aspire.js",
-            "pose.js",
-            "robot.js",
-            "pipeline.js",
-            "recordings.js",
-            "collect.js",
-            "exports.js",
-            "live.js",
-            "workbench.js",
-            "workflow.js",
-            "workbench.css",
-            "icons.svg",
-            "live-panel.css",
-            "data-panel.css",
-            "task-panel.css",
-            "workflow-panel.css",
-            "collect-panel.css",
-        )
-    },
+    "/assets/kuavo-s45/model.json": WEB / "assets/kuavo-s45/model.json",
+    "/assets/three/viewer.min.js": WEB / "assets/three/viewer.min.js",
+    **{url: WEB / url[1:] for url in STATIC_TYPES},
 }
 
 TASK = "把桌上的橙色泡棉方块放进纸盒"
@@ -299,9 +285,107 @@ def _template_cards():
     return cards
 
 
+@lru_cache(maxsize=1)
+def _workflow_catalog():
+    """仅解析仓库随附的两个常量。隔离预览不导入工作流引擎、模型或设备后端。"""
+    def read_list(filename, name):
+        source = WEB.parent / "pipeline" / "workflow" / filename
+        for item in ast.parse(source.read_text(encoding="utf-8")).body:
+            if isinstance(item, ast.AnnAssign) and getattr(item.target, "id", None) == name:
+                return ast.literal_eval(item.value)
+        raise ValueError(f"未找到内置定义 {name}")
+
+    return {
+        "node_catalog": read_list("nodes.py", "NODE_CATALOG"),
+        "templates": read_list("templates.py", "BUILTIN_TEMPLATES"),
+        "workflows": [], "profiles": [], "runs": [], "active_runs": [], "meshes": [], "replay_rounds": [],
+    }
+
+
+@lru_cache(maxsize=1)
+def _lab_examples():
+    """用纯数学曲线构造显示样例，所有分数按返回给浏览器的同一批帧计算。"""
+    groups = {"left_arm": (0, 7), "left_hand": (7, 13), "right_arm": (13, 20), "right_hand": (20, 26)}
+    frames, horizon = 90, 16
+
+    def pose(frame, episode):
+        t = max(0, frame) / (frames - 1)
+        reach = math.sin(t * math.pi) ** 2
+        lift = math.sin(max(0, (t - .35) / .65) * math.pi) ** 2
+        grip = min(1, max(0, min(t - .27, .83 - t)) * 11)
+        vector = []
+        for side in (1, -1):
+            weight = 1 if side == (1, -1, 1)[episode] else .32
+            extension = weight * (.8 * reach + .19 * lift)
+            vector.extend([-.24-extension, side*(.22+.13*lift), side*.12*reach,
+                           -.59-.72*weight*lift, .12*lift, -.28*extension, side*.07*reach])
+            vector.extend(.12 + weight * grip * scale for scale in (.5, .14, .68, .75, .7, .65))
+        return vector
+
+    def error(reference, predicted, start=0, end=frames):
+        return {key: sum(abs(reference[i][j] - predicted[i][j])
+                         for i in range(start, end) for j in range(a, b)) / ((end-start) * (b-a))
+                for key, (a, b) in groups.items()}
+
+    reports, traces = [], {}
+    for step, noise in ((6000, .031), (4000, .046), (2000, .074)):
+        report_id = f"example-{step}"
+        episodes = []
+        for number, label in enumerate(("左侧", "右侧", "中心")):
+            clip_id = f"0:{number}"
+            record = [pose(i, number) for i in range(frames)]
+            state = [pose(i - 2, number) for i in range(frames)]
+            hold = [state[i // horizon * horizon] for i in range(frames)]
+            pred = [[value + noise * math.sin(i / 9 + j * .7 + number + 1)
+                     for j, value in enumerate(row)] for i, row in enumerate(record)]
+            phases = [
+                {"name": title, "start": a, "end": b, "valid_frames": b-a,
+                 "mae": error(record, pred, a, b), "baseline": error(record, hold, a, b)}
+                for title, a, b in (("伸手", 0, 25), ("闭手", 25, 37), ("搬运", 37, 66), ("松手", 66, frames))
+            ]
+            traces[report_id, clip_id] = {
+                "fps": 15, "groups": groups, "record": record, "state": state, "pred": pred, "hold": hold,
+                "valid": [True] * frames, "phases": phases, "phase_source": "markers",
+            }
+            episodes.append({
+                "id": clip_id, "dataset": "example", "episode": number, "clip": f"示例 {number+1} · {label}",
+                "frames": frames, "valid_frames": frames, "valid_windows": math.ceil(frames/horizon),
+                "invalid_windows": 0, "holdout": number < 2, "has_trace": True, "has_prediction": True,
+                "mae": error(record, pred), "baseline": error(record, hold), "source_overlap": [],
+            })
+
+        def average(rows):
+            return {key: sum(row["mae"][key] for row in rows) / len(rows) for key in groups}
+
+        reports.append({
+            "id": report_id, "label": f"示例模型 · 第 {step:,} 步", "scope": "manifest",
+            "protocol": "synthetic-preview", "step": step, "model": "示例模型",
+            "frames": frames * len(episodes), "episodes": episodes, "horizon": horizon,
+            "denoising_steps": 4, "infer_ms_mean": None, "missing": [],
+            "overall_mae": average(episodes), "holdout_mae": average(episodes[:2]),
+        })
+    return {"reports": reports, "warnings": ["隔离预览使用合成曲线，数值仅用于演示。"]}, traces
+
+
 def fixture(path, query, mode):
+    if path == "/api/aspire3/catalog":
+        return {"preview": True, "jobs": [], "missing": [], "defaults": {}, "bounds": {}}
+    if path == "/api/aspire3/skills":
+        return {"skills": []}
+    if path == "/api/experiments/history":
+        return {"reports": [], "warnings": []} if mode == "empty" else _lab_examples()[0]
+    if path == "/api/experiments/trajectory":
+        key = query.get("report", [""])[0], query.get("episode", [""])[0]
+        return None if mode == "empty" else _lab_examples()[1].get(key)
+    if path == "/api/workflow/catalog":
+        return _workflow_catalog()
+    if path == "/api/workflow/get":
+        template_id = query.get("id", [""])[0]
+        return next(({"workflow": item} for item in _workflow_catalog()["templates"]
+                     if item["id"] == template_id), None)
     empty = mode == "empty"
     offline = mode == "offline" or empty
+    gpus = [] if offline else ["示例 GPU, 24576, 6144"]
     overview = {
         "env": {
             "python": "3.12",
@@ -404,6 +488,13 @@ def fixture(path, query, mode):
         }
     return {
         "/api/overview": overview,
+        "/api/experiments/candidates": {"datasets": [
+            {**item, "dim": item["action_dim"][0]} for item in overview["datasets"] if item["version"] == "v2.1"
+        ]},
+        "/api/experiments/archive": {"groups": [], "warnings": []},
+        "/api/experiments/coverage": {"groups": [], "unassigned": [], "shared_sessions": []},
+        "/api/experiments/trials": {"rows": [], "stages": {}, "clips": [], "legacy": [],
+                                    "models": [], "pairs": [], "advice": [], "counts": {"total": 0}},
         "/api/pipeline": {"steps": steps, "result": None},
         "/api/robot/connection": {"default": None, "selected": robot, "revision": 0},
         "/api/robot/execution": {"job": None},
@@ -416,9 +507,9 @@ def fixture(path, query, mode):
             "ssh_port": 22,
             "remote_port": 8765,
         },
-        "/api/training/jobs": {"jobs": overview["jobs"]},
+        "/api/training/jobs": {"jobs": overview["jobs"], "gpus": gpus},
         "/api/training/overview": dict(
-            overview, gpus=[], datasets=overview["datasets"][:2]
+            overview, gpus=gpus, datasets=overview["datasets"][:2]
         ),
         "/api/aspire/real/overview": {
             "model": model,
@@ -539,5 +630,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", args.port), Preview) as http:
         http.mode = args.mode
-        print(f"本机隔离预览 http://127.0.0.1:{args.port}/", flush=True)
+        print(f"本机隔离预览 http://127.0.0.1:{http.server_address[1]}/", flush=True)
         http.serve_forever()

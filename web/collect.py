@@ -237,7 +237,7 @@ def start_export(cfg, body):
         raise CollectError("缺少 NVIDIA 转换器，请按 web/README.md 安装，或先只生成 LeRobot v3")
     ids = chosen_episodes(cfg, body)
     return start(cfg, "export", "pipeline.collect.export", {
-        "episodes_root": str(cfg["episodes_path"]), "datasets": str(cfg["datasets_path"]),
+        "episodes_root": str(cfg["episodes_path"]), "datasets": str(cfg["datasets_path"]), "runs": str(cfg["runs_path"]),
         "converter": str(cfg["nvidia_converter"]), "name": name, "episodes": ids, "outcomes": outcomes,
         "confirmed_only": body.get("include_drafts") is not True, "groot": groot,
         "head_rotation": 0 if body.get("keep_head") is True else 180,

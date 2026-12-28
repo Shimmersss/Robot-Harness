@@ -1,6 +1,6 @@
 """把确认过的分段写成一个多条演示的 LeRobot v3 数据集，可同时转 GR00T v2.1。
 
-每段一条演示，各带自己的任务句。26 维状态和动作、15 Hz 重采样、视频编码都沿用 export_dataset。
+每段一条演示，各带自己的任务句。选帧、来源记录和视频格式与网页批量导出共用，这里只多了多任务和模型标签。
 """
 
 from __future__ import annotations
@@ -19,18 +19,18 @@ from tempfile import TemporaryDirectory
 from pipeline.collect import segments
 from pipeline.collect.frames import HEAD_ROTATION
 from pipeline.collect.runtime import Job
-from pipeline.convert.bag_episode import CAMERA_KEYS, FPS, JOINT_NAMES
+from pipeline.convert.bag_episode import FPS, JOINT_NAMES
 from pipeline.convert.export_dataset import (
-    PARTS, ExportError, decode_images, image_key, read_episode_camera_provenance, resample, write_groot, write_json,
+    PARTS, ExportError, decode_images, read_episode_camera_provenance, write_groot, write_json,
 )
+from pipeline.convert.provenance import clip_metadata
+from pipeline.convert.sampling import SamplingError, sample
+from pipeline.eval.archive import source_origins
 from web import episodes
 
-SAME = ("camera_profile", "camera_topics", "hand_profile", "hand_mapping")
-# 物理左右手各对应 /dexhand/state 的哪 6 路、指令写哪个字段。部署端直接读这一项。
-CHANNELS = {
-    "left": {"feedback_indices": [0, 6], "command_field": "left_hand_position"},
-    "right": {"feedback_indices": [6, 12], "command_field": "right_hand_position"},
-}
+# 同一数据集必须一致的来源字段，部署端直接读取。
+SAME = ("schema_version", "fps", "camera_profile", "camera_topics", "hand_profile", "hand_mapping",
+        "hand_channel_mapping", "units", "action_representation")
 ENVELOPE_MARGIN = 0.2  # 与现役方块入盒映射一致
 
 
@@ -46,25 +46,29 @@ def chosen(root, selection, outcomes, confirmed_only):
     return items
 
 
-def segment_rows(db, segment):
-    """取出这一段的对齐帧，按 15 Hz 重采样。中间缺帧会抛 ExportError。"""
-    rows = db.execute(
-        "SELECT id, stamp_ns, head, left_wrist, right_wrist, state, action FROM frames ORDER BY id").fetchall()
-    stamps = [row[1] for row in rows]
+def segment_plan(db, segment):
+    """按秒定位这一段的首尾对齐帧，选帧规则和网页批量导出相同。中间缺帧会抛 ExportError。"""
+    stamps = [row[0] for row in db.execute("SELECT stamp_ns FROM frames ORDER BY id")]
     begin = bisect_left(stamps, round(segment["start_s"] * 1e9))
     end = bisect_right(stamps, round(segment["end_s"] * 1e9)) - 1
     if end - begin < FPS:
         raise ExportError("可用画面不足 1 秒")
-    return rows, resample(stamps, begin, end)
+    try:
+        plan = sample(db, begin, end)
+        plan.require_complete()
+    except SamplingError as exc:
+        raise ExportError(str(exc)) from exc
+    return plan
 
 
-def write_dataset(root, items, destination, name, head_rotation=HEAD_ROTATION, progress=lambda done, text: None):
+def write_dataset(root, items, destination, name, head_rotation=HEAD_ROTATION, runs=None, progress=lambda done, text: None):
     """写 LeRobot v3，返回 (写入的分段说明, 跳过的分段说明)。"""
     import numpy as np
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
     dataset = source = shapes = None
     written, skipped, low, high = [], [], [], []
+    origins = source_origins(runs)
     try:
         for position, (episode_id, number, segment, record) in enumerate(items):
             info = episodes.get_episode(root, episode_id)
@@ -75,17 +79,18 @@ def write_dataset(root, items, destination, name, head_rotation=HEAD_ROTATION, p
                     raise ExportError("选中的录制用了不同的相机或灵巧手映射，请分开导出")
                 source = mapping
                 try:
-                    rows, indices = segment_rows(db, segment)
+                    plan = segment_plan(db, segment)
                 except ExportError as exc:
                     skipped.append({**place, "reason": str(exc)})
                     continue
-                actions = []
-                for index in indices:
-                    row = rows[index]
-                    images = decode_images(db, row)
-                    if head_rotation:
-                        key = image_key(CAMERA_KEYS[0])
-                        images[key] = np.ascontiguousarray(np.rot90(images[key], head_rotation // 90))
+                if info["bag_sha256"] in origins and origins[info["bag_sha256"]] is None:
+                    raise ExportError("清洗清单对这段录制的原包或区间记录有冲突")
+                failed = segment["outcome"] == "failure"
+                review = {"outcome": segment["outcome"] if segment["outcome"] != "unsure" else "unreviewed",
+                          "failure_reason": segment.get("note", "") if failed else ""}
+                clip = clip_metadata(info, plan, review, origins.get(info["bag_sha256"]))
+                for index in plan.indices:
+                    images = decode_images(db, plan.rows[index], head_rotation)
                     if dataset is None:
                         shapes = {key: value.shape for key, value in images.items()}
                         vector = {"dtype": "float32", "shape": (len(JOINT_NAMES),), "names": JOINT_NAMES}
@@ -96,19 +101,20 @@ def write_dataset(root, items, destination, name, head_rotation=HEAD_ROTATION, p
                                 for key, shape in shapes.items()}},
                             vcodec="h264", streaming_encoding=True, encoder_threads=2,
                         )
+                        # 每段独立一个视频文件。转 GR00T 时靠它核对时间轴，避免首帧晚一帧。
+                        dataset.meta.info["video_files_size_in_mb"] = 0
                     elif {key: value.shape for key, value in images.items()} != shapes:
                         raise ExportError("选中的录制画面尺寸不一致，请分开导出")
-                    state, action = (np.array(json.loads(row[i]), dtype=np.float32) for i in (5, 6))
-                    actions.append(action)
-                    dataset.add_frame({"task": segment["task"], "observation.state": state, "action": action, **images})
+                    dataset.add_frame({"task": segment["task"], "observation.state": plan.state[index],
+                                       "action": plan.action[index], **images})
                 dataset.save_episode()
-            arms = np.array(actions)[:, [*range(*PARTS["left_arm"]), *range(*PARTS["right_arm"])]]
+            arms = plan.action[plan.indices][:, [*range(*PARTS["left_arm"]), *range(*PARTS["right_arm"])]]
             low.append(arms.min(axis=0))
             high.append(arms.max(axis=0))
             written.append({
-                "episode_index": len(written), "task": segment["task"], "outcome": segment["outcome"],
-                "hand": segment["hand"], "frames": len(indices), **place,
-                "bag_sha256": info["bag_sha256"], "bag_file": info["file"], "confirmed": record["status"] == "confirmed",
+                **clip, "head_export_rotation_degrees": head_rotation, "episode_index": len(written),
+                "task": segment["task"], "operating_hand": segment["hand"] or None, "segment_outcome": segment["outcome"],
+                **place, "confirmed": record["status"] == "confirmed",
                 "labeled_by": (record.get("labeled_by") or {}).get("model"), "issues": segment.get("issues", []),
             })
             progress(position + 1, f"已写入 {len(written)} 条演示")
@@ -117,13 +123,12 @@ def write_dataset(root, items, destination, name, head_rotation=HEAD_ROTATION, p
             dataset.finalize()
     if not written:
         raise ExportError("没有可导出的分段：" + (skipped[0]["reason"] if skipped else "没有符合条件的分段"))
-    hands = source["hand_mapping"]
     write_json(destination / "meta" / "kuavo_source.json", {
         # 部署端只取一句任务，多任务数据集以演示数最多的为准，推理时按需要替换。
         "task": Counter(item["task"] for item in written).most_common(1)[0][0],
         "tasks": sorted({item["task"] for item in written}),
         **source, "head_export_rotation_degrees": head_rotation,
-        "hand_channel_mapping": {f"physical_{side}": CHANNELS[hands[f"{side}_hand"]] for side in ("left", "right")},
+        "video_layout": "full_mp4_per_episode",
         "arm_envelope_rad": {
             "min": np.min(low, axis=0).round(4).tolist(), "max": np.max(high, axis=0).round(4).tolist(),
             "margin_rad": ENVELOPE_MARGIN, "source": "本数据集手臂动作的范围",
@@ -143,7 +148,7 @@ def run(folder, config):
     names = [name] + ([f"{name}-groot"] if config["groot"] else [])
     with TemporaryDirectory(dir=datasets, prefix=".export-") as staging:
         pending = [Path(staging) / item for item in names]
-        written, skipped = write_dataset(root, items, pending[0], name, config["head_rotation"],
+        written, skipped = write_dataset(root, items, pending[0], name, config["head_rotation"], config.get("runs"),
                                          lambda done, text: job.update(done=done, message=text))
         if config["groot"]:
             job.update(message="正在转换 GR00T v2.1")

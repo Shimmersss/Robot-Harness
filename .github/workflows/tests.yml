@@ -8,8 +8,13 @@ on:
 permissions:
   contents: read
 
+env:
+  HF_HUB_OFFLINE: "1"
+  CUDA_VISIBLE_DEVICES: ""
+
 jobs:
   offline:
+    name: 基础启动与调度
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -17,21 +22,87 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -r web/requirements.txt pytest
-      - name: 语法检查
+      - run: python -m pip install -r web/requirements.txt "pytest>=8.2,<10"
+      - name: Python 与全部网页脚本语法
         run: |
           python -m compileall -q pipeline web
-          node --check web/aspire.js
-          node --check web/collect.js
-      - name: 不连接机器人的测试
+          for file in web/*.js; do node --check "$file"; done
+          node --test web/tests/*.test.cjs
+      - name: 基础训练台与工作流
         run: >
-          python -m pytest -q
+          python -m pytest -q -rs
           pipeline/aspire/test_executor_commands.py
+          pipeline/collect/test_collect.py
           pipeline/collect/test_collect.py
           pipeline/convert/test_collection_time.py
           pipeline/operate/test_check_start_pose.py
           pipeline/operate/test_raise_arms_to_grasp.py
           pipeline/operate/quest_usb_video/test_haptic.py
+          pipeline/workflow/test_workflow_engine.py
           web/test_aspire_snapshot.py
           web/test_preview_ui.py
           web/test_server_startup.py
+
+  data:
+    name: 数据、训练台与部署映射
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 安装 CPU 版导出与读写依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.10.0 torchvision==0.25.0
+          python -m pip install -r web/requirements.txt -r web/requirements-export.txt "pytest>=8.2,<10" pyzmq opencv-python-headless
+          python -m pip install --no-deps lerobot==0.4.4
+      - name: 离线数据转换、部署、评测、视频与网页回归
+        run: >
+          python -m pytest -q -rs
+          pipeline/convert pipeline/deploy/groot pipeline/eval pipeline/gr00t pipeline/serve pipeline/smolvla
+          pipeline/operate/quest_usb_video/test_composite.py web
+
+  simulation:
+    name: ASPIRE 与工作流离线编译
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      MUJOCO_GL: egl
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 取用 README 固定版本的 ASPIRE
+        uses: actions/checkout@v4
+        with:
+          repository: NVlabs/ASPIRE
+          ref: fa00f0ef2bc1d91d594b9aa502c22133c9f538f7
+          path: .venv/aspire-upstream
+          persist-credentials: false
+      - name: 取用 Kuavo 两个模型目录
+        uses: actions/checkout@v4
+        with:
+          repository: LejuRobotics/kuavo-ros-opensource
+          ref: d488db0d20d2bc5f1d90118245adaf4033f07da4
+          path: .venv/kuavo-models
+          persist-credentials: false
+          sparse-checkout: |
+            /src/kuavo_assets/models/biped_s45/
+            /src/kuavo_assets/models/biped_s49/
+          sparse-checkout-cone-mode: false
+      - name: 准备 MuJoCo 软件渲染和离线模型
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri ffmpeg
+          python -m pip install -r web/requirements.txt -r web/requirements-aspire.txt "pytest>=8.2,<10" pyarrow==26.0.1 av==15.1.0
+          ln -s kuavo-models/src/kuavo_assets/models/biped_s45 .venv/kuavo-assets
+          ln -s kuavo-models/src/kuavo_assets/models/biped_s49 .venv/kuavo-hand-s49
+          test -f .venv/kuavo-assets/xml/biped_s45.xml
+          test -f .venv/kuavo-hand-s49/xml/biped_s49.xml
+      - name: 场景、规划编译、回放与失败诊断
+        run: python -m pytest -q -rs pipeline/aspire pipeline/workflow

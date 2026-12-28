@@ -9,12 +9,12 @@
 | `operate/` | 从控制台启停 Quest、启动实机、确认站立并调用录制脚本 | 下位机 `~/kuavo_vla/operate/` | 1 | 已部署，实机完整流程待复测 |
 | `convert/` | rosbag 转 LeRobot v3 标准层，再导出 GR00T 用的 v2.1 | 训练机 | 2 | 已用于训练台导出：Mac 上导出 LeRobot v3 和 GR00T v2.1，`inspect_dataset.py` 检查通过 |
 | `gr00t/` | GR00T 的乐聚 modality 配置、命令行训练入口、留出子集生成 | 训练机 | 3、5、9 | `leju_config.py` 和短训启动器已接入训练台；`train_groot.sh` 在 RTX 5090 上跑完 8000 步微调，见下文 |
-| `serve/` | SmolVLA 的推理服务，线协议与已有 GR00T 部署一致 | 训练机 | 6 | 未开始 |
+| `serve/` | SmolVLA 的推理服务，线协议与已有 GR00T 部署一致 | 本机回环、训练机 | 6 | [推理服务](eval/README.md)与 16、26 维适配已实现。本机通过协议回环，真实权重未验收 |
 | `deploy/groot/` | GR00T 上机部署：话题↔模型映射、推理服务、上位机推理节点、下位机安全执行节点 | 训练机、上位机、下位机 | 10 | 映射已用 bag 逐帧核对，全链路已用 bag 回放。2026-12-14 起已在实机做只读预测和仅手臂短测，完整抓放未验证 |
 | `smolvla/` | SmolVLA 短训入口，复用训练机已有的 lerobot 环境和基座权重 | 训练机 | 5 | 200 步短训在 RTX 4090 上跑通，可从 Mac 训练台网页启动，结束后自动做离线推理检查 |
-| `eval/` | 开环评测和真机试验记录 | 训练机 | 5、9、10 | SmolVLA 离线推理检查已接入任务页；GR00T 开环评测（四组误差和 26 维对比图）和推理服务连通检查已在 5090 上跑通，未接入训练台 |
-| `aspire/` | 纯 ASPIRE Code-as-Policies 仿真、双臂 6 点手眼标定、直腕原语与多模态 DeepSeek 真机自诊断闭环；`optimize_vla_pose.py`、`search_h.py` 用 MuJoCo 离线筛选 GR00T 举臂准备位 | 本机 + 训练机 + 下位机 | ASPIRE | 已在 Kuavo 4 Pro 实机跑通双臂零侧展入盒与多模态 DeepSeek 3 轮闭环，单测 25/25 通过 |
-| `workflow/` | 可视化工作流的后端：13 类节点、4 套模板、人工确认和单节点试跑，由训练台「工作流编排」页调用 | 运行训练台的电脑 | ASPIRE | 离线感知流程已跑通，未在真机执行 |
+| `eval/` | 开环评测和真机试验记录 | 训练机 | 5、9、10 | [实验室](../docs/训练台2.0.md)支持 GR00T 与 Kuavo-VLA 归档、基线和分段回放，SmolVLA 快速检查已接入任务页 |
+| `aspire/` | [3.0 本机离线实验](../docs/ASPIRE-3.0.md)从 `lab_v3.py` 进入，提供视觉纠偏、重抓、技能版本和参数进化。另有 Code-as-Policies 仿真、双臂手眼标定、直腕原语与多模态真机闭环。举臂准备位筛选见 `optimize_vla_pose.py` 和 `search_h.py` | 本机 + 训练机 + 下位机 | ASPIRE | 3.0 仅验证本地仿真。既有真机路径独立维护 |
+| `workflow/` | 可视化工作流的后端：13 类节点、4 套模板、人工确认和单节点试跑，由训练台「工作流编排」页调用 | 运行训练台的电脑 | ASPIRE | [历史复盘和离线编译](../docs/工作流离线复盘.md)可用，工作流真机执行未接入 |
 | `kuavo_vla/` | 乐聚 Kuavo-VLA-1.0 离线测试：`make_samples.py` 从 grip1 数据集抽测试样本，`bench_infer.py` 测加载、显存、耗时和开环误差，`run_bench.sh` 是它在 3090 上的运行入口，`analyze_bench.py` 与保持不动基线对比 | 本机 + 训练机 | — | 3090 上离线推理跑通，峰值显存 12.2 GB，加 `--linear-patch --compile` 后单次约 0.42 s；官方训练过的 4 个任务能复现示范，方块入盒零样本误差大于保持不动，不上真机 |
 
 ## 约定
@@ -29,18 +29,20 @@
 
 训练机工作目录记为 `$GROOT_WORKDIR`，里面约定这些子目录：`GR00T/`（代码和 `.venv`、`models/`）、`kuavo/`（本仓库 `pipeline/` 的同步副本）、`datasets/`、`runs/`、`evals/`、`logs/`、`ffmpeg7/lib`（torchcodec 用的 FFmpeg 7.1 库）、`cache/`。
 
+在本仓库根目录运行。训练和评测默认不推测数据集。先在训练台「实验室 → 实验划分」生成并下载清单，或按[评测说明](eval/README.md)生成。训练机使用前先取得共享资源许可。
+
 ```bash
-# 去掉指定示范，生成训练子集（统计量由 GR00T 训练时按子集重算）
-python gr00t/make_holdout.py <GR00T v2.1 数据集> <子集目录> --holdout 4
-# 训练：冻结视觉与语言骨干，训动作映射层和动作头，8 位 AdamW
-DATASETS=<子集1>:<子集2> WORKERS=2 gr00t/train_groot.sh <运行名> <步数> <批量> <保存间隔>
-# 训练中每出现一个检查点就在留出示范上做开环评测
-eval/eval_watch.sh <运行名> <训练进程 PID> --episodes 0:4 1:4
-# 单独评测一个检查点；不给 --episodes 时评两套数据集的全部示范
-eval/eval_groot.sh <检查点目录（绝对路径）> <输出目录> <标签> [--episodes 0:4 1:4]
+# 建立留出第 5 条示范后的子集。训练统计仅来自保留示范
+python -m pipeline.gr00t.make_holdout datasets/original datasets/train-subset --holdout 4
+# 核对实验清单，训练并监看运行
+python -m pipeline.gr00t.experiment --check "$GROOT_WORKDIR/experiment.json" --root "$GROOT_WORKDIR/datasets"
+EXPERIMENT="$GROOT_WORKDIR/experiment.json" WORKERS=2 pipeline/gr00t/train_groot.sh "$RUN_NAME" 8000 16 2000
+pipeline/eval/eval_watch.sh "$RUN_NAME" "$TRAIN_PID"
+# 单独评测一个检查点
+pipeline/eval/eval_groot.sh "$GROOT_WORKDIR/runs/$RUN_NAME/checkpoint-8000" "$GROOT_WORKDIR/evals/$RUN_NAME-final" "$RUN_NAME"
 ```
 
-`eval/groot_open_loop.py` 沿用 GR00T 仓库 `open_loop_eval.py` 的取帧和推理流程，每 16 帧推理一次，输出每段示范的 26 维对比图、`summary.json` 和 `summary.md`（左臂、左手、右臂、右手四组平均绝对误差）。
+无清单的历史训练须显式提供 `DATASETS`，历史评测须提供 `EVAL_DATASETS`。开环输出包含片段选择记录、四组误差、有效帧和窗口、逐段预测轨迹及图表。训练集内和评测集内的示范编号各自从 0 开始。
 
 `eval/groot_server_check.py` 不依赖 torch。它用 `deploy/groot/client.py` 连接推理服务，拿数据集里的真实帧请求动作，检查返回的四组键、形状、有没有 NaN，并判断手臂输出是绝对角还是增量。加 `--hand-events` 会在每次抓、放前取帧；结果里另有手臂误差与“原地不动”的对比。单元测试：`python -m unittest pipeline.eval.test_groot_server_check`。推理服务只监听训练机本机，从 Mac 用 SSH 端口转发访问。
 

@@ -4,6 +4,23 @@
 # 只读复用训练机已有的 lerobot 环境和已缓存的基座权重，所有新文件写在项目目录内。
 set -euo pipefail
 
+if [[ -z "${LEROBOT_ENV:-}" ]]; then
+  # 兼容已激活的环境，以及当前账号安装的常用 Conda 前缀。
+  train_bin=$(command -v lerobot-train || true)
+  if [[ -n "$train_bin" ]]; then
+    LEROBOT_ENV=$(cd "$(dirname "$train_bin")/.." && pwd)
+  else
+    for prefix in "$HOME"/{miniconda3,anaconda3,miniforge3}/envs/lerobot; do
+      if [[ -x "$prefix/bin/lerobot-train" ]]; then LEROBOT_ENV=$prefix; break; fi
+    done
+  fi
+fi
+if [[ -z "${LEROBOT_ENV:-}" || ! -x "$LEROBOT_ENV/bin/lerobot-train" || ! -x "$LEROBOT_ENV/bin/python" ]]; then
+  echo '找不到 LeRobot 训练环境，请激活环境或设置 LEROBOT_ENV。' >&2
+  exit 2
+fi
+if [[ "${1:-}" == --check ]]; then exit 0; fi
+
 DATASET="${1:?缺少数据集目录}"
 OUT="${2:?缺少输出目录}"
 STEPS="${3:-200}"
@@ -11,7 +28,6 @@ BATCH="${4:-4}"
 DEVICE="${5:-cuda}"
 
 PROJECT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-LEROBOT_ENV="${LEROBOT_ENV:-/home/chase/miniconda3/envs/lerobot}"
 CACHE="$PROJECT/runs/.smolvla-cache"
 mkdir -p "$CACHE"
 

@@ -1,6 +1,5 @@
 """将 Kuavo 对齐录制写成 LeRobot v3，再用 NVIDIA 转换器生成 GR00T v2.1。"""
 
-from bisect import bisect_left
 from contextlib import closing
 from hashlib import sha256
 import io
@@ -13,15 +12,9 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from pipeline.convert.bag_episode import (
-    CAMERA_KEYS,
-    CAMERA_PROFILES,
-    DEFAULT_CAMERA_PROFILE,
-    DEFAULT_HAND_PROFILE,
-    FPS,
-    HAND_PROFILES,
-    JOINT_NAMES,
-)
+from pipeline.convert.bag_episode import CAMERA_KEYS, FPS, JOINT_NAMES
+from pipeline.convert.provenance import capture_profile, clip_metadata, dataset_metadata
+from pipeline.convert.sampling import SamplingError, sample
 
 NVIDIA_REVISION = "3b49067943eb1ab2eb2203b93d461c4390c78da3"
 NVIDIA_CONVERTER_SHA = "94bc600b613be43133aabcddde64ca3188048a09cd84e293afe4d5a79614e24c"
@@ -54,94 +47,54 @@ def image_key(camera):
     return f"observation.images.{camera}"
 
 
-def read_aligned_rows(db):
-    import numpy as np
-
-    rows = db.execute("SELECT id, stamp_ns, head, left_wrist, right_wrist, state, action FROM frames ORDER BY id").fetchall()
-    if not rows:
-        raise ExportError("没有可导出的对齐帧")
-    stamps = [row[1] for row in rows]
-    state = np.array([json.loads(row[5]) for row in rows], dtype=np.float32)
-    action = np.array([json.loads(row[6]) for row in rows], dtype=np.float32)
-
-    # 用约四分之一秒内的实际关节变化定位首尾动作。手部阈值为满量程的 3%。
-    window = round(FPS / 4)
-    threshold = np.array([0.03] * len(JOINT_NAMES))
-    if len(state) <= window:
-        raise ExportError("有效录制太短")
-    active = np.flatnonzero((np.abs(state[window:] - state[:-window]) >= threshold).any(axis=1))
-    if active.size == 0:
-        raise ExportError("未检测到足够的关节或手部动作")
-    begin, end = int(active[0]), int(active[-1]) + window
-    return rows, state, action, resample(stamps, begin, end), (begin, len(rows) - 1 - end)
+def read_aligned_rows(db, start=None, end=None):
+    """保留早期脚本的返回结构。所有选帧逻辑都在 sampling.sample。"""
+    try:
+        plan = sample(db, start, end)
+        plan.require_complete()
+    except SamplingError as exc:
+        raise ExportError(str(exc)) from exc
+    return plan.rows, plan.state, plan.action, plan.indices, plan.trimmed
 
 
-def resample(stamps, begin, end):
-    """每个输出时间点取最接近的头部对齐帧，统一成 LeRobot 的固定 15 Hz。"""
-    count = round((stamps[end] - stamps[begin]) / 1e9 * FPS) + 1
-    indices = []
-    for i in range(count):
-        target = stamps[begin] + round(i * 1e9 / FPS)
-        right = bisect_left(stamps, target, begin, end + 1)
-        choices = range(max(begin, right - 1), min(end + 1, right + 1))
-        selected = min(choices, key=lambda index: abs(stamps[index] - target))
-        if abs(stamps[selected] - target) > 100_000_000:
-            raise ExportError(f"第 {i / FPS:.2f} 秒附近缺少对齐帧")
-        indices.append(selected)
-    return indices
-
-
-def decode_images(db, row):
+def decode_images(db, row, head_rotation=0):
     import numpy as np
     from PIL import Image
 
     images = {}
     for camera, index in zip(CAMERA_KEYS, row[2:5]):
-        (payload,) = db.execute("SELECT payload FROM images WHERE camera = ? AND id = ?", (camera, index)).fetchone()
-        with Image.open(io.BytesIO(payload)) as image:
-            images[image_key(camera)] = np.asarray(image.convert("RGB"))
+        result = db.execute("SELECT payload FROM images WHERE camera = ? AND id = ?", (camera, index)).fetchone()
+        if not result:
+            raise ExportError(f"对齐帧 {row[0]} 缺少 {camera} 图像 {index}")
+        try:
+            with Image.open(io.BytesIO(result[0])) as image:
+                rgb = image.convert("RGB")
+                if camera == "head_cam_h" and head_rotation == 180:
+                    rgb = rgb.transpose(Image.Transpose.ROTATE_180)
+                images[image_key(camera)] = np.asarray(rgb)
+        except (OSError, ValueError) as exc:
+            raise ExportError(f"对齐帧 {row[0]} 的 {camera} 图像 {index} 无法解码") from exc
     return images
 
 
 def read_episode_camera_provenance(db):
     row = db.execute("SELECT metadata FROM episode LIMIT 1").fetchone()
-    if not row:
-        return {
-            "camera_profile": DEFAULT_CAMERA_PROFILE,
-            "camera_topics": dict(CAMERA_PROFILES[DEFAULT_CAMERA_PROFILE]),
-            "hand_profile": DEFAULT_HAND_PROFILE,
-            "hand_mapping": dict(HAND_PROFILES[DEFAULT_HAND_PROFILE]),
-        }
-    info = json.loads(row[0])
-    profile = info.get("camera_profile") or DEFAULT_CAMERA_PROFILE
-    topics = info.get("camera_topics") or dict(
-        CAMERA_PROFILES.get(profile, CAMERA_PROFILES[DEFAULT_CAMERA_PROFILE])
-    )
-    h_profile = info.get("hand_profile") or DEFAULT_HAND_PROFILE
-    hand_mapping = info.get("hand_mapping") or dict(
-        HAND_PROFILES.get(h_profile, HAND_PROFILES[DEFAULT_HAND_PROFILE])
-    )
-    out = {
-        "camera_profile": profile,
-        "camera_topics": topics,
-        "hand_profile": h_profile,
-        "hand_mapping": hand_mapping,
-    }
-    if isinstance(info.get("camera_timing"), dict):
-        # 这是原包及导入配对的统计，不能冒充裁去首尾、重采样后的逐帧指标。
-        out["bag_camera_timing"] = info["camera_timing"]
-    if info.get("bag_sha256"):
-        out["bag_sha256"] = info["bag_sha256"]
-    return out
+    return capture_profile(json.loads(row[0]) if row else {})
 
 
-def write_lerobot(episode_file, destination, dataset_name, task, provenance):
+def write_lerobot(episode_file, destination, dataset_name, task, provenance, *,
+                  start=None, end=None, review=None, origin=None):
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
     with closing(sqlite3.connect(f"{episode_file.as_uri()}?mode=ro", uri=True)) as db:
-        camera_provenance = read_episode_camera_provenance(db)
-        rows, state, action, indices, trimmed = read_aligned_rows(db)
-        first_images = decode_images(db, rows[indices[0]])
+        raw, outcome = db.execute("SELECT metadata, outcome FROM episode").fetchone()
+        info = {**json.loads(raw), "outcome": outcome}
+        if info["task"] != task:
+            raise ExportError("导出任务描述与录制不符")
+        plan = sample(db, start, end)
+        clip = {**provenance, **clip_metadata(info, plan, review, origin)}
+        rotation = clip["head_export_rotation_degrees"]
+        first_images = decode_images(db, plan.rows[plan.indices[0]], rotation)
         vector_feature = {"dtype": "float32", "shape": (26,), "names": JOINT_NAMES}
         features = {
             "observation.state": vector_feature,
@@ -156,19 +109,15 @@ def write_lerobot(episode_file, destination, dataset_name, task, provenance):
             features=features, vcodec="h264", streaming_encoding=True, encoder_threads=2,
         )
         try:
-            for frame, index in enumerate(indices):
-                images = first_images if frame == 0 else decode_images(db, rows[index])
-                dataset.add_frame({"task": task, "observation.state": state[index], "action": action[index], **images})
+            for frame, index in enumerate(plan.indices):
+                images = first_images if frame == 0 else decode_images(db, plan.rows[index], rotation)
+                dataset.add_frame({"task": task, "observation.state": plan.state[index],
+                                   "action": plan.action[index], **images})
             dataset.save_episode()
         finally:
             dataset.finalize()
-    merged_provenance = {**camera_provenance, **provenance}
-    write_json(destination / "meta" / "kuavo_source.json", {
-        **merged_provenance,
-        "task": task,
-        "trimmed_head_frames": {"start": trimmed[0], "end": trimmed[1]},
-        "source_frame_range": [indices[0], indices[-1]],
-    })
+    write_json(destination / "meta" / "kuavo_source.json", dataset_metadata([clip]))
+    return clip
 
 
 def parts_for(dim):
@@ -294,6 +243,39 @@ def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+def _reuse_clip_videos(source, destination, provenance):
+    """新版网页每段一文件。避免 ffmpeg -avoid_negative_ts 导致首帧晚约一个周期。"""
+    import av
+    import pyarrow.parquet as pq
+
+    clips = provenance["episodes"]
+    rows = [row for path in sorted((source / "meta/episodes").rglob("*.parquet"))
+            for row in pq.read_table(path).to_pylist()]
+    info = json.loads((destination / "meta/info.json").read_text(encoding="utf-8"))
+    if len(rows) != len(clips):
+        raise ExportError("片段清单与原视频条数不符")
+    used = set()
+    for row in rows:
+        i = row["episode_index"]
+        if not 0 <= i < len(clips) or row["length"] != clips[i]["frames"]:
+            raise ExportError("视频片段清单与帧数不符")
+        for camera in CAMERA_KEYS:
+            key = image_key(camera)
+            prefix = "videos/" + key
+            chunk, file = row[prefix + "/chunk_index"], row[prefix + "/file_index"]
+            src = source / prefix / f"chunk-{chunk:03d}/file-{file:03d}.mp4"
+            dst = destination / "videos" / f"chunk-{i // info['chunks_size']:03d}" / key / f"episode_{i:06d}.mp4"
+            if src in used or row[prefix + "/from_timestamp"] != 0 or not dst.is_file():
+                raise ExportError(f"第 {i} 段 {camera} 不是完整独立视频")
+            with av.open(str(src)) as container:
+                pts = sorted(float(pkt.pts * pkt.time_base) for pkt in container.demux(video=0)
+                             if pkt.pts is not None)
+            if len(pts) != row["length"] or any(abs(t - n / FPS) > 1e-4 for n, t in enumerate(pts)):
+                raise ExportError(f"第 {i} 段 {camera} 的视频帧数或时间轴与动作不符")
+            used.add(src)
+            shutil.copy2(src, dst)
+
+
 def write_groot(source, destination, converter):
     if not converter.is_file() or sha256(converter.read_bytes()).hexdigest() != NVIDIA_CONVERTER_SHA:
         raise ExportError("缺少已核验的 NVIDIA 转换器，请按训练台手册安装")
@@ -320,5 +302,8 @@ def write_groot(source, destination, converter):
         write_json(copy / "meta" / "modality.json", modality)
         provenance = source / "meta" / "kuavo_source.json"
         if provenance.is_file():
+            metadata = json.loads(provenance.read_text(encoding="utf-8"))
+            if metadata.get("video_layout") == "full_mp4_per_episode":
+                _reuse_clip_videos(source, copy, metadata)
             shutil.copy2(provenance, copy / "meta" / provenance.name)
         copy.rename(destination)

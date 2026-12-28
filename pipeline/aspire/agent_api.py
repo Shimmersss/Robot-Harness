@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime
+from functools import wraps
+import threading
+from uuid import uuid4
 import ipaddress
 import json
 import os
@@ -194,7 +197,7 @@ def keyring_configuration() -> dict[str, str]:
     return config
 
 
-def _read_store(store_path: Path | None = None) -> dict[str, Any]:
+def _read_store(store_path: Path | None = None, *, strict: bool = False) -> dict[str, Any]:
     path = store_path or MODEL_PROFILES_PATH
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -203,9 +206,35 @@ def _read_store(store_path: Path | None = None) -> dict[str, Any]:
                 "active_id": str(data.get("active_id") or KEYRING_PROFILE_ID),
                 "profiles": [p for p in data["profiles"] if isinstance(p, dict) and p.get("id")],
             }
-    except (OSError, ValueError):
+        if strict:
+            raise ValueError("配置文件格式无效")
+    except FileNotFoundError:
         pass
+    except (OSError, ValueError):
+        if strict:
+            raise ValueError("无法读取已有模型配置，原文件保持不变") from None
     return {"active_id": KEYRING_PROFILE_ID, "profiles": []}
+
+
+_PROFILE_LOCK = threading.Lock()
+
+
+def _profile_writer(fn):
+    """同一份配置的读、改、原子发布必须处于一次事务内。"""
+    @wraps(fn)
+    def write(*args, **kwargs):
+        path = (args[1] if len(args) > 1 else kwargs.get("store_path")) or MODEL_PROFILES_PATH
+        with _PROFILE_LOCK:
+            if os.name != "posix":
+                return fn(*args, **kwargs)
+            import fcntl
+
+            path.parent.mkdir(parents=True, exist_ok=True)
+            # 锁独立文件，避免 replace 换掉被锁的 inode。关闭文件时自动释放。
+            with path.with_suffix(".lock").open("a") as lock:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+                return fn(*args, **kwargs)
+    return write
 
 
 def _write_store(data: dict[str, Any], store_path: Path | None = None) -> None:
@@ -285,6 +314,7 @@ def list_model_profiles(store_path: Path | None = None) -> dict[str, Any]:
     }
 
 
+@_profile_writer
 def save_model_profile(body: dict[str, Any], store_path: Path | None = None) -> dict[str, Any]:
     """新增或更新大模型 API 配置（永久保存到本机 0600 忽略文件，不进 git）。"""
     if not isinstance(body, dict):
@@ -297,7 +327,7 @@ def save_model_profile(body: dict[str, Any], store_path: Path | None = None) -> 
     if not 1 <= len(model) <= 160:
         raise ValueError("模型名称须为 1–160 个字符（可先点击「自动检测模型」再选择）")
 
-    store = _read_store(store_path)
+    store = _read_store(store_path, strict=True)
     req_id = str(body.get("id") or "").strip()
     if req_id == KEYRING_PROFILE_ID:
         raise ValueError("内置密钥环配置为只读；请新建一套配置保存修改")
@@ -350,7 +380,7 @@ def save_model_profile(body: dict[str, Any], store_path: Path | None = None) -> 
     else:
         reasoning_effort = "auto_max"
 
-    prof_id = req_id or f"prof_{int(time.time() * 1000)}"
+    prof_id = req_id or f"prof_{uuid4().hex}"
     record = {
         "id": prof_id,
         "name": name,
@@ -377,9 +407,10 @@ def save_model_profile(body: dict[str, Any], store_path: Path | None = None) -> 
     return list_model_profiles(store_path)
 
 
+@_profile_writer
 def select_model_profile(profile_id: str, store_path: Path | None = None) -> dict[str, Any]:
     pid = str(profile_id or "").strip()
-    store = _read_store(store_path)
+    store = _read_store(store_path, strict=True)
     if pid != KEYRING_PROFILE_ID and _find_saved_profile(store, pid) is None:
         raise ValueError("指定的大模型配置不存在")
     store["active_id"] = pid
@@ -387,11 +418,12 @@ def select_model_profile(profile_id: str, store_path: Path | None = None) -> dic
     return list_model_profiles(store_path)
 
 
+@_profile_writer
 def delete_model_profile(profile_id: str, store_path: Path | None = None) -> dict[str, Any]:
     pid = str(profile_id or "").strip()
     if pid == KEYRING_PROFILE_ID:
         raise ValueError("不能删除内置的系统密钥环配置")
-    store = _read_store(store_path)
+    store = _read_store(store_path, strict=True)
     before = len(store["profiles"])
     store["profiles"] = [p for p in store["profiles"] if p.get("id") != pid]
     if len(store["profiles"]) == before:
