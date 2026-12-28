@@ -32,7 +32,7 @@ def start(selected, body):
         UUID(request)
     except (ValueError, TypeError, AttributeError):
         raise ValueError("执行请求编号无效") from None
-    remote = robot_ssh.remote_command(action, body.get("quest_ip"), body.get("task"))
+    remote = robot_ssh.remote_command(action, body.get("quest_ip"), body.get("task"), body.get("headless"))
     args = robot_ssh.ssh_args(selected)
     env = robot_ssh.ssh_env(selected)
     remote = "env KUAVO_SITE_CONFIRMED=" + action + " " + remote

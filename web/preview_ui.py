@@ -152,6 +152,89 @@ STEPS = [
 ]
 
 
+# 自动采集：一次值守录到两次尝试，第一段录制已切好并确认，第二段还是草稿。
+SEGMENT = {
+    "start_s": 0.6,
+    "end_s": 5.4,
+    "task": TASK,
+    "hand": "right",
+    "outcome": "success",
+    "note": "方块已落进纸盒，手已松开并收回。",
+    "source": "model",
+}
+LABELS = {
+    "demo-1": {"status": "confirmed", "total": 1, "success": 1, "failure": 0, "unsure": 0},
+    "demo-3": {"status": "draft", "total": 1, "success": 0, "failure": 1, "unsure": 0},
+}
+WATCH = {
+    "id": "watch-20260101-000000",
+    "status": "finished",
+    "message": "已录够设定的条数",
+    "task": TASK,
+    "model": "示例模型",
+    "effort": "low",
+    "sheet": None,
+    "verdicts": [
+        {"t": 12.4, "phase": "running", "reason": "右手伸向桌上的方块", "seconds": 3.1},
+        {"t": 27.9, "phase": "finished", "reason": "方块已在盒内，手已松开", "seconds": 2.8},
+    ],
+    "recordings": [
+        {
+            "n": n,
+            "kind": "task",
+            "start_s": start,
+            "end_s": start + 15.2,
+            "missing_s": 0,
+            "stage": "ready",
+            "episode_id": episode,
+            "problems": [],
+            "tries": [
+                {
+                    "start_s": start,
+                    "end_s": start + 15.2,
+                    "outcome": outcome,
+                    "start_by": "model",
+                    "start_reason": "右手伸向桌上的方块",
+                    "end_by": "model",
+                    "reason": reason,
+                }
+            ],
+        }
+        for n, start, episode, outcome, reason in (
+            (1, 11.8, "demo-1", "success", "方块已在盒内，手已松开"),
+            (2, 48.3, "demo-3", "failure", "方块从手里滑落"),
+        )
+    ],
+}
+
+
+def collect_segments(episode_id):
+    """切段编辑器的示例，与 /api/episode/frames 的 90 帧一致。"""
+    label = LABELS.get(episode_id)
+    segment = dict(SEGMENT, outcome="failure") if episode_id == "demo-3" else SEGMENT
+    return {
+        "id": episode_id,
+        "file": next((e["file"] for e in EPISODES if e["id"] == episode_id), ""),
+        "task": TASK,
+        "duration_s": 6.0,
+        "times": [round(i / 15, 3) for i in range(90)],
+        "runs": [[1.0, 2.3], [2.7, 5.0]],
+        "events": [
+            {"t": 2.4, "hand": "right", "event": "close"},
+            {"t": 4.6, "hand": "right", "event": "open"},
+        ],
+        "gaps": [],
+        "record": label
+        and {
+            "status": label["status"],
+            "segments": [segment],
+            "summary": "一次抓取和放置。",
+            "labeled_by": {"model": "示例模型", "step": "录后标注"},
+            "updated": "2026-01-01T00:00:00",
+        },
+    }
+
+
 def illustration(camera, frame):
     """动态示意图不引用实拍素材。"""
     # 头图在真实接口中倒置，前端在实时页和录制回放统一做显示旋转。
@@ -457,6 +540,16 @@ def fixture(path, query, mode):
             "camera": {},
             "hand": {},
         },
+        "/api/collect/state": {
+            "jobs": {"watch": None if offline else WATCH, "label": None, "export": None}
+        },
+        "/api/collect/recordings": {
+            "episodes": []
+            if empty
+            else [dict(e, labels=LABELS.get(e["id"])) for e in EPISODES],
+            "missing": {},
+        },
+        "/api/collect/segments": collect_segments(query.get("id", [""])[0]),
         "/api/aspire/prompts": {"prompts": []},
         "/api/aspire": {"run": "demo"},
         "/api/aspire/media": {"points": [], "frame": 0},

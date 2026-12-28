@@ -161,6 +161,20 @@ class PreviewTest(unittest.TestCase):
         )
         self.assertEqual(request("/api/aspire/real/start", "POST")["status"], 403)
 
+    def test_automatic_collection_sample(self):
+        listing = json.loads(request("/api/collect/recordings")["data"])["episodes"]
+        watch = json.loads(request("/api/collect/state")["data"])["jobs"]["watch"]
+        opened = [row["episode_id"] for row in watch["recordings"]]
+        self.assertLessEqual(set(opened), {item["id"] for item in listing})
+        for episode in opened:
+            detail = json.loads(request("/api/collect/segments?id=" + episode)["data"])
+            for segment in detail["record"]["segments"]:
+                self.assertLessEqual(segment["end_s"], detail["times"][-1])
+        for mode in ("offline", "empty"):
+            jobs = json.loads(request("/api/collect/state", mode=mode)["data"])["jobs"]
+            self.assertIsNone(jobs["watch"])
+        self.assertEqual(request("/api/collect/watch", "POST")["status"], 403)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1294,7 +1294,7 @@ def calibration_tool_state(root: Path) -> dict[str, Any]:
     for src in (cand_data, cur_data):
         if isinstance(src, dict):
             raw = src.get("trusted_table_z_m")
-            if raw is not None and 0.02 <= float(raw) <= 0.25:
+            if raw is not None and -0.25 <= float(raw) <= 0.35:
                 ref_z = float(raw)
                 break
     cmp_img = cam_path.parent / "candidate_compare.jpg"
@@ -1384,8 +1384,8 @@ def solve_calibration_candidate(root: Path, body: dict[str, Any]) -> dict[str, A
         table_z_ref = float(body["table_z_ref_m"])
     elif body.get("shoulder_to_table_cm") not in (None, ""):
         table_z_ref = SHOULDER_Z_IN_BASE_M - float(body["shoulder_to_table_cm"]) / 100.0
-    if table_z_ref is not None and not (0.02 <= table_z_ref <= 0.25):
-        raise ValueError(f"计算得到的桌面高度 {table_z_ref:.4f} m 超出合理物理范围 [0.02, 0.25] m")
+    if table_z_ref is not None and not (-0.25 <= table_z_ref <= 0.35):
+        raise ValueError(f"计算得到的桌面高度 {table_z_ref:.4f} m 超出合理物理范围 [-0.25, 0.35] m")
 
     raw_kps = body.get("keypoints")
     keypoints = [kp for kp in raw_kps if isinstance(kp, dict)] if isinstance(raw_kps, list) else []

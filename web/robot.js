@@ -195,7 +195,8 @@
         statusOutput.hidden = false;
         return;
       }
-      const payload = {action, revision: version, quest_ip: $("robot-quest").value.trim(), task: $("robot-record-task").value.trim()};
+      const payload = {action, revision: version, quest_ip: $("robot-quest").value.trim(), task: $("robot-record-task").value.trim(),
+        headless: action === "start-vr" && $("robot-headless").value === "1"};
       const result = await api("/api/robot/command", payload);
       if (version !== revision || request !== commandRequest) return;
       command.textContent = result.command;
@@ -208,7 +209,8 @@
       $("robot-confirm-title").textContent = "确认" + actionNames[action];
       $("robot-confirm-target").textContent = "下位机 " + activeProfile.target + ":" + activeProfile.port;
       $("robot-confirm-note").textContent = action === "stop-vr"
-        ? "确认退出项目遥操。已启用 H12 采集调度时，退出后会自动结束并保存当前录制。" : action === "start-vr"
+        ? "确认退出项目遥操。已启用 H12 采集调度时，退出后会自动结束并保存当前录制。" : payload.headless
+          ? "确认机器人已站稳、手臂周围净空。头显通过 USB 接到下位机并固定好，两只手柄都在它的视野内。进入后双臂不会动，按住 X+A 校准后才开始跟随。" : action === "start-vr"
           ? ($("robot-quest").value.trim() ? "确认机器人已站稳，周围有足够的手臂活动空间。" : "确认机器人已站稳、手臂周围净空。请将 Quest 通过 USB 接到下位机，戴好头显并确认授权。") : "操作会让机器人进入运动控制状态。";
       $("robot-onsite").checked = false;
       dialog.showModal();

@@ -16,7 +16,8 @@ usage() {
   quest_session.sh start [Quest IPv4]
   quest_session.sh start-controller
   quest_session.sh stand
-  quest_session.sh start-vr [--usb | Quest IPv4]
+  quest_session.sh start-vr [--usb | --headless | Quest IPv4]
+  quest_session.sh check-headless
   quest_session.sh status
   quest_session.sh record-start <任务名>
   quest_session.sh record-stop
@@ -24,6 +25,7 @@ usage() {
   quest_session.sh check <bag 路径>
   quest_session.sh stop-vr
 
+--headless 为不戴头显、只用手柄（USB）。先用 check-headless 只读核对手柄位置，不控制机器人。
 录制默认最多 30 秒。加 --unlimited 后按 Ctrl+C 停止并保存。
 HELP
 }
@@ -215,6 +217,12 @@ find_quest() {
         tr '\0' '\n' <"/proc/$quest_pids/cmdline" | grep -Fx "ip_address:=$1" >/dev/null ||
             fail '现有 Quest 进程使用其他连接配置。需要切换时请先执行 stop-vr。'
     fi
+    if [[ -n $quest_pids ]]; then
+        local running_headless=0
+        if tr '\0' '\n' <"/proc/$quest_pids/cmdline" | grep -Fxq 'headless:=true'; then running_headless=1; fi
+        [[ $running_headless == "${headless:-0}" ]] ||
+            fail '现有 VR 会话的佩戴方式不同（戴头显／不戴头显）。请先锁定手臂并执行 stop-vr。'
+    fi
     printf '%s' "$quest_pids"
 }
 
@@ -224,6 +232,7 @@ start_vr() {
     if [[ -n ${1-} ]]; then
         quest_args=("ip_address:=$1")
     fi
+    if [[ ${headless:-0} == 1 ]]; then quest_args+=("headless:=true"); fi
     quest_pids=$(find_quest "$@") || return 1
     if [[ -n $quest_pids ]] && timeout 3 rosnode ping -c 1 /monitor_quest3 >/dev/null 2>&1; then
         fail '当前仍是旧版 VR 会话。请先锁定手臂并结束录制，然后关闭 VR，再进入 VR。'
@@ -232,7 +241,7 @@ start_vr() {
         fail '未确认站立或电机反馈。'
     fi
     if [[ ${usb_vr:-0} == 1 ]]; then
-        "$script_dir/quest_usb_video/session.sh" start || return 1
+        KUAVO_HEADLESS=${headless:-0} "$script_dir/quest_usb_video/session.sh" start || return 1
     fi
     if [[ -z $quest_pids ]]; then
         setup_drake
@@ -241,12 +250,15 @@ start_vr() {
         launch_in_tmux "$quest_session" quest quest "${quest_args[@]}"
     fi
     echo '机器人已站稳。打开 KUAVO_HAND_TRACK_MR，等待骨骼数据。'
-    if ! wait_for 30 quest_ready; then
+    if ! wait_for 30 quest_input_ready; then
         timeout 3 rosnode ping -c 1 /quest_filtered_monitor >/dev/null 2>&1 ||
             fail 'Quest 接收节点已退出或无法响应。请检查 vr_remote_control 日志。'
         timeout 3 rosnode ping -c 1 /ik_ros_uni >/dev/null 2>&1 ||
             fail 'IK 节点已退出或无法响应。请检查 vr_remote_control 日志。'
         if [[ ${usb_vr:-0} == 1 ]]; then
+            if [[ ${headless:-0} == 1 ]]; then
+                fail '接收器和 IK 在线，但头显没有送来手柄数据。请检查线缆，确认头显未休眠、没有停在边界或系统提示界面。'
+            fi
             fail "接收器和 IK 在线，但未收到 USB 骨骼帧。请检查线缆、USB 调试授权，并保持佩戴乐聚 MR App。"
         fi
         fail "接收器和 IK 在线，但未收到骨骼帧。连接方式：${1:-广播发现}。请核对头显 Wi-Fi 地址、MR 应用和两台设备间的网络。"
@@ -305,9 +317,36 @@ raise SystemExit(0 if ok else 1)
 PYINPUT
     then
         if [[ -z $quest_pids ]]; then stop_vr; fi
+        if [[ ${headless:-0} == 1 ]]; then
+            fail '请让头显的摄像头看得到两只手柄，并确认乐聚 MR App 位于前台，再重试。'
+        fi
         fail '请保持佩戴，使乐聚 MR App 位于前台、手柄可见，再进入 VR。'
     fi
+    if [[ ${headless:-0} == 1 ]]; then
+        echo '手柄已连通，尚未校准，双臂不会动。站定后大臂下垂、小臂水平向前、双手与肩同宽，按住左 X 再按住右 A 约 1 秒。校准后双臂随即跟随，走动前先按 X+B 锁定。'
+        return
+    fi
     echo 'Quest 已连通。准备好演示后运行 record。'
+}
+
+# 不戴头显时，校准前不发布骨骼帧，以接收器的状态话题判断数据是否到达。
+quest_input_ready() {
+    if [[ ${headless:-0} != 1 ]]; then quest_ready; return; fi
+    timeout 3 rosnode ping -c 1 /ik_ros_uni >/dev/null 2>&1 &&
+        has_sample /kuavo_vla/headless_state
+}
+
+check_headless() {
+    local code=0
+    pgrep -f "$quest_pattern" >/dev/null && fail 'VR 会话正在运行。请先锁定手臂并执行 stop-vr，再做只读核对。'
+    trap '"$script_dir/quest_usb_video/session.sh" stop' EXIT
+    KUAVO_HEADLESS=1 "$script_dir/quest_usb_video/session.sh" start || return 1
+    # Ctrl+C 只结束观察程序，随后仍要恢复头显设置。
+    trap : INT
+    PYTHONPATH="$workspace/src/manipulation_nodes/noitom_hi5_hand_udp_python/scripts:${PYTHONPATH:-}" \
+        python3 "$script_dir/kuavo_quest_head/headless_frame.py" --observe || code=$?
+    trap - INT
+    return "$code"
 }
 
 quest_ready() {
@@ -354,7 +393,7 @@ command=${1-}
 case $command in
     -h|--help|'') usage; exit 0 ;;
     start|start-vr) [[ $# -le 2 ]] || fail "$command 最多接受一个 Quest IPv4 参数。" ;;
-    status|start-controller|stand|stop-vr) [[ $# -eq 1 ]] || fail "$command 不接受参数。" ;;
+    status|start-controller|stand|stop-vr|check-headless) [[ $# -eq 1 ]] || fail "$command 不接受参数。" ;;
     record-start) [[ $# -eq 2 ]] || fail "请填写录制任务名。" ;;
     record-stop) [[ $# -eq 1 ]] || fail "结束录制不接受参数。" ;;
     record) [[ $# -ge 2 && $# -le 3 ]] || fail '用法：record <任务名> [最长秒数 | --unlimited]' ;;
@@ -410,7 +449,7 @@ case $command in
             *) fail '未知的启动类型。' ;;
         esac
         ;;
-    start|start-controller|stand|start-vr|stop-vr)
+    start|start-controller|stand|start-vr|stop-vr|check-headless)
         [[ $EUID -ne 0 ]] || fail '请以 lab 用户运行此命令。'
         session_lock="$HOME/kuavo_vla/.quest_session.lock"
         exec 9>>"$session_lock"
@@ -423,8 +462,9 @@ case $command in
             fi
             fail '请等待正在执行的启停或维护任务结束，再检查状态。'
         fi
-        if [[ ( $command == start || $command == start-vr ) && ${1-} == --usb ]]; then
+        if [[ ( $command == start || $command == start-vr ) && ( ${1-} == --usb || ${1-} == --headless ) ]]; then
             usb_vr=1
+            if [[ $1 == --headless ]]; then headless=1; fi
             set -- 127.0.0.1
         fi
         if [[ $command == start || $command == start-vr ]] && [[ -z ${1-} && -f $script_dir/quest_ipv4 ]]; then
@@ -439,6 +479,7 @@ case $command in
             start-controller) start_controller ;;
             stand) stand_robot ;;
             start-vr) start_vr "$@" ;;
+            check-headless) check_headless ;;
             stop-vr)
                 stop_vr
                 if [[ -f $script_dir/h12_capture.json ]]; then verify_vr_stopped; fi
@@ -470,7 +511,7 @@ case $command in
         [[ $EUID -ne 0 ]] || fail '请以 lab 用户录制。'
         standing || fail '未确认站立反馈。'
         motors_clear || fail '未确认 28 项电机错误码全为零。'
-        quest_ready || fail '未确认 Quest 骨骼帧和 IK。'
+        quest_ready || fail '未确认 Quest 骨骼帧和 IK。不戴头显时请先按住 X+A 校准。'
         if [[ ${2-} == --unlimited ]]; then
             exec "$record_dir/record_episode.sh" "$1"
         fi

@@ -32,6 +32,8 @@ jobs:
         run: >
           python -m pytest -q -rs
           pipeline/aspire/test_executor_commands.py
+          pipeline/collect/test_collect.py
+          pipeline/collect/test_collect.py
           pipeline/convert/test_collection_time.py
           pipeline/operate/test_check_start_pose.py
           pipeline/operate/test_raise_arms_to_grasp.py

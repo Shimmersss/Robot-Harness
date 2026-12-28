@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, urlparse
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from web import (aspire_preview, aspire_real, aspire_workspace, episodes, live, pipeline_status, replay_diagnostics,
+from web import (aspire_preview, aspire_real, aspire_workspace, collect, episodes, live, pipeline_status, replay_diagnostics,
                  robot_control, robot_ssh, training_remote, training_view, workflow_api)
 from pipeline.aspire import agent_api as aspire_agent_api
 from pipeline.aspire import prompt_store as aspire_prompts
@@ -384,6 +384,10 @@ class Handler(BaseHTTPRequestHandler):
                     frame = as_int(query.get("frame"), "frame", 0, 2**63 - 1)
                     mime, data = episodes.read_image(root, episode_id, frame, query.get("camera"))
                     self.send_data(data, mime)
+            elif url.path.startswith("/api/collect/"):
+                query = {key: values[0] for key, values in parse_qs(url.query).items()}
+                result, mime = collect.handle_get(cfg, url.path, query)
+                self.send_data(result, mime) if mime else self.send_json(result)
             else:
                 self.send_json({"error": "未找到"}, 404)
         except (episodes.EpisodeNotFound, aspire_preview.PreviewNotFound) as e:
@@ -417,14 +421,14 @@ class Handler(BaseHTTPRequestHandler):
             max_json = 64 * 1024
             if url.path == "/api/aspire/real/meshes/upload":
                 max_json = 20 * 1024 * 1024
-            elif url.path.startswith("/api/workflow/") or url.path == "/api/datasets/export":
+            elif url.path.startswith(("/api/workflow/", "/api/collect/")) or url.path == "/api/datasets/export":
                 max_json = 1024 * 1024
             if not 0 <= length <= max_json:
                 return self.send_json({"error": "JSON 请求体过大或长度无效"}, 413)
             body = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(body, dict):
                 raise BadRequest("请求格式错误")
-            if url.path.startswith(("/api/robot/", "/api/training/", "/api/aspire/", "/api/aspire3/", "/api/workflow/")) or url.path == "/api/storage":
+            if url.path.startswith(("/api/robot/", "/api/training/", "/api/aspire/", "/api/aspire3/", "/api/workflow/", "/api/collect/")) or url.path == "/api/storage":
                 if self.client_address[0] not in ("127.0.0.1", "::1") or not re.fullmatch(
                     r"(?:127[.]0[.]0[.]1|localhost|\[::1\])(?::[0-9]+)?", self.headers.get("Host", ""),
                 ):
@@ -554,6 +558,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": str(exc)}, 422)
             if url.path == "/api/storage":
                 return self.send_json(save_storage(body))
+            if url.path.startswith("/api/collect/"):
+                selected, _ = live.feed.connection()
+                try:
+                    return self.send_json(collect.handle_post(cfg, url.path, selected, self.server.server_port, body))
+                except (episodes.EpisodeNotFound, episodes.InvalidBag):
+                    raise
+                except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                    return self.send_json({"error": str(exc)}, 422)
             if url.path.startswith("/api/training/"):
                 try:
                     if url.path == "/api/training/settings":
@@ -598,7 +610,7 @@ class Handler(BaseHTTPRequestHandler):
                     if body.get("revision") != revision:
                         return self.send_json({"error": "下位机连接已切换，请刷新页面后重试"}, 409)
                     if url.path == "/api/robot/command":
-                        self.send_json({"command": robot_ssh.command(selected, body.get("action"), body.get("quest_ip"), body.get("task"))})
+                        self.send_json({"command": robot_ssh.command(selected, body.get("action"), body.get("quest_ip"), body.get("task"), body.get("headless"))})
                     elif url.path == "/api/robot/status":
                         self.send_json({"status": robot_ssh.read_status(selected)})
                     elif url.path == "/api/robot/bags":

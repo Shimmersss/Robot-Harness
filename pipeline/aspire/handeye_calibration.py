@@ -44,6 +44,8 @@ DEFAULT_FIXED_DEPTH_SCALE = 1.0
 DEFAULT_SHOULDER_Z_IN_BASE_M = 0.4245
 # 默认卷尺参考桌高（肩到桌面 29.0 cm -> 0.4245 - 0.290 ≈ 0.135 m）
 DEFAULT_TABLE_Z_FALLBACK_M = 0.135
+MIN_TABLE_Z_M = -0.25
+MAX_TABLE_Z_M = 0.35
 
 
 class CalibrationRejectedError(RuntimeError):
@@ -285,17 +287,17 @@ def _resolve_reference_table_z(
     output_json: Path,
     explicit_table_z_m: float | None,
 ) -> tuple[float, str]:
-    """解析用于 3+3 解耦标定的物理桌面高度参考（不信任明显异常的标定值如 0.32 m）。"""
+    """解析用于标定的物理桌面高度参考。"""
     if explicit_table_z_m is not None:
         val = float(explicit_table_z_m)
-        if not (0.02 <= val <= 0.25):
-            raise ValueError(f"参考桌高 table_z_ref_m={val:.4f} m 超出合理物理范围 [0.02, 0.25] m")
+        if not (MIN_TABLE_Z_M <= val <= MAX_TABLE_Z_M):
+            raise ValueError(f"参考桌高 table_z_ref_m={val:.4f} m 超出合理物理范围 [{MIN_TABLE_Z_M}, {MAX_TABLE_Z_M}] m")
         return val, "explicit"
     cur = _read_json_dict(output_json)
     if cur:
         for key in ("trusted_table_z_m", "table_z_base_m"):
             raw = cur.get(key)
-            if raw is not None and 0.02 <= float(raw) <= 0.25:
+            if raw is not None and MIN_TABLE_Z_M <= float(raw) <= MAX_TABLE_Z_M:
                 return float(raw), f"current:{key}"
     backup_dir = output_json.parent / "backups"
     if backup_dir.is_dir():
@@ -304,7 +306,7 @@ def _resolve_reference_table_z(
             if bdata:
                 for key in ("trusted_table_z_m", "table_z_base_m"):
                     raw = bdata.get(key)
-                    if raw is not None and 0.02 <= float(raw) <= 0.25:
+                    if raw is not None and MIN_TABLE_Z_M <= float(raw) <= MAX_TABLE_Z_M:
                         return float(raw), f"backup:{bp.name}"
     return DEFAULT_TABLE_Z_FALLBACK_M, "default_tape_29cm"
 
@@ -419,15 +421,15 @@ def evaluate_calibration_quality(
     )
 
     tz_val = float(out_cal.get("table_z_base_m", -1.0))
-    tz_in_range = 0.02 <= tz_val <= 0.25
+    tz_in_range = MIN_TABLE_Z_M <= tz_val <= MAX_TABLE_Z_M
     tz_delta_ok = True
     tz_desc = f"{tz_val:.4f} m"
-    tz_thr = "0.02 ~ 0.25 m"
+    tz_thr = f"{MIN_TABLE_Z_M:.2f} ~ {MAX_TABLE_Z_M:.2f} m"
     if expected_table_z_m is not None:
         diff_mm = (tz_val - float(expected_table_z_m)) * 1000.0
         tz_delta_ok = abs(diff_mm) <= 30.0
         tz_desc += f" (差 {diff_mm:+.1f} mm)"
-        tz_thr = "0.02~0.25 m 且 |差| ≤ 30 mm"
+        tz_thr = f"{MIN_TABLE_Z_M:.2f}~{MAX_TABLE_Z_M:.2f} m 且 |差| ≤ 30 mm"
     _add(
         "table_z",
         "桌面高度 table_z",
@@ -520,7 +522,7 @@ def evaluate_calibration_quality(
         try:
             t_prev = np.asarray(prev_cal["camera_to_base"], dtype=np.float64)
             prev_tz = float(prev_cal.get("table_z_base_m", 0.0))
-            if 0.02 <= prev_tz <= 0.25:
+            if MIN_TABLE_Z_M <= prev_tz <= MAX_TABLE_Z_M:
                 dp_mm = float(np.linalg.norm(t_mat[:3, 3] - t_prev[:3, 3]) * 1000.0)
                 r_rel = t_mat[:3, :3] @ t_prev[:3, :3].T
                 tr_val = max(-1.0, min(1.0, (float(np.trace(r_rel)) - 1.0) / 2.0))
@@ -795,14 +797,18 @@ def solve_bimanual_calibration_from_dir(
     bg_d = np.load(cal_dir / "bg_head_depth.npy").astype(np.float64) / 1000.0
     h_img, w_img = bg_d.shape
 
-    ref_table_z, ref_source = _resolve_reference_table_z(output_json, table_z_ref_m)
+    use_explicit_table_z = table_z_ref_m is not None
+    if use_explicit_table_z:
+        ref_table_z, ref_source = _resolve_reference_table_z(output_json, table_z_ref_m)
+    else:
+        ref_table_z, ref_source = None, "auto_4dof_from_arms"
     prev_cal = _read_json_dict(output_json)
 
-    # 1. 桌面平面 RANSAC + 实测参考桌高 -> 锁定 3 个自由度（俯仰、横滚、相机高度 tz）
+    # 1. 桌面平面 RANSAC -> 锁定俯仰与横滚；若未手填参考桌高则用双臂 2D+深度联合解算 tz 并自动测出新桌高
     z_b, r_level0, d_cam_to_table, table_std_mm, p_in = fit_table_plane_in_camera(
         bg_d, k_mat, depth_scale=scale_val
     )
-    tz_fixed = float(ref_table_z + d_cam_to_table)
+    tz_fixed = float(ref_table_z + d_cam_to_table) if ref_table_z is not None else None
 
     # 2. 整理各姿态 FK 关键点与前景轮廓
     mujoco.mj_resetData(kin.model, kin.data)
@@ -866,18 +872,22 @@ def solve_bimanual_calibration_from_dir(
     if not all_poses:
         raise RuntimeError("标定目录中未找到有效的 cal_* 姿态数据")
 
-    def _make_t3(yaw: float, tx: float, ty: float) -> np.ndarray:
+    def _make_t(yaw: float, tx: float, ty: float, tz: float | None = None) -> np.ndarray:
         t_mat = np.eye(4, dtype=np.float64)
         t_mat[:3, :3] = Rotation.from_euler("z", float(yaw)).as_matrix() @ r_level0
-        t_mat[:3, 3] = [float(tx), float(ty), tz_fixed]
+        z_val = float(tz) if tz is not None else float(tz_fixed if tz_fixed is not None else 0.70)
+        t_mat[:3, 3] = [float(tx), float(ty), z_val]
         return t_mat
 
-    def _solve_silhouette_3dof(subset: list[dict[str, Any]]) -> np.ndarray:
+    def _solve_silhouette(subset: list[dict[str, Any]]) -> np.ndarray:
+        solve_z = tz_fixed is None
+
         def _cost(v: np.ndarray) -> float:
             yaw, tx, ty = float(v[0]), float(v[1]), float(v[2])
-            if abs(yaw) > np.radians(20.0) or not (-0.04 <= tx <= 0.24) or not (-0.08 <= ty <= 0.08):
+            tz = float(v[3]) if solve_z else float(tz_fixed)
+            if abs(yaw) > np.radians(20.0) or not (-0.04 <= tx <= 0.24) or not (-0.08 <= ty <= 0.08) or not (0.56 <= tz <= 0.84):
                 return 1e5
-            t_mat = _make_t3(yaw, tx, ty)
+            t_mat = _make_t(yaw, tx, ty, tz)
             r_b2c = t_mat[:3, :3].T
             t_b2c = -r_b2c @ t_mat[:3, 3]
             tot = 0.0
@@ -896,7 +906,7 @@ def solve_bimanual_calibration_from_dir(
                 ui = np.clip(np.round(us).astype(int), 0, w_img - 1)
                 vi = np.clip(np.round(vs).astype(int), 0, h_img - 1)
                 tot += float(np.mean((item["dist_out"][vi, ui] + oob) * 3.0 - item["dist_in"][vi, ui] * 0.45))
-                # 固定 depth_scale 下加入前臂深度约束，彻底锁死沿光轴前后位置
+                # 固定 depth_scale 下加入前臂深度约束，彻底锁死沿光轴前后位置与相机高度 tz
                 pcf = (item["pts_fa"] @ r_b2c.T) + t_b2c
                 d_errs = []
                 d_m = item["d_m"]
@@ -904,22 +914,25 @@ def solve_bimanual_calibration_from_dir(
                     u_i, v_i = int(round(fx * p[0] / p[2] + cx)), int(round(fy * p[1] / p[2] + cy))
                     if 6 <= u_i < w_img - 6 and 6 <= v_i < h_img - 6:
                         patch = d_m[v_i - 3 : v_i + 4, u_i - 3 : u_i + 4]
-                        good = patch[(patch > 0.20) & (patch < 0.78)]
+                        good = patch[(patch > 0.20) & (patch < 0.85)]
                         if good.size:
-                            d_errs.append(abs(float(np.median(good)) - (float(p[2]) - 0.040)))
+                            d_errs.append(abs(float(np.median(good)) - (float(p[2]) - 0.038)))
                 if d_errs:
-                    tot += float(np.median(d_errs)) * 80.0
+                    tot += float(np.median(d_errs)) * 90.0
             return tot
 
-        best_c, best_v = 1e9, np.array([0.0, 0.11, 0.0], dtype=np.float64)
+        best_c = 1e9
+        best_v = np.array([0.0, 0.09, 0.0, 0.70] if solve_z else [0.0, 0.11, 0.0], dtype=np.float64)
+        tz_grid = (0.64, 0.69, 0.74) if solve_z else (float(tz_fixed),)
         for yd in (-10.0, -5.0, 0.0, 5.0, 10.0):
-            for tx0 in (0.04, 0.08, 0.12, 0.16, 0.20):
+            for tx0 in (0.04, 0.08, 0.12, 0.16):
                 for ty0 in (-0.03, 0.0, 0.03):
-                    cand = np.array([np.radians(yd), tx0, ty0], dtype=np.float64)
-                    c_val = _cost(cand)
-                    if c_val < best_c:
-                        best_c, best_v = c_val, cand
-        sol = minimize(_cost, best_v, method="Nelder-Mead", options={"maxiter": 1000, "xatol": 1e-4, "fatol": 1e-4})
+                    for tz0 in tz_grid:
+                        cand = np.array([np.radians(yd), tx0, ty0, tz0] if solve_z else [np.radians(yd), tx0, ty0], dtype=np.float64)
+                        c_val = _cost(cand)
+                        if c_val < best_c:
+                            best_c, best_v = c_val, cand
+        sol = minimize(_cost, best_v, method="Nelder-Mead", options={"maxiter": 1600, "xatol": 1e-4, "fatol": 1e-4})
         return np.asarray(sol.x, dtype=np.float64)
 
     # 3. 根据是否提供人工点选关键点选择解算模式
@@ -952,7 +965,7 @@ def solve_bimanual_calibration_from_dir(
     metrics: dict[str, Any] = {
         "table_inliers": int(len(p_in)),
         "d_cam_to_table_m": round(d_cam_to_table, 5),
-        "table_z_ref_m": round(ref_table_z, 5),
+        "table_z_ref_m": round(ref_table_z, 5) if ref_table_z is not None else None,
         "table_z_ref_source": ref_source,
     }
     omitted_solutions: list[tuple[str, np.ndarray]] = []
@@ -960,12 +973,13 @@ def solve_bimanual_calibration_from_dir(
 
     if len(clean_kps) >= 3:
         mode = "keypoints"
-        lo3 = np.array([np.radians(-22.0), -0.04, -0.08], dtype=np.float64)
-        hi3 = np.array([np.radians(22.0), 0.24, 0.08], dtype=np.float64)
+        solve_kp_z = tz_fixed is None
+        lo_k = np.array([np.radians(-22.0), -0.04, -0.08, 0.56] if solve_kp_z else [np.radians(-22.0), -0.04, -0.08], dtype=np.float64)
+        hi_k = np.array([np.radians(22.0), 0.24, 0.08, 0.84] if solve_kp_z else [np.radians(22.0), 0.24, 0.08], dtype=np.float64)
 
-        def _solve_kp_3dof(kp_sub: list[dict[str, Any]]) -> np.ndarray:
+        def _solve_kp(kp_sub: list[dict[str, Any]]) -> np.ndarray:
             def _res(v: np.ndarray) -> np.ndarray:
-                t_mat = _make_t3(v[0], v[1], v[2])
+                t_mat = _make_t(v[0], v[1], v[2], v[3] if solve_kp_z else None)
                 r_b2c = t_mat[:3, :3].T
                 t_b2c = -r_b2c @ t_mat[:3, 3]
                 out = []
@@ -980,10 +994,11 @@ def solve_bimanual_calibration_from_dir(
             best_sol = None
             for yd in (-6.0, 0.0, 6.0):
                 for tx0 in (0.08, 0.13):
+                    x0 = np.array([np.radians(yd), tx0, 0.0, 0.70] if solve_kp_z else [np.radians(yd), tx0, 0.0], dtype=np.float64)
                     s = least_squares(
                         _res,
-                        np.array([np.radians(yd), tx0, 0.0], dtype=np.float64),
-                        bounds=(lo3, hi3),
+                        x0,
+                        bounds=(lo_k, hi_k),
                         loss="soft_l1",
                         f_scale=6.0,
                         max_nfev=400,
@@ -993,8 +1008,8 @@ def solve_bimanual_calibration_from_dir(
             assert best_sol is not None
             return np.asarray(best_sol.x, dtype=np.float64)
 
-        v_opt = _solve_kp_3dof(clean_kps)
-        t_2d = _make_t3(*v_opt)
+        v_opt = _solve_kp(clean_kps)
+        t_2d = _make_t(*v_opt)
         r_b2c = t_2d[:3, :3].T
         t_b2c = -r_b2c @ t_2d[:3, 3]
         px_errs: list[float] = []
@@ -1030,8 +1045,8 @@ def solve_bimanual_calibration_from_dir(
             for drop_tag in kp_tags:
                 sub = [k for k in clean_kps if k["tag"] != drop_tag]
                 if len(sub) >= 2:
-                    vk = _solve_kp_3dof(sub)
-                    tk = _make_t3(*vk)
+                    vk = _solve_kp(sub)
+                    tk = _make_t(*vk)
                     omitted_solutions.append((drop_tag, tk))
                     loo_shifts.append(float(np.linalg.norm(tk[:3, 3] - t_2d[:3, 3]) * 1000.0))
             if loo_shifts:
@@ -1042,8 +1057,8 @@ def solve_bimanual_calibration_from_dir(
             l_kps = [k for k in clean_kps if k["arm"] == "left"]
             r_kps = [k for k in clean_kps if k["arm"] == "right"]
             if len({k["tag"] for k in l_kps}) >= 2 and len({k["tag"] for k in r_kps}) >= 2:
-                tl = _make_t3(*_solve_kp_3dof(l_kps))
-                tr = _make_t3(*_solve_kp_3dof(r_kps))
+                tl = _make_t(*_solve_kp(l_kps))
+                tr = _make_t(*_solve_kp(r_kps))
                 arm_solutions = {"left": tl, "right": tr}
                 metrics["lr_pos_diff_mm"] = round(float(np.linalg.norm(tl[:3, 3] - tr[:3, 3]) * 1000.0), 1)
     else:
@@ -1051,8 +1066,8 @@ def solve_bimanual_calibration_from_dir(
         active_poses = [p for p in all_poses if arm_mode_norm == "both" or p["arm"] == arm_mode_norm]
         if len(active_poses) < 2:
             raise RuntimeError(f"arm_mode={arm_mode_norm} 有效姿态不足（仅 {len(active_poses)} 帧）")
-        v_opt = _solve_silhouette_3dof(active_poses)
-        t_2d = _make_t3(*v_opt)
+        v_opt = _solve_silhouette(active_poses)
+        t_2d = _make_t(*v_opt)
         r_b2c = t_2d[:3, :3].T
         t_b2c = -r_b2c @ t_2d[:3, 3]
         sil_outs: list[float] = []
@@ -1068,9 +1083,9 @@ def solve_bimanual_calibration_from_dir(
                 u_i, v_i = int(round(fx * p[0] / p[2] + cx)), int(round(fy * p[1] / p[2] + cy))
                 if 6 <= u_i < w_img - 6 and 6 <= v_i < h_img - 6:
                     patch = d_m[v_i - 3 : v_i + 4, u_i - 3 : u_i + 4]
-                    good = patch[(patch > 0.20) & (patch < 0.78)]
+                    good = patch[(patch > 0.20) & (patch < 0.85)]
                     if good.size:
-                        depth_errs_mm.append(abs(float(np.median(good)) - (float(p[2]) - 0.040)) * 1000.0)
+                        depth_errs_mm.append(abs(float(np.median(good)) - (float(p[2]) - 0.038)) * 1000.0)
         metrics["silhouette_out_px"] = round(float(np.mean(sil_outs)), 2)
         metrics["forearm_depth_n"] = len(depth_errs_mm)
         if depth_errs_mm:
@@ -1079,7 +1094,7 @@ def solve_bimanual_calibration_from_dir(
             loo_shifts = []
             for k in range(len(active_poses)):
                 sub = [p for i, p in enumerate(active_poses) if i != k]
-                tk = _make_t3(*_solve_silhouette_3dof(sub))
+                tk = _make_t(*_solve_silhouette(sub))
                 omitted_solutions.append((active_poses[k]["tag"], tk))
                 loo_shifts.append(float(np.linalg.norm(tk[:3, 3] - t_2d[:3, 3]) * 1000.0))
             metrics["loo_med_mm"] = round(float(np.median(loo_shifts)), 1)
@@ -1088,8 +1103,8 @@ def solve_bimanual_calibration_from_dir(
             l_poses = [p for p in all_poses if p["arm"] == "left"]
             r_poses = [p for p in all_poses if p["arm"] == "right"]
             if len(l_poses) >= 2 and len(r_poses) >= 2:
-                tl = _make_t3(*_solve_silhouette_3dof(l_poses))
-                tr = _make_t3(*_solve_silhouette_3dof(r_poses))
+                tl = _make_t(*_solve_silhouette(l_poses))
+                tr = _make_t(*_solve_silhouette(r_poses))
                 arm_solutions = {"left": tl, "right": tr}
                 metrics["lr_pos_diff_mm"] = round(float(np.linalg.norm(tl[:3, 3] - tr[:3, 3]) * 1000.0), 1)
                 metrics["left_only_pos_m"] = [round(float(x), 4) for x in tl[:3, 3]]
@@ -1107,9 +1122,10 @@ def solve_bimanual_calibration_from_dir(
     yaw_deg = float(np.degrees(np.arctan2(z_ax[1], z_ax[0])))
     roll_deg = float(np.degrees(np.arcsin(max(-1.0, min(1.0, t_2d[2, 0])))))
 
+    trusted_tz = float(ref_table_z) if ref_table_z is not None else float(table_z)
     method_name = (
-        f"decoupled_3plus3_table_plane_plus_{'manual_keypoints' if mode == 'keypoints' else 'arm_silhouette_depth'}"
-        f"_{arm_mode_norm}"
+        f"decoupled_{'3plus3' if use_explicit_table_z else '2plus4'}_table_plane_plus_"
+        f"{'manual_keypoints' if mode == 'keypoints' else 'arm_silhouette_depth'}_{arm_mode_norm}"
     )
     out_cal: dict[str, Any] = {
         "fx": fx,
@@ -1124,7 +1140,7 @@ def solve_bimanual_calibration_from_dir(
         "yaw_deg": round(yaw_deg, 3),
         "roll_deg": round(roll_deg, 3),
         "table_z_base_m": round(table_z, 5),
-        "trusted_table_z_m": round(ref_table_z, 5),
+        "trusted_table_z_m": round(trusted_tz, 5),
         "table_std_mm": round(min(table_std_mm, table_std_base_mm), 2),
         "table_normal_tilt_deg": round(tilt_deg, 3),
         "head_rad": list(all_poses[0]["head_rad"]),

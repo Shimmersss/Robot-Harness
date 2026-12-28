@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Lock
 
-from web import job_runner, training_remote
+from web import collect, job_runner, training_remote
 from web.jobs import BadRequest, list_jobs
 
 WEB = Path(__file__).resolve().parent
@@ -59,8 +59,8 @@ def storage_write():
 def save_storage(body):
     with STORAGE_LOCK:
         cfg = load_config()
-        if STORAGE_WRITERS or any(job["status"] in job_runner.ACTIVE for job in list_jobs(cfg)):
-            raise BadRequest("请等本地训练、导出或录制导入结束后再切换目录。")
+        if STORAGE_WRITERS or collect.busy(cfg) or any(job["status"] in job_runner.ACTIVE for job in list_jobs(cfg)):
+            raise BadRequest("请等本地训练、采集、导出或录制导入结束后再切换目录。")
         defaults = json.loads((WEB / "commands.json").read_text(encoding="utf-8"))
         roots = {}
         reset = body.get("reset") is True

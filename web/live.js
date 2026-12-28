@@ -175,7 +175,9 @@
     const value = key => payload.data[key]?.age <= 4 ? payload.data[key].value : null;
     document.dispatchEvent(new CustomEvent("kuavo-joints", {detail: payload.data.joints}));
     const quest = value("quest_frames");
-    signal("live-quest", quest ? "收到骨骼帧" : "未收到近期骨骼帧", quest ? "ok" : "idle");
+    const headless = value("headless");
+    if (headless && !headless[0]) signal("live-quest", "手柄已连通，等待 X+A 校准", "idle");
+    else signal("live-quest", quest ? "收到骨骼帧" : "未收到近期骨骼帧", quest ? "ok" : "idle");
     const format = data => Array.isArray(data) && data.length
       ? data.map(v => Number.isFinite(v) ? Number(v.toFixed(3)) : "—").join(" · ") : "等待数据";
     const ready = value("hardware_ready");

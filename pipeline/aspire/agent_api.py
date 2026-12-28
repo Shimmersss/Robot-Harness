@@ -690,6 +690,25 @@ def model_settings(config: dict[str, str] | None = None, *, store_path: Path | N
     return base.rstrip("/") + "/chat/completions", model, key
 
 
+def profile_settings(
+    profile_id: str, model: str = "", *, store_path: Path | None = None
+) -> tuple[str, str, str]:
+    """按配置编号取请求参数，可临时换模型名。不改变当前生效的配置，避免影响正在运行的自主任务。"""
+    if profile_id == KEYRING_PROFILE_ID:
+        saved = keyring_configuration()
+        config = {name: str(saved.get(name) or "").strip() for name in CONFIG_NAMES}
+    else:
+        saved = _find_saved_profile(_read_store(store_path), profile_id)
+        if saved is None:
+            raise ValueError("没有找到这套模型配置，请刷新后重选")
+        config = dict(zip(CONFIG_NAMES, (str(saved.get(k) or "").strip() for k in ("base_url", "model", "api_key"))))
+    if model:
+        if not isinstance(model, str) or len(model) > 160:
+            raise ValueError("模型名称须为 1–160 个字符")
+        config["KUAVO_ASPIRE_MODEL"] = model.strip()
+    return model_settings(config)
+
+
 def model_reasoning_effort(store_path: Path | None = None) -> str:
     """读取当前生效配置的 thinking / reasoning effort 档位（默认 auto_max）。"""
     env_val = os.environ.get(REASONING_EFFORT_ENV, "").strip()

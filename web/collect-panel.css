@@ -1,0 +1,64 @@
+/* 自动采集：值守录制、切段打标签、生成数据集 */
+.collect-card { margin-bottom: 16px; }
+.collect-card h4 { margin: 20px 0 8px; font-size: 14px; }
+.collect-watch { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 24px; margin-top: 12px; }
+#watch-form, .collect-form, .collect-stack { display: grid; gap: 12px; align-content: start; }
+.collect-form { margin-top: 16px; }
+.collect-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.collect-model { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 3fr) minmax(0, 2fr); gap: 12px; }
+.collect-inline { display: flex; gap: 8px; }
+.collect-inline select { flex: 1; }
+.collect-replay summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.collect-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.collect-phase { display: flex; align-items: center; gap: 10px; }
+.collect-phase strong { font-size: 22px; color: var(--ink); font-variant-numeric: tabular-nums; }
+#watch-live { display: grid; gap: 10px; align-content: start; }
+.collect-evidence { min-width: 0; }
+.collect-evidence img { display: block; width: 100%; border-radius: 10px; border: 1px solid var(--line); }
+.card .collect-verdicts { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; max-height: 190px; overflow-y: auto; }
+.collect-verdicts li { display: grid; grid-template-columns: 62px 64px minmax(0, 1fr) auto; gap: 8px; align-items: baseline; }
+.collect-verdicts time, .collect-verdicts small { font-variant-numeric: tabular-nums; }
+.collect-list { max-height: 320px; overflow-y: auto; margin-top: 12px; }
+.collect-list td:first-child, .collect-list th:first-child { width: 40px; }
+.collect-list small { display: block; color: var(--muted); }
+#segment-cameras { margin: 12px 0; }
+#segment-cameras figure { margin: 0; }
+.collect-scrub { display: grid; grid-template-columns: auto minmax(0, 1fr) 84px; gap: 12px; align-items: center; }
+.collect-scrub output { text-align: right; font-variant-numeric: tabular-nums; }
+.collect-track { display: block; width: 100%; height: 74px; margin: 8px 0 4px; cursor: pointer; touch-action: none; }
+.collect-track text { font-size: 11px; fill: var(--panel); pointer-events: none; }
+.collect-track .success { fill: var(--ok); }
+.collect-track .failure { fill: var(--bad); }
+.collect-track .unsure { fill: var(--warn); }
+.collect-track .motion { fill: var(--line); }
+.collect-track .gap { fill: var(--bad); opacity: .35; }
+.collect-track .hand { fill: var(--muted); }
+.collect-track .now { stroke: var(--ink); stroke-width: 1.5; }
+.collect-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.card .collect-legend { font-size: 12px; }
+.collect-legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 5px; border-radius: 3px; background: var(--muted); }
+.collect-legend [data-key="success"]::before { background: var(--ok); }
+.collect-legend [data-key="failure"]::before { background: var(--bad); }
+.collect-legend [data-key="unsure"]::before { background: var(--warn); }
+.collect-legend [data-key="motion"]::before { background: var(--line); }
+.collect-legend [data-key="gap"]::before { background: var(--bad); opacity: .35; }
+.collect-legend [data-key="hand"]::before { display: none; }
+.collect-segments { min-width: 1040px; }
+.collect-segments th, .collect-segments td { padding: 8px; }
+.collect-segments td:nth-child(2), .collect-segments td:nth-child(3) { width: 156px; }
+.collect-segments td:nth-child(5), .collect-segments td:nth-child(6) { width: 104px; }
+.collect-segments td:nth-child(7) { width: 24%; font-size: 12.5px; color: var(--muted); }
+.collect-segments button { white-space: nowrap; }
+.collect-segments .issue, #watch-rows .issue { display: block; color: var(--warn); }
+.collect-segments tr[aria-current="true"] td { background: var(--soft); }
+.collect-time { display: flex; gap: 6px; }
+.collect-time input { padding: 0 6px; appearance: textfield; -moz-appearance: textfield; }
+.collect-time input::-webkit-inner-spin-button { display: none; }
+.collect-time button { flex: none; padding: 0 8px; }
+@media (max-width: 1100px) {
+  .collect-watch { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 720px) {
+  .collect-pair, .collect-model { grid-template-columns: minmax(0, 1fr); }
+  .collect-verdicts li { grid-template-columns: 56px minmax(0, 1fr); }
+}
