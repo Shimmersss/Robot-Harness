@@ -73,8 +73,11 @@ def read_aligned_rows(db):
     if active.size == 0:
         raise ExportError("未检测到足够的关节或手部动作")
     begin, end = int(active[0]), int(active[-1]) + window
+    return rows, state, action, resample(stamps, begin, end), (begin, len(rows) - 1 - end)
 
-    # 每个输出时间点取最接近的头部对齐帧，统一成 LeRobot 的固定 15 Hz。
+
+def resample(stamps, begin, end):
+    """每个输出时间点取最接近的头部对齐帧，统一成 LeRobot 的固定 15 Hz。"""
     count = round((stamps[end] - stamps[begin]) / 1e9 * FPS) + 1
     indices = []
     for i in range(count):
@@ -85,7 +88,7 @@ def read_aligned_rows(db):
         if abs(stamps[selected] - target) > 100_000_000:
             raise ExportError(f"第 {i / FPS:.2f} 秒附近缺少对齐帧")
         indices.append(selected)
-    return rows, state, action, indices, (begin, len(rows) - 1 - end)
+    return indices
 
 
 def decode_images(db, row):

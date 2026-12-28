@@ -22,10 +22,12 @@ jobs:
         run: |
           python -m compileall -q pipeline web
           node --check web/aspire.js
+          node --check web/collect.js
       - name: 不连接机器人的测试
         run: >
           python -m pytest -q
           pipeline/aspire/test_executor_commands.py
+          pipeline/collect/test_collect.py
           pipeline/convert/test_collection_time.py
           pipeline/operate/test_check_start_pose.py
           pipeline/operate/test_raise_arms_to_grasp.py

@@ -66,7 +66,7 @@
 
 - **还没有证明的**：没有“大模型自己写出策略代码并在真机成功”的记录，也没有统计过成功率。
 - **12-21 的更新**：重做了双臂手眼标定；加入 SAM2 分割和三维网格定位；开放双臂同步和手腕动作；新增「工作流编排」页。标定通过了验收，其余只做过离线或仿真验证。这次还放宽了动作限制，首次真机运行要低速，并手持急停。
-- **录制要单独启动**：网页的自动录制后端已删除，目前没有接回。
+- **录制要单独启动**：执行自主任务时不会自己录制。需要数据时先在「自动采集」页开始值守，再执行任务，见[自动录制与标注](docs/自动录制与标注.md)。
 - **画面会发给模型服务**：使用云端大模型时，相机画面会传到所配置的接口，运行前确认画面里没有不该外传的内容。
 - **相关文档**：[网页操作](web/README.md#自主任务aspire) · [落地方案](docs/ASPIRE落地方案.md) · [代码模块](pipeline/README.md)
 
@@ -109,7 +109,7 @@ ln -s kuavo-models/src/kuavo_assets/models/biped_s49 .venv/kuavo-hand-s49
 
 | 步骤 | 在哪里做 | 得到什么 |
 | --- | --- | --- |
-| 1. 录制 | 机器人现场，Quest 遥操作；H12 遥控器采集仍在联调 | 每次示范一个 ROS1 Bag。[现场手册](docs/kuavo-basic/Quest一键启动与录制.md) · [H12 采集](docs/H12集中联调.md) |
+| 1. 录制 | 机器人现场，Quest 遥操作；训练台「自动采集」可让模型判断起停，尚未真机验证；H12 遥控器采集仍在联调 | 每次示范一个 ROS1 Bag。[现场手册](docs/kuavo-basic/Quest一键启动与录制.md) · [自动录制与标注](docs/自动录制与标注.md) · [H12 采集](docs/H12集中联调.md) |
 | 2. 复核 | 训练台「录制与回放」 | 同一时刻对照三路画面、关节姿态和指令曲线，标记抓取是否成功 |
 | 3. 导出 | 训练台「导出数据」「数据集」 | LeRobot v3（SmolVLA）、GR00T v2.1，或手压成 1 维的 16 维版本（Kuavo-VLA）。同步到训练机时逐文件校验 |
 | 4. 训练 | 训练台「新建训练」或训练机命令行 | 检查点、loss 曲线和离线推理检查。[管线模块](pipeline/README.md) |
@@ -132,7 +132,7 @@ ln -s kuavo-models/src/kuavo_assets/models/biped_s49 .venv/kuavo-hand-s49
 | 目录 | 内容 |
 | --- | --- |
 | [`web/`](web/README.md) | 训练台网页和本地服务 |
-| [`pipeline/`](pipeline/README.md) | 录制、转换、训练、评测、部署的全部代码。子目录包括 `record/`、`convert/`、`operate/`、`gr00t/`、`deploy/`、`kuavo_vla/`、`aspire/`、`workflow/` |
+| [`pipeline/`](pipeline/README.md) | 录制、转换、训练、评测、部署的全部代码。子目录包括 `record/`、`collect/`、`convert/`、`operate/`、`gr00t/`、`deploy/`、`kuavo_vla/`、`aspire/`、`workflow/` |
 | [`docs/`](docs/README.md) | 全部文档，按用途分组 |
 | `datasets/`、`runs/` | 数据集和实验输出，只存在本机，不进 git |
 

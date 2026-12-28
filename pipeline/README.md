@@ -5,6 +5,7 @@
 | 目录 | 作用 | 运行在哪 | 对应任务 | 状态 |
 | --- | --- | --- | --- | --- |
 | `record/` | 录制 rosbag 并验收图像和状态 | 下位机 `~/kuavo_vla/record/` | 1 | 新版（含电机故障码话题）已同步下位机，11-16 静止试录通过；11-12 遥操试录 3 段通过检查 |
+| `collect/` | 自动录制与标注，由训练台「自动采集」页调用。`watch.py` 让模型判断起停并调用 `record/` 录制，`label.py` 切段打标签，`export.py` 把确认过的段导出为 LeRobot v3 和 GR00T v2.1 | 运行训练台的电脑 | 1、2 | 录包重放、切段和两种格式的导出已跑通。真机值守和真实模型的判断准确度未验证。见[使用说明](../docs/自动录制与标注.md) |
 | `operate/` | 从控制台启停 Quest、启动实机、确认站立并调用录制脚本 | 下位机 `~/kuavo_vla/operate/` | 1 | 已部署，实机完整流程待复测 |
 | `convert/` | rosbag 转 LeRobot v3 标准层，再导出 GR00T 用的 v2.1 | 训练机 | 2 | 已用于训练台导出：Mac 上导出 LeRobot v3 和 GR00T v2.1，`inspect_dataset.py` 检查通过 |
 | `gr00t/` | GR00T 的乐聚 modality 配置、命令行训练入口、留出子集生成 | 训练机 | 3、5、9 | `leju_config.py` 和短训启动器已接入训练台；`train_groot.sh` 在 RTX 5090 上跑完 8000 步微调，见下文 |

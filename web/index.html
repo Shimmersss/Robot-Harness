@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="/data-panel.css">
 <link rel="stylesheet" href="/task-panel.css">
 <link rel="stylesheet" href="/workflow-panel.css">
+<link rel="stylesheet" href="/collect-panel.css">
 </head>
 <body>
 <div class="app">
@@ -27,6 +28,7 @@
     <button id="tab-aspire" type="button" role="tab" data-tab="aspire" aria-controls="aspire" aria-selected="false" title="自主任务"><svg class="icon" aria-hidden="true"><use href="/icons.svg#orbit"/></svg><span>自主任务</span></button>
     <button id="tab-workflow" type="button" role="tab" data-tab="workflow" aria-controls="workflow" aria-selected="false" title="工作流编排"><svg class="icon" aria-hidden="true"><use href="/icons.svg#workflow"/></svg><span>工作流编排</span></button>
     <span class="nav-label" aria-hidden="true">采集与数据</span>
+    <button id="tab-collect" type="button" role="tab" data-tab="collect" aria-controls="collect" aria-selected="false" title="自动采集"><svg class="icon" aria-hidden="true"><use href="/icons.svg#scan-eye"/></svg><span>自动采集</span></button>
     <button id="tab-recordings" type="button" role="tab" data-tab="recordings" aria-controls="recordings" aria-selected="false" title="录制与回放"><svg class="icon" aria-hidden="true"><use href="/icons.svg#clapperboard"/></svg><span>录制与回放</span></button>
     <button id="tab-exports" type="button" role="tab" data-tab="exports" aria-controls="exports" aria-selected="false" title="导出数据"><svg class="icon" aria-hidden="true"><use href="/icons.svg#file-output"/></svg><span>导出数据</span></button>
     <button id="tab-datasets" type="button" role="tab" data-tab="datasets" aria-controls="datasets" aria-selected="false" title="数据集"><svg class="icon" aria-hidden="true"><use href="/icons.svg#database"/></svg><span>数据集</span></button>
@@ -279,6 +281,148 @@
         <div><h4>手臂目标角 <span>°</span></h4><output id="live-arm-command" aria-live="off">等待数据</output></div>
         <div><h4>灵巧手反馈</h4><output id="live-hands" aria-live="off">等待数据</output></div>
         <div><h4>灵巧手指令</h4><output id="live-hand-command" aria-live="off">等待数据</output></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="collect" hidden aria-labelledby="collect-heading">
+    <div class="page-heading">
+      <div><h2 id="collect-heading">自动采集</h2><p>模型判断什么时候开始和结束录制。录完由你选的模型切段、打标签，再生成训练数据。</p></div>
+    </div>
+    <p class="empty" id="collect-offline">正在读取。如果一直停在这里，请重启训练台。</p>
+    <div id="collect-body" hidden>
+      <p class="err" id="collect-missing" hidden></p>
+
+      <div class="card collect-card">
+        <h3>1　自动录制</h3>
+        <div class="collect-watch">
+          <div>
+            <form id="watch-form">
+              <label>任务描述<input type="text" id="watch-task" maxlength="500" required placeholder="put the foam block in the box"></label>
+              <p class="status-line">训练和推理都用这句话，要逐字一致。</p>
+              <div class="collect-model" data-model-picker="watch"></div>
+              <div class="collect-pair">
+                <label>单条最长（秒）<input type="number" id="watch-max" min="10" max="1800" value="300" required></label>
+                <label>录够几条就停（0 为不限）<input type="number" id="watch-limit" min="0" max="1000" value="0" required></label>
+              </div>
+              <div class="row">
+                <button class="act" type="submit" id="watch-start"><svg class="icon" aria-hidden="true"><use href="/icons.svg#radar"/></svg>开始值守</button>
+                <button class="ghost" type="button" id="watch-probe">测试模型</button>
+              </div>
+              <p class="status-line" id="watch-note">值守只读取画面和关节，不控制机器人。现场画面会发给所选模型。</p>
+              <details class="collect-replay">
+                <summary>先用旧录制试跑</summary>
+                <p>按原来的速度重放一段已导入的录制，看模型判断得准不准。不连接机器人，也不产生新录制。</p>
+                <div class="collect-inline">
+                  <select id="watch-replay" aria-label="试跑用的录制"></select>
+                  <button class="ghost" type="button" id="watch-replay-start">试跑</button>
+                </div>
+              </details>
+            </form>
+            <div id="watch-live" hidden>
+              <p class="collect-phase"><span class="data-badge" id="watch-phase"></span><strong id="watch-clock"></strong></p>
+              <p id="watch-message" role="status"></p>
+              <div class="row">
+                <button class="act" type="button" data-watch-command="stop"><svg class="icon" aria-hidden="true"><use href="/icons.svg#square"/></svg>停止值守</button>
+                <button class="ghost" type="button" data-watch-command="begin">现在开始录</button>
+                <button class="ghost" type="button" data-watch-command="end">现在结束这条</button>
+              </div>
+              <p class="status-line" id="watch-model"></p>
+            </div>
+            <p class="err" id="watch-error" role="alert" hidden></p>
+          </div>
+          <div class="collect-evidence">
+            <img id="watch-sheet" alt="最近一次交给模型看的画面" hidden>
+            <p class="empty" id="watch-sheet-empty">开始值守后，这里显示模型看到的画面和每次判断。</p>
+            <ol id="watch-verdicts" class="collect-verdicts" aria-label="模型的判断"></ol>
+          </div>
+        </div>
+        <div id="watch-recordings" hidden>
+          <h4>本次录制</h4>
+          <div class="table-scroll"><table><thead><tr><th>#</th><th>时长</th><th>结果</th><th>起停依据</th><th>处理</th></tr></thead><tbody id="watch-rows"></tbody></table></div>
+        </div>
+      </div>
+
+      <div class="card collect-card">
+        <div class="collect-head">
+          <h3>2　截取和标签</h3>
+          <button type="button" class="ghost" id="label-refresh"><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh-cw"/></svg>刷新</button>
+        </div>
+        <div class="table-scroll collect-list"><table>
+          <thead><tr><th><input type="checkbox" id="label-all" aria-label="全选"></th><th>录制</th><th>任务</th><th>时长</th><th>切段</th><th></th></tr></thead>
+          <tbody id="label-rows"></tbody>
+        </table></div>
+        <p class="empty" id="label-empty" hidden>还没有导入的录制。自动录制的会自己出现，旧的 bag 在「录制与回放」导入。</p>
+        <form id="label-form" class="collect-form">
+          <div class="collect-model" data-model-picker="label"></div>
+          <div class="collect-pair">
+            <label>任务句（每行一句，留空用录制自己的任务描述）<textarea id="label-tasks" rows="3" placeholder="put the foam block in the box"></textarea></label>
+            <div class="collect-stack">
+              <label>怎么切<select id="label-unit"><option value="attempt">每次尝试一段</option><option value="step">拆成小步骤</option></select></label>
+              <label class="check"><input type="checkbox" id="label-new"> 没有合适的任务句时，允许模型新写</label>
+            </div>
+          </div>
+          <div class="row">
+            <button class="act" type="submit" id="label-start"><svg class="icon" aria-hidden="true"><use href="/icons.svg#brain-circuit"/></svg><span>用模型切段</span></button>
+            <button class="ghost" type="button" id="label-stop" hidden>停止</button>
+          </div>
+          <p class="status-line" id="label-status" role="status">选中录制后开始。画面会发给所选模型，结果先存成草稿，由你核对。</p>
+          <p class="err" id="label-error" role="alert" hidden></p>
+        </form>
+      </div>
+
+      <div class="card collect-card" id="segment-editor" hidden>
+        <div class="collect-head">
+          <div><h3 id="segment-title">核对切段</h3><p id="segment-summary"></p></div>
+          <button type="button" class="ghost" id="segment-close"><svg class="icon" aria-hidden="true"><use href="/icons.svg#x"/></svg>关闭</button>
+        </div>
+        <div class="camera-grid" id="segment-cameras">
+          <figure data-camera="head_cam_h"><div class="camera-image"><img alt="头部相机"></div><figcaption>头部</figcaption></figure>
+          <figure data-camera="wrist_cam_l"><div class="camera-image"><img alt="左腕相机"></div><figcaption>左腕</figcaption></figure>
+          <figure data-camera="wrist_cam_r"><div class="camera-image"><img alt="右腕相机"></div><figcaption>右腕</figcaption></figure>
+        </div>
+        <div class="collect-scrub">
+          <button type="button" class="ghost" id="segment-play" aria-label="播放"><svg class="icon" aria-hidden="true"><use href="/icons.svg#play"/></svg></button>
+          <input type="range" id="segment-position" min="0" value="0" step="1" aria-label="当前时刻">
+          <output id="segment-time" for="segment-position"></output>
+        </div>
+        <svg id="segment-track" class="collect-track" role="img" aria-label="切段、手臂动作和手指开合的时间轴"></svg>
+        <p class="collect-legend"><span data-key="success">成功</span><span data-key="failure">失败</span><span data-key="unsure">不确定</span><span data-key="motion">手臂在动</span><span data-key="hand">手合拢 ▼ 张开 ▲</span><span data-key="gap">缺画面或指令</span></p>
+        <div class="table-scroll"><table class="collect-segments">
+          <thead><tr><th>#</th><th>开始（秒）</th><th>结束（秒）</th><th>任务句</th><th>手</th><th>结果</th><th>说明</th><th></th></tr></thead>
+          <tbody id="segment-rows"></tbody>
+        </table></div>
+        <datalist id="segment-tasks"></datalist>
+        <div class="row">
+          <button class="act" type="button" id="segment-confirm"><svg class="icon" aria-hidden="true"><use href="/icons.svg#check"/></svg>核对无误，确认</button>
+          <button class="ghost" type="button" id="segment-save">存草稿</button>
+          <button class="ghost" type="button" id="segment-add"><svg class="icon" aria-hidden="true"><use href="/icons.svg#plus"/></svg>在当前时刻加一段</button>
+        </div>
+        <p class="status-line" id="segment-status" role="status"></p>
+      </div>
+
+      <div class="card collect-card">
+        <h3>3　生成训练数据</h3>
+        <p id="segexport-count"></p>
+        <form id="segexport-form" class="collect-form">
+          <div class="collect-pair">
+            <label>数据集名称<input type="text" id="segexport-name" maxlength="64" required pattern="[A-Za-z0-9][A-Za-z0-9_\-]*" placeholder="foam-box-1225"></label>
+            <div class="collect-stack">
+              <div class="row">
+                <label class="check"><input type="checkbox" name="segexport-outcome" value="success" checked> 成功的段</label>
+                <label class="check"><input type="checkbox" name="segexport-outcome" value="failure"> 失败的段</label>
+              </div>
+              <label class="check"><input type="checkbox" id="segexport-groot" checked> 同时生成 GR00T v2.1</label>
+            </div>
+          </div>
+          <div class="row">
+            <button class="act" type="submit" id="segexport-start"><svg class="icon" aria-hidden="true"><use href="/icons.svg#database"/></svg>生成数据集</button>
+            <button class="ghost" type="button" id="segexport-stop" hidden>停止</button>
+            <button class="ghost" type="button" data-open-tab="datasets">查看数据集</button>
+          </div>
+          <p class="status-line" id="segexport-status" role="status">每段一条演示，15 Hz，26 维状态和动作，头部画面转正。失败的段会记下来，建议单独生成一个数据集。</p>
+          <p class="err" id="segexport-error" role="alert" hidden></p>
+        </form>
       </div>
     </div>
   </section>
@@ -2122,6 +2266,7 @@ window.addEventListener("hashchange", () => {
 });
 </script>
 <script src="/recordings.js" defer></script>
+<script src="/collect.js" defer></script>
 <script src="/exports.js" defer></script>
 <script src="/live.js" defer></script>
 <script src="/pipeline.js" defer></script>

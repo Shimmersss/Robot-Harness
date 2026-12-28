@@ -27,7 +27,7 @@ ASPIRE_PROMPT_STORE = ROOT / "runs/aspire/system_prompts.json"
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
-from web import (aspire_preview, aspire_real, aspire_workspace, episodes, live, pipeline_status, replay_diagnostics,
+from web import (aspire_preview, aspire_real, aspire_workspace, collect, episodes, live, pipeline_status, replay_diagnostics,
                  robot_control, robot_ssh, training_remote, training_view, workflow_api)
 from pipeline.aspire import agent_api as aspire_agent_api
 from pipeline.aspire import prompt_store as aspire_prompts
@@ -80,8 +80,8 @@ def storage_write():
 def save_storage(body):
     with STORAGE_LOCK:
         cfg = load_config()
-        if STORAGE_WRITERS or any(job["status"] == "running" for job in list_jobs(cfg)):
-            raise BadRequest("请等本地训练、导出或录制导入结束后再切换目录。")
+        if STORAGE_WRITERS or collect.busy(cfg) or any(job["status"] == "running" for job in list_jobs(cfg)):
+            raise BadRequest("请等本地训练、采集、导出或录制导入结束后再切换目录。")
         defaults = json.loads((WEB / "commands.json").read_text(encoding="utf-8"))
         roots = {}
         reset = body.get("reset") is True
@@ -532,9 +532,9 @@ class Handler(BaseHTTPRequestHandler):
                 if not image.is_file():  # 官方产品图不随仓库分发
                     return self.send_error(404)
                 self.send_data(image.read_bytes(), "image/png")
-            elif url.path in ("/recordings.js", "/exports.js", "/live.js", "/robot.js", "/pose.js", "/pipeline.js", "/aspire.js", "/workbench.js", "/workflow.js"):
+            elif url.path in ("/recordings.js", "/exports.js", "/live.js", "/robot.js", "/pose.js", "/pipeline.js", "/aspire.js", "/workbench.js", "/workflow.js", "/collect.js"):
                 self.send_data((WEB / url.path[1:]).read_bytes(), "text/javascript; charset=utf-8")
-            elif url.path in ("/workbench.css", "/data-panel.css", "/live-panel.css", "/task-panel.css", "/workflow-panel.css"):
+            elif url.path in ("/workbench.css", "/data-panel.css", "/live-panel.css", "/task-panel.css", "/workflow-panel.css", "/collect-panel.css"):
                 self.send_data((WEB / url.path[1:]).read_bytes(), "text/css; charset=utf-8")
             elif url.path == "/icons.svg":
                 self.send_data((WEB / "icons.svg").read_bytes(), "image/svg+xml")
@@ -739,6 +739,10 @@ class Handler(BaseHTTPRequestHandler):
                     frame = as_int(query.get("frame"), "frame", 0, 2**63 - 1)
                     mime, data = episodes.read_image(root, episode_id, frame, query.get("camera"))
                     self.send_data(data, mime)
+            elif url.path.startswith("/api/collect/"):
+                query = {key: values[0] for key, values in parse_qs(url.query).items()}
+                result, mime = collect.handle_get(cfg, url.path, query)
+                self.send_data(result, mime) if mime else self.send_json(result)
             else:
                 self.send_json({"error": "未找到"}, 404)
         except (episodes.EpisodeNotFound, aspire_preview.PreviewNotFound) as e:
@@ -769,14 +773,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"error": "只接受 JSON 请求"}, 415)
         try:
             length = int(self.headers.get("Content-Length") or 0)
-            max_json = 20 * 1024 * 1024 if url.path == "/api/aspire/real/meshes/upload" else (1024 * 1024 if url.path.startswith("/api/workflow/") else 64 * 1024)
+            max_json = 20 * 1024 * 1024 if url.path == "/api/aspire/real/meshes/upload" else (1024 * 1024 if url.path.startswith(("/api/workflow/", "/api/collect/")) else 64 * 1024)
             if not 0 <= length <= max_json:
                 return self.send_json({"error": "JSON 请求体过大或长度无效"}, 413)
             body = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(body, dict):
                 raise BadRequest("请求格式错误")
             cfg = load_config()
-            if url.path.startswith(("/api/robot/", "/api/training/", "/api/aspire/", "/api/workflow/")) or url.path == "/api/storage":
+            if url.path.startswith(("/api/robot/", "/api/training/", "/api/aspire/", "/api/workflow/", "/api/collect/")) or url.path == "/api/storage":
                 if self.client_address[0] not in ("127.0.0.1", "::1") or not re.fullmatch(
                     r"(?:127[.]0[.]0[.]1|localhost|\[::1\])(?::[0-9]+)?", self.headers.get("Host", ""),
                 ):
@@ -882,6 +886,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": str(exc)}, 422)
             if url.path == "/api/storage":
                 return self.send_json(save_storage(body))
+            if url.path.startswith("/api/collect/"):
+                selected, _ = live.feed.connection()
+                try:
+                    return self.send_json(collect.handle_post(cfg, url.path, selected, self.server.server_port, body))
+                except (episodes.EpisodeNotFound, episodes.InvalidBag):
+                    raise
+                except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                    return self.send_json({"error": str(exc)}, 422)
             if url.path.startswith("/api/training/"):
                 try:
                     if url.path == "/api/training/settings":
