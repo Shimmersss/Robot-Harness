@@ -15,6 +15,7 @@ import rospy
 from sensor_msgs.msg import CompressedImage
 
 from common import CONFIG, OPERATE, ROOT, RUN, read_json, recent
+from dispatch import lock
 from nas_upload import NasUploader
 
 sys.path.insert(0, str(OPERATE / "quest_usb_video"))
@@ -133,6 +134,26 @@ def empty_trash():
     return {"ok": True, "removed": removed}
 
 
+def set_headless(value):
+    """只保存下次进入 VR 的佩戴方式。进入 VR 仍由 H12 按键触发，并经过原有检查。"""
+    if not isinstance(value, bool):
+        raise ValueError("佩戴方式无效")
+    try:
+        with lock("starting.lock"):
+            state = read_json(RUN / "state.json")
+            if not recent(state, 3):
+                raise RuntimeError("采集状态未知，暂不能切换佩戴方式")
+            if state.get("vr_present"):
+                raise RuntimeError("VR 正在运行，请先退出 VR 再切换")
+            if value:
+                (RUN / "headless").touch()
+            else:
+                (RUN / "headless").unlink(missing_ok=True)
+    except BlockingIOError:
+        raise RuntimeError("正在进入 VR，暂不能切换")
+    return {"ok": True, "headless": value}
+
+
 class Frames:
     def __init__(self):
         self.latest = {}
@@ -243,6 +264,7 @@ class Handler(BaseHTTPRequestHandler):
             stamp, names, _ = frames.frame
             data["cameras"] = names if time.monotonic() - stamp < 1 else []
             data["video_enabled"] = config.get("preview_video", True)
+            data["headless"] = (RUN / "headless").exists()
             mime, body = (
                 "application/json",
                 json.dumps(data, ensure_ascii=False).encode(),
@@ -279,7 +301,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlsplit(self.path).path
-        if path not in ("/bags/delete", "/bags/empty-trash", "/bags/upload"):
+        if path not in ("/bags/delete", "/bags/empty-trash", "/bags/upload", "/vr-mode"):
             self.send_error(405)
             return
         try:
@@ -288,7 +310,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("请求体大小无效")
             raw = self.rfile.read(length) if length else b"{}"
             payload = json.loads(raw.decode("utf-8")) if raw else {}
-            if path == "/bags/delete":
+            if path == "/vr-mode":
+                # 要求 JSON 类型，浏览器里的其他网站就不能跨站改动。
+                if self.headers.get_content_type() != "application/json":
+                    raise ValueError("请求类型无效")
+                result = set_headless(payload.get("headless"))
+            elif path == "/bags/delete":
                 result = delete_bag(payload.get("path"))
             elif path == "/bags/upload":
                 paths = payload.get("paths")

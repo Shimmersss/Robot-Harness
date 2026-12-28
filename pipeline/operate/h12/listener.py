@@ -385,6 +385,12 @@ class Listener:
                 "/kuavo_vla/arm_capture_mode", String, self.arm_mode, queue_size=1
             )
         )
+        self.headless = (0, "")
+        self.subs.append(
+            rospy.Subscriber(
+                "/kuavo_vla/headless_state", String, self.headless_state, queue_size=1
+            )
+        )
         self.fault_handled = False
         self.subs.append(
             rospy.Subscriber(
@@ -653,6 +659,10 @@ class Listener:
         if msg._connection_header.get("callerid") == "/ik_ros_uni":
             self.arm = time.monotonic(), msg.data
 
+    def headless_state(self, msg):
+        if msg._connection_header.get("callerid") == "/quest_filtered_monitor":
+            self.headless = time.monotonic(), msg.data
+
     def sample(self, msg, topic):
         if (
             topic == "/quest_joystick_data"
@@ -763,7 +773,8 @@ class Listener:
             if action == "record-start":
                 args.append(self.config["task"])
             if action == "start-vr":
-                args.append("--usb")
+                # 佩戴方式由采集状态页选择，见 preview.set_headless。
+                args.append("--headless" if (RUN / "headless").exists() else "--usb")
             self.jobs[action] = subprocess.Popen(args)
 
     def state(self):
@@ -846,6 +857,7 @@ class Listener:
             ik=ik,
             bones=bones,
             joystick=joystick,
+            headless_state=self.headless[1] if now - self.headless[0] < 1 else "",
             mpc=fresh.get("/humanoid_mpc_observation", False),
             usb=self.usb,
             record=record,

@@ -803,9 +803,9 @@ def _exec_code_compile(ctx: Any, cfg: dict[str, Any], node_dir: Path) -> NodeRes
     cal_table_z = float(cam_meta.get("table_z_base_m") or 0.1347)
     table_z = _as_float(cfg.get("table_z"), cal_table_z)
     trusted_ref = cam_meta.get("trusted_table_z_m")
-    if trusted_ref is None and 0.02 <= cal_table_z <= 0.25:
+    if trusted_ref is None and -0.25 <= cal_table_z <= 0.35:
         trusted_ref = cal_table_z
-    table_floor_z = (float(trusted_ref) - 0.015) if (trusted_ref is not None and 0.02 <= float(trusted_ref) <= 0.25) else None
+    table_floor_z = (float(trusted_ref) - 0.015) if (trusted_ref is not None and -0.25 <= float(trusted_ref) <= 0.35) else None
 
     depth_m = np.load(depth_npy).astype(np.float64) / 1000.0
     hand_cal = HandCalibrationParams.load(Path(ctx.services["hand_cal_path"]))

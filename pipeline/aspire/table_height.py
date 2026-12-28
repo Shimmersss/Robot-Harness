@@ -166,7 +166,7 @@ def estimate_live_table_z(
 
     delta_m = live_z - cal_z
     delta_mm = round(delta_m * 1000.0, 1)
-    if not (0.02 <= live_z <= 0.25) or abs(delta_m) > float(max_abs_delta_m):
+    if not (-0.25 <= live_z <= 0.35) or abs(delta_m) > float(max_abs_delta_m):
         return cal_z, {
             "live_measured": False,
             "drift_rejected": True,

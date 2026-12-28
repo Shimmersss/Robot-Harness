@@ -431,7 +431,7 @@ class GuardedPolicyCompiler:
         self.depth_scale = float(depth_scale)
         self.table_z_m = float(table_z_m)
         # 独立于当帧深度噪声的机身坐标系绝对桌面底线（防止相机把桌面算低导致撞桌）
-        if table_floor_z_m is not None and 0.02 <= float(table_floor_z_m) <= 0.25:
+        if table_floor_z_m is not None and -0.25 <= float(table_floor_z_m) <= 0.35:
             self.guard_table_z_m = max(self.table_z_m, float(table_floor_z_m))
         else:
             self.guard_table_z_m = self.table_z_m
@@ -1423,9 +1423,9 @@ def run_code_as_policies_loop(
             emit({"stage": "warning", "round": rnd, "message": head_drift["message"]})
         # 机身坐标系绝对桌面安全底线（取已验收外参的 trusted_table_z_m 或合理范围内的 table_z_base_m 减 1.5 cm 容差）
         trusted_ref = cam_meta.get("trusted_table_z_m")
-        if trusted_ref is None and 0.02 <= cal_table_z <= 0.25:
+        if trusted_ref is None and -0.25 <= cal_table_z <= 0.35:
             trusted_ref = cal_table_z
-        table_floor_z = (float(trusted_ref) - 0.015) if (trusted_ref is not None and 0.02 <= float(trusted_ref) <= 0.25) else None
+        table_floor_z = (float(trusted_ref) - 0.015) if (trusted_ref is not None and -0.25 <= float(trusted_ref) <= 0.35) else None
 
         grid_img = render_grid_overlay_image(raw_rgb, rdir / "scene_grid.jpg")
         aux_scene = perceive_table_scene(

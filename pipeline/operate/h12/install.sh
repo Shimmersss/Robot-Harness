@@ -7,8 +7,9 @@ root="$HOME/kuavo_vla"
 [[ $(realpath "$src") != "$(realpath "$root")" ]] || { echo '请从独立暂存目录安装'; exit 1; }
 backup=$(mktemp -d "$root/h12-backup-XXXXXXXX")
 files=(operate/quest_session.sh operate/h12_button_observer.py operate/quest_usb_video/sender.py
-       operate/quest_usb_video/composite.py operate/quest_usb_video/preview_frame.py
+       operate/quest_usb_video/composite.py operate/quest_usb_video/preview_frame.py operate/quest_usb_video/session.sh
        operate/kuavo_quest_head/arm_capture.py operate/kuavo_quest_head/head_gesture.py
+       operate/kuavo_quest_head/headless_frame.py operate/kuavo_quest_head/launch_quest3_ik.launch
        operate/kuavo_quest_head/capture_link.py record/console_record.sh record/record_episode.sh record/check_bag.py)
 for file in "$src"/operate/h12/*; do [[ -f $file ]] && files+=("operate/h12/${file##*/}"); done
 for file in "${files[@]}" operate/h12_capture.json; do

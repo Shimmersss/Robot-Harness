@@ -175,6 +175,97 @@ class CaptureTest(unittest.TestCase):
                 server.server_close()
                 thread.join()
 
+    def test_headless_choice_from_page(self):
+        import preview
+
+        def state(**extra):
+            common.write_json(self.run / "state.json", dict(time=time.time(), **extra))
+
+        flag = self.run / "headless"
+        with patch.object(preview, "RUN", self.run), patch.object(
+            preview, "config", {}, create=True
+        ), patch.object(preview, "frames", create=True) as frames:
+            frames.frame = (0, [], b"")
+            server = preview.Server(("127.0.0.1", 0), preview.Handler)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = "http://127.0.0.1:%d" % server.server_port
+
+            def post(value, mime="application/json"):
+                return json.load(
+                    urllib.request.urlopen(
+                        urllib.request.Request(
+                            base + "/vr-mode",
+                            data=json.dumps({"headless": value}).encode(),
+                            headers={"Content-Type": mime},
+                            method="POST",
+                        )
+                    )
+                )
+
+            def rejected(*args):
+                before = flag.exists()
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    post(*args)
+                self.assertEqual(caught.exception.code, 400)
+                caught.exception.close()
+                self.assertEqual(flag.exists(), before)
+
+            def shown():
+                return json.load(urllib.request.urlopen(base + "/status"))["headless"]
+
+            try:
+                rejected(True)  # 没有状态
+                state(vr_present=False)
+                self.assertFalse(shown())
+                self.assertTrue(post(True)["headless"])
+                self.assertTrue(flag.exists() and shown())
+                for bad in ("true", 1, None):
+                    rejected(bad)
+                rejected(False, "text/plain")
+                with dispatch.lock("starting.lock"):
+                    rejected(False)
+                state(vr_present=True)
+                rejected(False)
+                common.write_json(self.run / "state.json", dict(time=time.time() - 9))
+                rejected(False)
+                state(vr_present=False)
+                self.assertFalse(post(False)["headless"])
+                self.assertFalse(flag.exists() or shown())
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join()
+
+    def test_start_vr_uses_page_choice(self):
+        import listener
+        from types import SimpleNamespace
+
+        key = next(k for k, action in listener.ACTIONS.items() if action == "start-vr")
+        item = listener.Listener.__new__(listener.Listener)
+        item.lock = threading.Lock()
+        item.last_h12, item.sbus, item.link_epoch = time.monotonic(), True, 1
+        item.raw_frame, item.factory_snapshot = None, (time.monotonic(), "stance", True)
+        item.config = {"enable_actions": True}
+        item.estop_detector = SimpleNamespace(feed=lambda *a, **k: False)
+        item.observer = SimpleNamespace(feed=lambda *a: (key[0], key[1], 1))
+        msg = SimpleNamespace(
+            _connection_header={"callerid": "/h12pro_channel_publisher"},
+            sbus_state=1,
+            channels=[0] * 10,
+        )
+        for chosen, expected in ((False, "--usb"), (True, "--headless"), (False, "--usb")):
+            if chosen:
+                (self.run / "headless").touch()
+            else:
+                (self.run / "headless").unlink(missing_ok=True)
+            item.jobs = {}
+            with patch.object(listener, "RUN", self.run), patch.object(
+                listener.subprocess, "Popen"
+            ) as popen:
+                item.channel(msg)
+            self.assertEqual(popen.call_args[0][0][-3:], ["--h12", "start-vr", expected])
+
     def test_capture_link_loss_epoch(self):
         import sys
 

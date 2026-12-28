@@ -17,6 +17,8 @@
     .btn-primary { background: #1d5c4c; border-color: #2f8c74; color: #e9fff9; }
     .btn-danger { background: #5c2323; border-color: #8f3a3a; color: #ffdede; }
     .btn:disabled { opacity: 0.45; }
+    .btn-on { background: #2f8c74; border-color: #9cf5da; color: #ffffff; font-weight: bold; }
+    .btn-on:disabled { opacity: 0.8; }
     .toolbar { display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; }
     .bag-left { display: flex; align-items: flex-start; gap: 0.6rem; flex: 1; min-width: 14rem; }
     .bag-check { width: 1.2rem; height: 1.2rem; margin-top: 0.2rem; flex-shrink: 0; }
@@ -49,6 +51,17 @@
 
   <div class="card">
     <div class="card-head">
+      <h2>佩戴方式</h2>
+      <div class="toolbar" role="group" aria-label="佩戴方式">
+        <button type="button" class="btn" id="wearHeadset" aria-pressed="false" disabled>戴头显</button>
+        <button type="button" class="btn" id="wearNone" aria-pressed="false" disabled>不戴头显，只用手柄</button>
+      </div>
+    </div>
+    <p id="wearHint">正在读取</p>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
       <h2>傻瓜式录制教程</h2>
       <button type="button" class="btn" id="toggleGuide">展开教程</button>
     </div>
@@ -56,6 +69,7 @@
       <ol class="guide-list">
         <li><b>准备与站立</b>：确认吊架拉紧、实体急停释放并拿在手里、Quest 3 已插好下位机 USB 线。松开 A–D 键，拨杆 <span class="kbd">E左 F右</span> 短按 <span class="kbd">C</span>（等 15–20 秒屈腿稳定），再短按 <span class="kbd">C</span> 站稳（上方状态变为 <code>stance</code>）。</li>
         <li><b>进入 VR</b>：先<b>戴上 Quest 3 保持亮屏</b>并拿好双手柄。松开 A–D 键，拨杆切到 <span class="kbd">E中 F左</span>，短按 <span class="kbd">B</span>。等 15–25 秒看到头显三路画面、听见机身单音（状态变为 <code>VR 输入正常</code>）。</li>
+        <li><b>不戴头显时</b>：进入 VR 前在上方「佩戴方式」选「不戴头显，只用手柄」，把头显固定在能看到两只手柄的位置。按键与上一步相同，状态变为 <code>等待 X+A 校准</code>。<b>录制前先校准</b>：大臂下垂、小臂水平向前、双手与肩同宽，按住 <span class="kbd">左X</span> 再按住 <span class="kbd">右A</span> 约 1 秒，<b>双臂随即开始跟随</b>。校准后不要走动，走动前先按 <span class="kbd">左X + 右B</span> 锁定。</li>
         <li><b>开始录制</b>：松开 A–D 键，拨杆切到 <span class="kbd">E左 F中</span>，短按 <span class="kbd">B</span>（听见双高音、页显 <code>录制中</code>）。在 Quest 内按 <span class="kbd">左X + 右A</span> 接管双臂开始演示（双手前扳机控制灵巧手抓取）。</li>
         <li><b>结束保存</b>：演示完，保持 <span class="kbd">E左 F中</span>，短按 <span class="kbd">D</span>（听见下降两音、页显 <code>已保存</code>，下方 Bag 列表自动出现）。继续录下一条直接再按 <span class="kbd">B</span> 即可。</li>
         <li><b>退出 VR</b>：结束采集前，先把手柄垂回身侧再按 <span class="kbd">左X + 右A</span> 放下双臂；松开 A–D 键，切回 <span class="kbd">E中 F左</span>，短按 <span class="kbd">D</span>（若还在录会自动先锁臂再保存）。</li>
@@ -103,6 +117,12 @@
       var nasBar = document.getElementById("nasBar");
       var bagMsg = document.getElementById("bagMsg");
       var bagList = document.getElementById("bagList");
+      var wearHeadset = document.getElementById("wearHeadset");
+      var wearNone = document.getElementById("wearNone");
+      var wearHint = document.getElementById("wearHint");
+      var wearBusy = false;
+      var wearSeq = 0;
+      var wearError = "";
       var lastStatus = 0;
       var lastFrame = 0;
       var videoEnabled = true;
@@ -544,6 +564,51 @@
         return "急停确认中(禁止接管)";
       }
 
+      function renderWear(state) {
+        var known = !!state && typeof state.headless === "boolean";
+        var headless = known && state.headless;
+        var locked = !known || !!state.vr_present || wearBusy;
+        wearHeadset.className = "btn" + (known && !headless ? " btn-on" : "");
+        wearNone.className = "btn" + (headless ? " btn-on" : "");
+        wearHeadset.setAttribute("aria-pressed", known && !headless ? "true" : "false");
+        wearNone.setAttribute("aria-pressed", headless ? "true" : "false");
+        wearHeadset.disabled = locked;
+        wearNone.disabled = locked;
+        if (wearError) {
+          wearHint.textContent = wearError;
+        } else if (!known) {
+          wearHint.textContent = "状态未知，暂不能切换。";
+        } else if (state.vr_present) {
+          wearHint.textContent = state.headless_state
+            ? "VR 运行中，不戴头显：" + state.headless_state
+            : "VR 运行中，退出 VR 后才能切换。";
+        } else if (headless) {
+          wearHint.textContent = "已选不戴头显。把头显固定好并让它看到两只手柄，再用 H12 拨到 E中 F左、短按 B 进入 VR。按住左 X + 右 A 校准前双臂不会动。";
+        } else {
+          wearHint.textContent = "已选戴头显。用 H12 拨到 E中 F左、短按 B 进入 VR。";
+        }
+      }
+
+      function chooseWear(headless) {
+        wearBusy = true;
+        wearSeq++;
+        wearError = "";
+        wearHeadset.disabled = wearNone.disabled = true;
+        postJson("/vr-mode", { headless: headless }, function (err, code, text) {
+          wearBusy = false;
+          wearSeq++;
+          if (err || code !== 200) {
+            var reason = err ? "网络异常" : "请刷新页面后重试";
+            try { reason = JSON.parse(text).error || reason; } catch (e) {}
+            wearError = "切换失败：" + reason;
+            setTimeout(function () { wearError = ""; }, 6000);
+          }
+        });
+      }
+
+      wearHeadset.onclick = function () { chooseWear(false); };
+      wearNone.onclick = function () { chooseWear(true); };
+
       guideBtn.onclick = function () {
         var open = guideBody.style.display !== "none";
         guideBody.style.display = open ? "none" : "block";
@@ -595,6 +660,7 @@
       };
 
       function pollStatus() {
+        var seq = wearSeq;
         request("/status", "", function (err, code, text) {
           try {
             if (err || code !== 200) {
@@ -609,7 +675,9 @@
               throw new Error("状态过期");
             }
             renderEstopBanner(state);
-            var vr = state.vr_ready ? "输入正常" : state.vr_present ? "等待输入" : "未运行";
+            // 切换期间发出的查询可能还是旧值，不用它刷新按钮。
+            if (seq === wearSeq && !wearBusy) renderWear(state);
+            var vr = state.vr_ready ? "输入正常" : state.headless_state === "等待校准" ? "等待 X+A 校准" : state.vr_present ? "等待输入" : "未运行";
             statusNode.textContent = [
               estopStatusLabel(state),
               "H12 " + (state.h12 ? "在线" : "断流"),
@@ -683,6 +751,7 @@
         var now = nowMs();
         if (now - lastStatus > 2200) {
           statusNode.textContent = "状态未知";
+          renderWear(null);
           result.textContent = "";
           result.className = "";
         }
