@@ -475,6 +475,8 @@
     const signed = n => (n > 0 ? "+" : "") + n.toFixed(1) + " mm";
     const value = Number.isFinite(z) ? mm(z) : "暂无测量";
     const meta = Number.isFinite(z) ? [source, "机身系"] : [];
+    if (current && Number.isFinite(obs.height_m)) meta.push("离地 " + mm(obs.height_m));
+    if (current && obs.survey_only) meta.push("仅测绘");
     if (when) meta.push(String(when).slice(0, 19).replace("T", " "));
     if (!cam.ready) meta.push("缺少头部外参");
     $("aspire-kpi-cal").textContent = value;
@@ -503,7 +505,7 @@
     const std = current ? null : cached ? cam.live_table_std_mm : cam.table_std_mm;
     if (Number.isFinite(std)) details.push("标准差 " + std.toFixed(2) + " mm");
     const delta = current ? obs.delta_mm : cached ? cam.live_table_delta_mm : null;
-    if (Number.isFinite(delta)) details.push("相对标定 " + signed(delta));
+    if (Number.isFinite(delta)) details.push((current && obs.survey_only ? "相对尺量参考 " : "相对标定 ") + signed(delta));
     return {source, value: details.join(" · "), rejected, sensorError: errors.length > 0};
   }
 
@@ -1554,6 +1556,7 @@
   const ctRefreshBtn = $("aspire-ct-refresh");
   const ctCaptureLiveBtn = $("aspire-ct-capture-live");
 
+  let ctWorktableHeight = null;
   let ctShoulderZBase = 0.4245;
   let ctCurrentCapture = null;
   let ctKeypoints = []; // [{tag, joint, u_up, v_up}]
@@ -1572,6 +1575,10 @@
 
   function ctUpdateTableZHint() {
     if (!ctShoulderInput || !ctTableZHint) return;
+    if (ctWorktableHeight != null) {
+      ctTableZHint.textContent = "标定时按实测桌高和同期机身姿态换算基座坐标";
+      return;
+    }
     const cm = Number(ctShoulderInput.value);
     if (!Number.isFinite(cm)) return;
     const tz = ctShoulderZBase - cm / 100.0;
@@ -1785,6 +1792,18 @@
     if (!ctCaptureSel) return;
     try {
       const state = await api("/api/aspire/real/calibration/tool");
+      const wasMeasured = ctWorktableHeight != null;
+      ctWorktableHeight = state.worktable_height_m ?? null;
+      if (ctShoulderInput) {
+        const measured = ctWorktableHeight != null;
+        const label = $("aspire-ct-height-label");
+        if (label) label.textContent = measured ? "地面到桌面上表面 (cm，实测)" : "肩关节转轴到桌面竖直距离 (cm，卷尺实测)";
+        ctShoulderInput.disabled = measured;
+        ctShoulderInput.max = measured ? "76" : "40";
+        if (measured) ctShoulderInput.value = String(ctWorktableHeight * 100);
+        else if (wasMeasured) ctShoulderInput.value = String(state.default_shoulder_to_table_cm);
+        ctUpdateTableZHint();
+      }
       if (state.shoulder_z_in_base_m) ctShoulderZBase = Number(state.shoulder_z_in_base_m);
       if (!keepSelection && ctShoulderInput && state.default_shoulder_to_table_cm != null) {
         ctShoulderInput.value = String(state.default_shoulder_to_table_cm);
@@ -1840,7 +1859,7 @@
       try {
         const state = await api("/api/aspire/real/calibration/solve", {
           capture_id: cid,
-          shoulder_to_table_cm: Number(ctShoulderInput?.value || 29.0),
+          shoulder_to_table_cm: ctWorktableHeight == null ? Number(ctShoulderInput?.value || 29.0) : null,
           arm_mode: ctArmModeSel?.value || "both",
           fixed_depth_scale: Number(ctScaleInput?.value || 1.0),
           keypoints: ctKeypoints,

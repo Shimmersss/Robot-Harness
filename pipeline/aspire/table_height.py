@@ -115,7 +115,7 @@ def estimate_live_table_z(
             "calibrated_table_z_m": round(cal_z, 5),
             "reason": "invalid_depth_optics",
         }
-    pts_b = pts_c @ t_c2b[:3, :3].T + t_c2b[:3, 3]
+    pts_b = np.einsum("ij,nj->ni", t_c2b[:3, :3], pts_c) + t_c2b[:3, 3]
     # 搜索窗口始终跟随标定值对称展开（移除旧的 0.22 m 写死上限，避免标定偏高时搜索区间变空）
     z_lo, z_hi = max(-0.05, cal_z - 0.085), min(0.45, cal_z + 0.085)
     roi = (
@@ -166,17 +166,21 @@ def estimate_live_table_z(
 
     delta_m = live_z - cal_z
     delta_mm = round(delta_m * 1000.0, 1)
-    if not (-0.25 <= live_z <= 0.35) or abs(delta_m) > float(max_abs_delta_m):
+    outside = not -0.25 <= live_z <= 0.35
+    drift = abs(delta_m) > float(max_abs_delta_m)
+    if outside or drift:
+        reason = "outside_base_height_range" if outside else "drift_exceeds_limit"
         return cal_z, {
             "live_measured": False,
-            "drift_rejected": True,
+            "drift_rejected": drift,
+            "outside_base_height_range": outside,
             "table_z_m": round(cal_z, 5),
             "measured_table_z_m": round(live_z, 5),
             "calibrated_table_z_m": round(cal_z, 5),
             "delta_mm": delta_mm,
             "inliers": int(inliers.size),
             "std_mm": round(std_m * 1000.0, 2),
-            "reason": f"drift_exceeds_limit({delta_mm:+.1f}mm, measured={live_z:.4f}m)",
+            "reason": f"{reason}({delta_mm:+.1f}mm, measured={live_z:.4f}m)",
         }
 
     return live_z, {
