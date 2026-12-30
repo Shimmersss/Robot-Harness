@@ -1051,7 +1051,12 @@ class KuavoBoxEnv:
         for arm in ("left", "right"):
             hand_touch = block_contacts & self.hand_geoms[arm]
             non_hand = block_contacts - self.hand_geoms[arm]
-            if self.palm_geom[arm] in hand_touch and bool(hand_touch - {self.palm_geom[arm]}) and not non_hand:
+            enclosed = self.palm_geom[arm] in hand_touch and bool(hand_touch - {self.palm_geom[arm]})
+            if self.scene.profile is not None:
+                # 真机低桌用拇指和手指对捏，方块不贴手掌。原场景的标准不变，成绩才可比。
+                thumb = {g for g in hand_touch if "thumb" in self.model.geom(g).name}
+                enclosed = enclosed or bool(thumb and hand_touch - thumb - {self.palm_geom[arm]})
+            if enclosed and not non_hand:
                 self.hand_grasped_steps[arm] += 1
                 self.max_block_lift_m = max(self.max_block_lift_m, b_clr)
 

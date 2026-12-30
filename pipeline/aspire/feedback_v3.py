@@ -121,6 +121,8 @@ class FeedbackController:
         tcp = state.end_effector_poses[arm].position.tolist() if arm else None
         if tcp is not None and self.table_frame is not None:
             tcp = self.table_frame.to_table(tcp).tolist()
+        if tcp is not None and hasattr(self.sim, "tool_xyz"):
+            tcp = self.sim.tool_xyz().tolist()
         files = {"image": "", "depth": ""}
         if self.folder:
             files = rgbd.save(self.folder, len(self.trace))
@@ -142,12 +144,15 @@ class FeedbackController:
             self.event("retry", "按撤离后的新位置重新选臂和规划", grasp_dz=dz)
         offset = np.array([p["grasp_dx"], side * p["grasp_dy"], dz])
         approach = np.array([-p["approach_back"], side * p["approach_side"], p["approach_up"]])
+        if getattr(sim, "approach_offset", None) is not None:
+            approach = sim.approach_offset  # 手姿自带的进入方向
         target = frame["block_xyz"] + offset
         frame["target_xyz"] = target.tolist()
         sim.open()
         sim.move(target + approach)
         fresh = self.observe("approach", "预抓位复测抓取中心和盒沿", target=target.tolist())
-        if not self.feedback or not _visible(fresh):
+        # 近处手指会挡住方块的一侧，看不全时沿用上一次的中心。
+        if not self.feedback or not _visible(fresh) or not getattr(sim, "block_in_view", True):
             return target, frame
         revised = fresh["block_xyz"] + offset
         delta = revised - target
@@ -165,7 +170,7 @@ class FeedbackController:
         sim, p = self.sim, self.params
         side = 1 if sim.arm == "left" else -1
         target, frame = self.approach(frame, side)
-        sim.move(target)
+        getattr(sim, "reach", sim.move)(target)
         sim.close()
         self.observe("grasp", "发出闭合指令后复核近场遮挡", target=target.tolist())
         lift = frame["rim_z"] + p["lift_clearance"]
@@ -192,6 +197,8 @@ class FeedbackController:
             frame = held
         x = frame["box_xyz"][0] + p["release_dx"]
         y = frame["box_xyz"][1] + side * p["release_dy"]
+        if getattr(sim, "release_offset", None) is not None:
+            x, y = x + sim.release_offset[0], y + sim.release_offset[1]
         rim = frame["rim_z"]
         above = [x, y, max(lift, rim + p["lift_clearance"])]
         sim.move(above)
@@ -258,8 +265,12 @@ def _failure(evaluation, reason):
 
 
 def run_episode(env, params=None, *, seed=None, feedback=True, max_attempts=2,
-                disturbance="none", record_dir=None, table_frame: TableFrame | None = None) -> dict:
-    """调用方准备并关闭仿真环境。可选桌面系只适用于回合中基座固定的模型。"""
+                disturbance="none", record_dir=None, table_frame: TableFrame | None = None,
+                simulation=None) -> dict:
+    """调用方准备并关闭仿真环境。可选桌面系只适用于回合中基座固定的模型。
+
+    simulation 可换成自带手姿和桌面系的运动原语，例如 low_table_pinch.PinchSimulation。
+    """
     params = validate_params(params)
     if disturbance not in DISTURBANCES:
         raise ValueError(f"未知的仿真扰动 {disturbance}")
@@ -272,7 +283,8 @@ def run_episode(env, params=None, *, seed=None, feedback=True, max_attempts=2,
         folder.mkdir(parents=True, exist_ok=True)
         if (folder / "episode.json").exists() or any(folder.glob("frame_*")):
             raise FileExistsError("记录目录已包含视觉闭环帧，请为本回合使用独立目录")
-    sim = _Simulation(env, disturbance, table_frame)
+    sim = simulation(env, disturbance) if simulation else _Simulation(env, disturbance, table_frame)
+    table_frame = sim.table_frame
     controller = FeedbackController(sim, params, feedback, folder)
     try:
         reason = controller.run(max_attempts)

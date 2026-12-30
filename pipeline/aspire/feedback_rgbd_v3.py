@@ -43,6 +43,11 @@ def _box_geometry(points):
         return None, None, None
     pts = _trim(points)
     floor, rim = np.percentile(pts[:, 2], [3, 97])
+    # 俯视很陡时盒底占满画面，盒沿只剩一圈细线，会被上面的分位数滤掉。
+    counts, bins = np.histogram(points[:, 2], bins=np.arange(rim + 0.025, rim + 0.2, 0.005))
+    if len(layers := np.flatnonzero(counts >= 40)):
+        top = points[(points[:, 2] >= bins[layers[-1]] - 0.005) & (points[:, 2] <= bins[layers[-1] + 1])]
+        rim, pts = np.median(top[:, 2]), top
     edge = pts[pts[:, 2] >= rim - 0.025]
     if len(edge) < 20:
         return None, None, None
