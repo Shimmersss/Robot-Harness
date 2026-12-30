@@ -13,6 +13,8 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import dataclass
+import json
 import math
 import os
 from pathlib import Path
@@ -52,6 +54,7 @@ from pipeline.aspire.qiangnao_mapping import (
     qiangnao_6_to_sim_10,
     sim_10_to_qiangnao_6,
 )
+from pipeline.aspire.real_dynamics import LeftRealDynamics, add_finger_linkage
 from pipeline.aspire.sim_observe import software_egl_device
 
 WIDTH, HEIGHT = 640, 480
@@ -109,6 +112,82 @@ BOX_MASS = 0.24
 HOLD_SECONDS = 0.8
 BOX_MAX_TILT_DEG = 15.0
 BOX_MAX_SHIFT_M = 0.055
+
+SCENE_PROFILES = {"left_760": Path(__file__).with_name("scene_left_760.json")}
+
+
+@dataclass(frozen=True)
+class SceneSpec:
+    """桌面、方块、纸盒和相机的几何参数。默认值就是上面的常量，实测场景从 JSON 读取。"""
+
+    table_height: float
+    block_half: tuple[float, float, float]
+    block_mass: float
+    box_outer: tuple[float, float]
+    box_height: float
+    box_wall: float
+    box_floor: float
+    box_mass: float
+    base_pos: tuple[float, float, float]
+    profile: dict | None = None
+
+    @property
+    def base_rotation(self) -> np.ndarray:
+        """让实测桌面法向与世界 +Z 重合的机身姿态，机身前向仍在世界 XZ 平面。"""
+        if self.profile is None:
+            return np.eye(3)
+        up = np.array(self.profile["table"]["plane_in_base"][:3], dtype=float)
+        up /= np.linalg.norm(up)
+        forward = np.array([1.0, 0.0, 0.0]) - up * up[0]
+        forward /= np.linalg.norm(forward)
+        return np.stack([forward, np.cross(up, forward), up])
+
+    def world_xy(self, x_base: float, y_base: float) -> tuple[float, float]:
+        """基座系 x、y 处的桌面点，换到世界系。"""
+        a, b, c, d = self.profile["table"]["plane_in_base"]
+        point = np.array([x_base, y_base, -(d + a * x_base + b * y_base) / c])
+        world = self.base_rotation @ point
+        return float(world[0]), float(world[1])
+
+
+def scene_spec(case: dict) -> SceneSpec:
+    """case 带 `profile` 时用实测场景，否则沿用模块常量。"""
+    name = case.get("profile")
+    if name is None:
+        return SceneSpec(
+            table_height=TABLE_HEIGHT, block_half=(BLOCK_HALF,) * 3, block_mass=BLOCK_MASS,
+            box_outer=(BOX_OUTER_X, BOX_OUTER_Y), box_height=BOX_HEIGHT, box_wall=BOX_WALL,
+            box_floor=BOX_FLOOR, box_mass=BOX_MASS, base_pos=(0.0, 0.0, BASE_HEIGHT),
+        )
+    if name not in SCENE_PROFILES:
+        raise ValueError(f"没有名为 {name!r} 的实测场景，可选 {sorted(SCENE_PROFILES)}")
+    p = json.loads(SCENE_PROFILES[name].read_text(encoding="utf-8"))
+    table, block, box = p["table"], p["block"], p["box"]
+    normal = np.linalg.norm(table["plane_in_base"][:3])
+    return SceneSpec(
+        table_height=table["height_m"], block_half=tuple(block["half_size_m"]), block_mass=block["mass_kg"],
+        box_outer=tuple(box["outer_m"]), box_height=box["height_m"], box_wall=box["wall_m"],
+        box_floor=box["floor_m"], box_mass=box["mass_kg"],
+        base_pos=(0.0, 0.0, table["height_m"] + table["plane_in_base"][3] / normal), profile=p,
+    )
+
+
+def real_cases(name: str = "left_760") -> tuple[dict, ...]:
+    """实测场景里真机抓过的方块位置。"""
+    spec = scene_spec({"profile": name})
+    box = spec.world_xy(*spec.profile["box"]["center_xy_base_m"])
+    return tuple(
+        {
+            "id": f"{name}-{item['id']}",
+            "profile": name,
+            "expected_arm": "left",
+            "block_xy": spec.world_xy(*item["block_center_base_m"][:2]),
+            "block_yaw_deg": item["block_yaw_deg"],
+            "box_xy": box,
+        }
+        for item in spec.profile["real_grasps"]["items"]
+    )
+
 
 # 左右手共用同一腕部抓握姿态：手指朝前 +X，拇指朝上 +Z，掌心朝内（左掌 -Y、右掌 +Y）
 DEFAULT_GRASP_ROT = np.array([[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]])
@@ -334,6 +413,23 @@ def _ensure_software_egl():
         os.environ["MUJOCO_EGL_DEVICE_ID"] = software_egl_device()
 
 
+def _numbers(values) -> str:
+    return " ".join(f"{float(v):.6g}" for v in values)
+
+
+def _quat_text(matrix) -> str:
+    return " ".join(f"{v:.8f}" for v in Rotation.from_matrix(matrix).as_quat(scalar_first=True))
+
+
+def _camera_attributes(optical_in_link, focal_px: float) -> dict:
+    """实测外参用光学坐标（z 朝前、y 朝下），MuJoCo 相机朝 −z、y 朝上。"""
+    pose = np.array(optical_in_link, dtype=float)
+    # 外参只保留六位小数，先还原成严格的旋转矩阵。
+    rot = Rotation.from_matrix(pose[:3, :3]).as_matrix() @ np.diag([1.0, -1.0, -1.0])
+    return {"pos": _numbers(pose[:3, 3]), "quat": _quat_text(rot),
+            "fovy": f"{math.degrees(2 * math.atan(HEIGHT / 2 / focal_px)):.4f}"}
+
+
 def build_box_model_xml(
     robot_xml: Path,
     hand_xml: Path,
@@ -431,7 +527,11 @@ def build_box_model_xml(
     active = {*L_ARM, *R_ARM, *fingers_by_arm["left"], *fingers_by_arm["right"]}
     world = robot.find("worldbody")
     base = world.find("body[@name='base_link']")
-    base.set("pos", f"0 0 {BASE_HEIGHT}")
+    scene = scene_spec(case)
+    profile = scene.profile
+    base.set("pos", " ".join(str(v) if v else "0" for v in scene.base_pos))
+    if profile is not None:
+        base.set("quat", _quat_text(scene.base_rotation))
     base.remove(base.find("freejoint"))
     for link in base.iter("body"):
         link.set("gravcomp", "1")
@@ -474,14 +574,19 @@ def build_box_model_xml(
     y_ax_x = math.sin(tilt_rad)
     y_ax_z = math.cos(tilt_rad)
     head = base.find(".//body[@name='zhead_2_link']")
-    ET.SubElement(
-        head,
-        "camera",
-        name=HEAD_CAMERA,
-        pos="0.18 0.00 0.16",
-        xyaxes=f"0 -1 0 {y_ax_x:.4f} 0 {y_ax_z:.4f}",
-        fovy="64",
-    )
+    head_view = {"pos": "0.18 0.00 0.16", "xyaxes": f"0 -1 0 {y_ax_x:.4f} 0 {y_ax_z:.4f}", "fovy": "64"}
+    if profile is not None:
+        # 头部关节已从模型里去掉，按实测角度把连杆转过去。
+        for link, axis, angle in zip(("zhead_1_link", "zhead_2_link"), "zy", profile["head"]["joints_rad"]):
+            body = base.find(f".//body[@name='{link}']")
+            old = Rotation.from_quat(np.array(body.get("quat", "1 0 0 0").split(), float), scalar_first=True)
+            body.set("quat", _quat_text((old * Rotation.from_euler(axis, angle)).as_matrix()))
+        head_view = _camera_attributes(profile["head"]["camera_optical_in_zhead2"], profile["head"]["focal_px"])
+        wrist_view = base.find(f".//camera[@name='{LEFT_WRIST_CAMERA}']")
+        wrist_view.attrib.clear()
+        wrist = profile["left_wrist_camera"]
+        wrist_view.attrib.update(name=LEFT_WRIST_CAMERA, **_camera_attributes(wrist["optical_in_l7"], wrist["focal_px"]))
+    ET.SubElement(head, "camera", name=HEAD_CAMERA, **head_view)
     # 侧前方俯视观察相机（仅用于人工关键帧与证据拼图，不暴露给感知接口）
     ET.SubElement(
         world,
@@ -494,13 +599,19 @@ def build_box_model_xml(
     ET.SubElement(world, "light", pos="0.65 0.0 2.8", dir="0 0 -1", directional="true")
 
     # 桌面：中性深灰蓝工作台，与白垫纸、浅棕纸盒、高饱和橙色泡棉方块清晰区分
+    table_shape = {"size": "0.34 0.56 0.025", "pos": f"0.54 0.00 {scene.table_height - 0.025}"}
+    if profile is not None:
+        t = profile["table"]
+        half = t["half_size_m"]
+        turn = Rotation.from_euler("z", t["yaw_deg"], degrees=True).as_matrix()
+        center = turn @ [t["near_edge_x_m"] + half[0], 0.0, 0.0] + [0.0, 0.0, scene.table_height - half[2]]
+        table_shape = {"size": _numbers(half), "pos": _numbers(center), "quat": _quat_text(turn)}
     ET.SubElement(
         world,
         "geom",
         name="table",
         type="box",
-        size="0.34 0.56 0.025",
-        pos=f"0.54 0.00 {TABLE_HEIGHT - 0.025}",
+        **table_shape,
         rgba="0.30 0.33 0.37 1",
         contype="16",
         conaffinity="31",
@@ -508,6 +619,9 @@ def build_box_model_xml(
     )
 
     box_x, box_y = case["box_xy"]
+    box_turn = {} if profile is None else {
+        "quat": _quat_text(Rotation.from_euler("z", profile["box"]["yaw_deg"], degrees=True).as_matrix())
+    }
     # 纸盒下方白色定位垫纸（仅视觉参考，无碰撞）
     ET.SubElement(
         world,
@@ -515,34 +629,36 @@ def build_box_model_xml(
         name="box_paper_pad",
         type="box",
         size="0.13 0.13 0.0005",
-        pos=f"{box_x:.4f} {box_y:.4f} {TABLE_HEIGHT + 0.0005:.4f}",
+        pos=f"{box_x:.4f} {box_y:.4f} {scene.table_height + 0.0005:.4f}",
         rgba="0.93 0.93 0.92 1",
         contype="0",
         conaffinity="0",
     )
 
     # 开放式纸盒（5 片几何体组成自由刚体，支持每场景不同盒高，碰撞侧壁可真实倾斜/移位）
-    box_height = float(case.get("box_height", BOX_HEIGHT))
+    box_height = float(case.get("box_height", scene.box_height))
     box_body = ET.SubElement(
         world,
         "body",
         name="cardboard_box",
-        pos=f"{box_x:.4f} {box_y:.4f} {TABLE_HEIGHT:.4f}",
+        pos=f"{box_x:.4f} {box_y:.4f} {scene.table_height:.4f}",
+        **box_turn,
     )
     ET.SubElement(box_body, "freejoint", name="cardboard_box_free")
-    wall_h = box_height - BOX_FLOOR
-    wall_zc = BOX_FLOOR + wall_h / 2.0
-    hx = BOX_OUTER_X / 2.0
-    hy = BOX_OUTER_Y / 2.0
+    wall, floor = scene.box_wall, scene.box_floor
+    wall_h = box_height - floor
+    wall_zc = floor + wall_h / 2.0
+    hx = scene.box_outer[0] / 2.0
+    hy = scene.box_outer[1] / 2.0
     box_rgba = "0.73 0.55 0.28 1"
-    wall_mass = BOX_MASS / 6.0
-    floor_mass = BOX_MASS / 3.0
+    wall_mass = scene.box_mass / 6.0
+    floor_mass = scene.box_mass / 3.0
     box_parts = (
-        ("box_floor", f"0 0 {BOX_FLOOR / 2.0:.4f}", f"{hx:.4f} {hy:.4f} {BOX_FLOOR / 2.0:.4f}", floor_mass),
-        ("box_wall_near", f"{-(hx - BOX_WALL / 2.0):.4f} 0 {wall_zc:.4f}", f"{BOX_WALL / 2.0:.4f} {hy:.4f} {wall_h / 2.0:.4f}", wall_mass),
-        ("box_wall_far", f"{(hx - BOX_WALL / 2.0):.4f} 0 {wall_zc:.4f}", f"{BOX_WALL / 2.0:.4f} {hy:.4f} {wall_h / 2.0:.4f}", wall_mass),
-        ("box_wall_left", f"0 {(hy - BOX_WALL / 2.0):.4f} {wall_zc:.4f}", f"{hx - BOX_WALL:.4f} {BOX_WALL / 2.0:.4f} {wall_h / 2.0:.4f}", wall_mass),
-        ("box_wall_right", f"0 {-(hy - BOX_WALL / 2.0):.4f} {wall_zc:.4f}", f"{hx - BOX_WALL:.4f} {BOX_WALL / 2.0:.4f} {wall_h / 2.0:.4f}", wall_mass),
+        ("box_floor", f"0 0 {floor / 2.0:.4f}", f"{hx:.4f} {hy:.4f} {floor / 2.0:.4f}", floor_mass),
+        ("box_wall_near", f"{-(hx - wall / 2.0):.4f} 0 {wall_zc:.4f}", f"{wall / 2.0:.4f} {hy:.4f} {wall_h / 2.0:.4f}", wall_mass),
+        ("box_wall_far", f"{(hx - wall / 2.0):.4f} 0 {wall_zc:.4f}", f"{wall / 2.0:.4f} {hy:.4f} {wall_h / 2.0:.4f}", wall_mass),
+        ("box_wall_left", f"0 {(hy - wall / 2.0):.4f} {wall_zc:.4f}", f"{hx - wall:.4f} {wall / 2.0:.4f} {wall_h / 2.0:.4f}", wall_mass),
+        ("box_wall_right", f"0 {-(hy - wall / 2.0):.4f} {wall_zc:.4f}", f"{hx - wall:.4f} {wall / 2.0:.4f} {wall_h / 2.0:.4f}", wall_mass),
     )
     for gname, gpos, gsize, gmass in box_parts:
         ET.SubElement(
@@ -568,7 +684,7 @@ def build_box_model_xml(
         world,
         "body",
         name="foam_block",
-        pos=f"{bx:.4f} {by:.4f} {TABLE_HEIGHT + BLOCK_HALF:.4f}",
+        pos=f"{bx:.4f} {by:.4f} {scene.table_height + scene.block_half[2]:.4f}",
         quat=block_quat,
     )
     ET.SubElement(block_body, "freejoint", name="foam_block_free")
@@ -577,8 +693,8 @@ def build_box_model_xml(
         "geom",
         name="foam_block",
         type="box",
-        mass=f"{BLOCK_MASS:.4f}",
-        size=f"{BLOCK_HALF:.4f} {BLOCK_HALF:.4f} {BLOCK_HALF:.4f}",
+        mass=f"{scene.block_mass:.4f}",
+        size=" ".join(f"{v:.4f}" for v in scene.block_half) if profile is None else _numbers(scene.block_half),
         rgba="0.96 0.42 0.10 1",
         friction="1.25 0.02 0.002",
         contype="16",
@@ -594,7 +710,7 @@ def build_box_model_xml(
             world,
             "body",
             name=f"distractor_{idx}",
-            pos=f"{float(dx):.4f} {float(dy):.4f} {TABLE_HEIGHT + 0.024:.4f}",
+            pos=f"{float(dx):.4f} {float(dy):.4f} {scene.table_height + 0.024:.4f}",
         )
         ET.SubElement(dbody, "freejoint", name=f"distractor_{idx}_free")
         ET.SubElement(
@@ -624,14 +740,18 @@ class KuavoBoxEnv:
         case: dict,
         keyframe_dir: Path | None = None,
         record_fps: int = 0,
+        real_dynamics: bool = False,
     ):
         self.case = case
+        self.scene = scene_spec(case)
         self.keyframe_dir = keyframe_dir
         self.record_fps = max(0, int(record_fps))
         self.recorded_frames: list[dict] = []
         self._next_record_step = 0
         self._record_stride = 0
         robot, self.fingers = build_box_model_xml(robot_xml, hand_xml, case)
+        if real_dynamics:
+            add_finger_linkage(robot)
         spec = mujoco.MjSpec.from_string(ET.tostring(robot, encoding="unicode"))
         spec.visual.global_.offwidth = WIDTH
         spec.visual.global_.offheight = HEIGHT
@@ -667,6 +787,11 @@ class KuavoBoxEnv:
             arm: self.model.jnt_range[[self.model.joint(n).id for n in ARM_JOINTS[arm]]].T
             for arm in ("left", "right")
         }
+
+        # 可选：左侧改用真机实测的滞后、摩擦死区和手指角度。默认关闭，已有评测结果不变。
+        self.real_left = (
+            LeftRealDynamics(self.model, self.arm_ctrl["left"], self.finger_ctrl["left"]) if real_dynamics else None
+        )
 
         self.table_geom = self.model.geom("table").id
         self.block_geom = self.model.geom("foam_block").id
@@ -727,8 +852,21 @@ class KuavoBoxEnv:
             self._renderer.close()
             self._renderer = None
 
+    def _mj_step(self):
+        if self.real_left is None:
+            mujoco.mj_step(self.model, self.data)
+        else:
+            self.real_left.step(self.data)
+
+    def _finger_reading(self, arm: str, q_10) -> list[float]:
+        if arm == "left" and self.real_left is not None:
+            return self.real_left.finger_reading(q_10)
+        return sim_10_to_qiangnao_6(q_10.tolist(), finger_max_rad=self.finger_max[arm].tolist())
+
     def _finger_targets_from_cmd6(self, arm: str, cmd_6: list[float]) -> np.ndarray:
         self.last_qiangnao_cmd_6[arm] = [int(round(v)) for v in cmd_6]
+        if arm == "left" and self.real_left is not None:
+            return self.real_left.finger_targets(cmd_6)
         return np.asarray(
             qiangnao_6_to_sim_10(cmd_6, finger_max_rad=self.finger_max[arm].tolist()),
             dtype=np.float64,
@@ -740,6 +878,8 @@ class KuavoBoxEnv:
 
     def reset(self) -> RobotState:
         mujoco.mj_resetData(self.model, self.data)
+        if self.real_left is not None:
+            self.real_left.reset()
         self.gripper_open_level = {"left": 1.0, "right": 1.0}
         self.hand_cmd_6 = {
             "left": [float(v) for v in normalized_open_to_qiangnao_6(1.0, preset="cube_grasp")],
@@ -754,7 +894,7 @@ class KuavoBoxEnv:
             self.data.ctrl[self.finger_ctrl[arm]] = init_fingers
         mujoco.mj_forward(self.model, self.data)
         for _ in range(60):
-            mujoco.mj_step(self.model, self.data)
+            self._mj_step()
         self.initial_box_pos = self.data.body("cardboard_box").xpos.copy()
         self.arms_moved.clear()
         self.total_steps = 0
@@ -778,11 +918,11 @@ class KuavoBoxEnv:
         l_arm_q = self.data.qpos[self.arm_qpos["left"]]
         r_arm_q = self.data.qpos[self.arm_qpos["right"]]
         l_hand_q = np.asarray(
-            sim_10_to_qiangnao_6(self.data.qpos[self.finger_qpos["left"]].tolist(), finger_max_rad=self.finger_max["left"].tolist()),
+            self._finger_reading("left", self.data.qpos[self.finger_qpos["left"]]),
             dtype=np.float32,
         ) / 100.0
         r_hand_q = np.asarray(
-            sim_10_to_qiangnao_6(self.data.qpos[self.finger_qpos["right"]].tolist(), finger_max_rad=self.finger_max["right"].tolist()),
+            self._finger_reading("right", self.data.qpos[self.finger_qpos["right"]]),
             dtype=np.float32,
         ) / 100.0
         state_26 = np.concatenate([l_arm_q, l_hand_q, r_arm_q, r_hand_q]).astype(np.float32)
@@ -790,11 +930,11 @@ class KuavoBoxEnv:
         l_arm_c = self.data.ctrl[self.arm_ctrl["left"]]
         r_arm_c = self.data.ctrl[self.arm_ctrl["right"]]
         l_hand_c = np.asarray(
-            sim_10_to_qiangnao_6(self.data.ctrl[self.finger_ctrl["left"]].tolist(), finger_max_rad=self.finger_max["left"].tolist()),
+            self._finger_reading("left", self.data.ctrl[self.finger_ctrl["left"]]),
             dtype=np.float32,
         ) / 100.0
         r_hand_c = np.asarray(
-            sim_10_to_qiangnao_6(self.data.ctrl[self.finger_ctrl["right"]].tolist(), finger_max_rad=self.finger_max["right"].tolist()),
+            self._finger_reading("right", self.data.ctrl[self.finger_ctrl["right"]]),
             dtype=np.float32,
         ) / 100.0
         action_26 = np.concatenate([l_arm_c, l_hand_c, r_arm_c, r_hand_c]).astype(np.float32)
@@ -877,7 +1017,7 @@ class KuavoBoxEnv:
     def _record_step_telemetry(self):
         self.total_steps += 1
         b_pos = self.data.body("foam_block").xpos
-        b_clr = float(b_pos[2] - BLOCK_HALF - TABLE_HEIGHT)
+        b_clr = float(b_pos[2] - self.scene.block_half[2] - self.scene.table_height)
 
         block_contacts: set[int] = set()
         normal = np.zeros(6)
@@ -928,10 +1068,32 @@ class KuavoBoxEnv:
             w = fraction * fraction * (3.0 - 2.0 * fraction)
             self.data.ctrl[self.arm_ctrl[arm]] = (1.0 - w) * start_arm + w * target_arm
             self.data.ctrl[self.finger_ctrl[arm]] = (1.0 - w) * start_fingers + w * goal_fingers
-            mujoco.mj_step(self.model, self.data)
+            self._mj_step()
             self._record_step_telemetry()
         self.hand_cmd_6[arm] = [float(v) for v in target_cmd_6]
         self.gripper_open_level[arm] = float(qiangnao_6_to_normalized_open(target_cmd_6))
+        return steps
+
+    def _settle_real_left(self, target: np.ndarray) -> int:
+        """真机滞后明显，停点还有摩擦静差。与现场操作一致：等停稳，再按剩余误差补一次指令。"""
+        ctrl, qpos = self.arm_ctrl["left"], self.arm_qpos["left"]
+        block = max(1, round(0.1 / self.model.opt.timestep))
+        steps = 0
+        for correction in range(3):
+            for waited in range(40):
+                before = self.data.qpos[qpos].copy()
+                for _ in range(block):
+                    self._mj_step()
+                    self._record_step_telemetry()
+                steps += block
+                # 指令要先过延迟才见效，补偿后的前 0.3 秒不能当作已停稳。
+                if waited >= 3 and np.abs(self.data.qpos[qpos] - before).max() < 1e-3:
+                    break
+            error = target - self.data.qpos[qpos]
+            if correction == 2 or np.abs(error).max() < 0.006:
+                break
+            limit = self.arm_limits["left"]
+            self.data.ctrl[ctrl] = np.clip(self.data.ctrl[ctrl] + np.clip(error, -0.05, 0.05), *limit)
         return steps
 
     def _step_interpolate(self, arm: str, target_arm: np.ndarray, target_open: float, seconds: float) -> int:
@@ -1167,7 +1329,6 @@ class KuavoBoxEnv:
             return IKResult(
                 ok=False,
                 arm=arm_key,
-                joint_positions=best_q,
                 error=ApiError(
                     ErrorCode.IK_FAILED,
                     f"{arm_key} 臂 IK 未收敛：位置误差 {best_pos_err:.4f} m，姿态误差 {best_rot_err:.3f} rad",
@@ -1207,7 +1368,7 @@ class KuavoBoxEnv:
         if not ik.ok or ik.joint_positions is None:
             return ExecutionResult(
                 ok=False,
-                status=ExecutionStatus.IK_FAILED,
+                status=ExecutionStatus.PLANNER_FAILED,
                 steps_executed=0,
                 final_errors={arm_key: float((ik.diagnostics or {}).get("position_error_m", 1.0))},
                 error=ik.error,
@@ -1216,12 +1377,14 @@ class KuavoBoxEnv:
         delta = float(np.max(np.abs(ik.joint_positions - self.data.qpos[self.arm_qpos[arm_key]])))
         seconds = float(np.clip(0.32 + 0.55 * delta, 0.35, 1.25))
         steps = self._step_interpolate_cmd6(arm_key, ik.joint_positions, self.hand_cmd_6[arm_key], seconds)
+        if arm_key == "left" and self.real_left is not None:
+            steps += self._settle_real_left(ik.joint_positions)
         target_pos_w, _ = self._base_to_world_pose(pose)
         achieved_err = float(np.linalg.norm(self.data.site(TCP_SITES[arm_key]).xpos - target_pos_w))
         ok = achieved_err <= max(tolerance, 0.018)
         return ExecutionResult(
             ok=ok,
-            status=ExecutionStatus.SUCCESS if ok else ExecutionStatus.EXECUTION_FAILED,
+            status=ExecutionStatus.SUCCESS if ok else ExecutionStatus.CONTROLLER_FAILED,
             steps_executed=steps,
             final_errors={arm_key: round(achieved_err, 5)},
             final_observation=None,
@@ -1262,10 +1425,7 @@ class KuavoBoxEnv:
                 "arm": arm_key,
                 "gripper_open_level": round(self.gripper_open_level[arm_key], 3),
                 "qiangnao_cmd_6": list(self.last_qiangnao_cmd_6.get(arm_key, [])),
-                "qiangnao_state_6": sim_10_to_qiangnao_6(
-                    self.data.qpos[self.finger_qpos[arm_key]].tolist(),
-                    finger_max_rad=self.finger_max[arm_key].tolist(),
-                ),
+                "qiangnao_state_6": self._finger_reading(arm_key, self.data.qpos[self.finger_qpos[arm_key]]),
             },
         )
 
@@ -1300,10 +1460,7 @@ class KuavoBoxEnv:
         self.arms_moved.add(arm_key)
         hold_arm = self.data.ctrl[self.arm_ctrl[arm_key]].copy()
         steps = self._step_interpolate_cmd6(arm_key, hold_arm, cmd_6, dur)
-        state_6 = sim_10_to_qiangnao_6(
-            self.data.qpos[self.finger_qpos[arm_key]].tolist(),
-            finger_max_rad=self.finger_max[arm_key].tolist(),
-        )
+        state_6 = self._finger_reading(arm_key, self.data.qpos[self.finger_qpos[arm_key]])
         return ExecutionResult(
             ok=True,
             status=ExecutionStatus.SUCCESS,
@@ -1343,10 +1500,7 @@ class KuavoBoxEnv:
     def get_hand_state(self, *, arm: str = "right") -> dict:
         """读取指定物理手当前 6 维手指反馈（0..100）与目标指令。"""
         arm_key = _normalize_arm(arm)
-        state_6 = sim_10_to_qiangnao_6(
-            self.data.qpos[self.finger_qpos[arm_key]].tolist(),
-            finger_max_rad=self.finger_max[arm_key].tolist(),
-        )
+        state_6 = self._finger_reading(arm_key, self.data.qpos[self.finger_qpos[arm_key]])
         return {
             "arm": arm_key,
             "channels": list(QIANGNAO_CHANNEL_NAMES),
@@ -1411,7 +1565,7 @@ class KuavoBoxEnv:
         """在程序结束后保持 0.8 s 静止，给出独立的「方块入盒」物理验收与失败诊断。"""
         hold_steps = max(1, round(HOLD_SECONDS / self.model.opt.timestep))
         for _ in range(hold_steps):
-            mujoco.mj_step(self.model, self.data)
+            self._mj_step()
             self._record_step_telemetry()
 
         b_pos = self.data.body("foam_block").xpos.copy()
@@ -1425,16 +1579,17 @@ class KuavoBoxEnv:
         box_shift_m = float(np.linalg.norm(box_pos[:2] - self.initial_box_pos[:2]))
         box_upright = box_tilt_deg <= BOX_MAX_TILT_DEG and box_shift_m <= BOX_MAX_SHIFT_M
 
-        box_height = float(self.case.get("box_height", BOX_HEIGHT))
+        scene = self.scene
+        box_height = float(self.case.get("box_height", scene.box_height))
         # 方块在纸盒局部坐标系中的位置（判断方块是否真正落在盒内而非盒外/盒沿）
         block_in_box = box_rot.T @ (b_pos - box_pos)
         inside_xy = (
-            abs(float(block_in_box[0])) <= (BOX_INNER_HALF_X - BLOCK_HALF * 0.25)
-            and abs(float(block_in_box[1])) <= (BOX_INNER_HALF_Y - BLOCK_HALF * 0.25)
+            abs(float(block_in_box[0])) <= (scene.box_outer[0] / 2.0 - scene.box_wall - scene.block_half[0] * 0.25)
+            and abs(float(block_in_box[1])) <= (scene.box_outer[1] / 2.0 - scene.box_wall - scene.block_half[1] * 0.25)
         )
         inside_z = (
-            float(block_in_box[2]) >= (BOX_FLOOR + BLOCK_HALF * 0.45)
-            and float(block_in_box[2]) <= (box_height - BLOCK_HALF * 0.15)
+            float(block_in_box[2]) >= (scene.box_floor + scene.block_half[2] * 0.45)
+            and float(block_in_box[2]) <= (box_height - scene.block_half[2] * 0.15)
         )
         inside_box = bool(inside_xy and inside_z)
 
@@ -1543,10 +1698,7 @@ class KuavoBoxEnv:
             "ik_failures": self.ik_failures,
             "total_steps": self.total_steps,
             "qiangnao_hand_q_6": {
-                arm: sim_10_to_qiangnao_6(
-                    self.data.qpos[self.finger_qpos[arm]].tolist(),
-                    finger_max_rad=self.finger_max[arm].tolist(),
-                )
+                arm: self._finger_reading(arm, self.data.qpos[self.finger_qpos[arm]])
                 for arm in ("left", "right")
             },
             "diagnoses": diagnoses,

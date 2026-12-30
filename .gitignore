@@ -42,3 +42,6 @@ __pycache__/
 # Quest APK 构建产物
 /build/
 *.apk
+
+# MuJoCo 运行日志
+MUJOCO_LOG.TXT
