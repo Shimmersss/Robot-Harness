@@ -185,6 +185,42 @@ async function loadDetail(focus = false) {
     ["学习率", result.learning_rate ?? "未记录"],
     ["总耗时", result.seconds == null ? "—" : result.seconds.toFixed(1) + " 秒"],
   ];
+  if (d.colab) {
+    const c = d.colab;
+    if (c.web_fallback) stats.push(["网页备用入口", "本机未获分配。若打开的是 Colab 首页，先上传访达选中的笔记本，再点击运行。"]);
+    const speed = c.steps_s ?? c.recent_steps_s;
+    stats.push(
+      [c.steps_s == null ? "最近区间" : "训练均速", speed == null ? "—" : speed.toFixed(2) + " 步/秒"],
+      ["预留显存峰值", j.params?.gpu === "CPU" ? "无卡" : c.peak_mib == null ? "—" : (c.peak_mib / 1024).toFixed(2) + " GiB"],
+      ["账户运行费率", c.cu_h == null ? "—" : c.cu_h.toFixed(2) + " CU/小时"],
+      ["账户余额减少", c.account_delta_cu == null ? "待结算" : c.account_delta_cu.toFixed(2) + " CU"],
+    );
+    if (c.dataset_source || c.env_source || c.model_source || c.setup_s != null) {
+      const sources = {local: "当前实例", drive: "Google Drive", mac: "Mac 上传", network: "在线安装", hf: "Hugging Face"};
+      const seconds = value => value == null ? "—" : value.toFixed(1) + " 秒";
+      const origin = (key, time) => (sources[key] ?? "—") + (time == null ? "" : " · " + seconds(time));
+      stats.push(
+        ["数据集查找", origin(c.dataset_source, c.dataset_s)],
+        ["Python 环境", origin(c.env_source, c.env_s)],
+        ["基座模型", origin(c.model_source, c.model_s)],
+        ["环境与模型准备", seconds(c.setup_s) + (c.parallel_setup ? " · 并行" : "")],
+      );
+      if (c.drive_model_s != null) stats.push(["Drive 模型参考耗时", seconds(c.drive_model_s)]);
+      if (c.hf_model_s != null) stats.push(["HF 模型参考耗时", seconds(c.hf_model_s)]);
+    } else if (j.params?.drive) {
+      const cache = value => value === "hit" ? "命中" : value === "miss" ? "未命中" : "—";
+      stats.push(
+        ["数据集缓存", cache(c.dataset_cache)],
+        ["模型缓存", cache(c.model_cache)],
+      );
+    }
+    if (j.params?.drive) {
+      stats.push(
+        ["训练起点", !j.params.resume ? "基座模型" : c.resumed_step == null ? "—" : "第 " + c.resumed_step + " 步"],
+        ["Drive 最新断点", c.saved_step == null ? "—" : "第 " + c.saved_step + " 步"],
+      );
+    }
+  }
   $("job-result").innerHTML = stats.map(([key, value]) => "<div><dt>" + esc(key) + "</dt><dd>" + esc(value) + "</dd></div>").join("");
   if (focus) $("detail").scrollIntoView({block:"start"});
   $("job-identity").hidden = !j.supervisor;
@@ -362,6 +398,10 @@ function tabExists(name) { return [...document.querySelectorAll("#workspace-nav 
 let first = "overview";
 try { first = localStorage.getItem("tab") || first; } catch (e) {}
 if (tabExists(location.hash.slice(1))) first = location.hash.slice(1);
+const localJob = new URLSearchParams(location.search).get("localJob");
+if (first === "jobs" && /^\d{8}-\d{6}-colab_smol_[a-f0-9]{8}$/.test(localJob || "")) {
+  document.dispatchEvent(new CustomEvent("kuavo-open-local-job", {detail: {id: localJob}}));
+}
 showTab(tabExists(first) ? first : "overview", "replace");
 window.addEventListener("hashchange", () => {
   const name = location.hash.slice(1);

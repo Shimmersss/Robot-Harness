@@ -1,15 +1,20 @@
 // 新建训练的模板和数据集来自所选运行位置的训练台。
 function trainSource() {
-  return $("train-target").value === "remote" ? remote.overview : data;
+  const target = $("train-target").value;
+  const source = target === "remote" ? remote.overview : data;
+  if (!source) return source;
+  const templates = Object.fromEntries(Object.entries(source.templates || {})
+    .filter(([name]) => (name === "colab_smol") === (target === "colab")));
+  return {...source, templates};
 }
 const trainDrafts = new Map();
 const chosenTemplate = Object.create(null);
 const draftStore = "workbench.trainingDrafts";
-let activeDraft = "", previewKey = "", previewRequest = 0, trainingBusy = false;
+let activeDraft = "", previewKey = "", previewRequest = 0, trainingBusy = false, notebookBusy = false;
 // 仅在当前标签页记住模型参数，不保存 SSH 设置、命令、日志或启动状态。
 try {
   const saved = JSON.parse(sessionStorage.getItem(draftStore) || "{}");
-  for (const target of ["local","remote"]) {
+  for (const target of ["local","remote","colab"]) {
     if (typeof saved.chosen?.[target] === "string") chosenTemplate[target] = saved.chosen[target];
   }
   for (const [key, draft] of saved.drafts || []) {
@@ -17,7 +22,7 @@ try {
       trainDrafts.set(key, draft);
     }
   }
-  if (["local","remote"].includes(saved.target)) {
+  if (["local","remote","colab"].includes(saved.target)) {
     $("train-target").value = saved.target;
     choseTrainingTarget = true;
   }
@@ -76,6 +81,7 @@ function renderForm() {
   if (trainingBusy) return;
   const source = trainSource(), tpl = $("tpl"), target = $("train-target").value;
   const remoteTarget = target === "remote";
+  $("colab-gpu-wrap").hidden = target !== "colab";
   $("train-gpu").hidden = !remoteTarget;
   $("train-gpu").textContent = remote.overview
     ? "训练机显卡 · " + ((remote.overview.gpus || []).map(fmtGpu).join("；") || "未检测到")
@@ -130,6 +136,13 @@ function onTemplate() {
     else dataset.selectedIndex = 0;
   }
   if (changed) {
+    if (target === "colab") {
+      $("colab-gpu").value = saved?.gpu || "T4";
+      $("colab-quick").checked = saved?.quick === true;
+      $("colab-drive").checked = saved?.drive !== false;
+      $("colab-resume").value = saved?.resume ? "latest" : "base";
+      $("colab-resume-every").value = saved?.resume_every ?? 400;
+    }
     $("steps").value = saved?.steps ?? t.default_steps;
     $("batch").value = saved?.batch ?? t.default_batch;
     $("opts").innerHTML = Object.entries(t.options || {}).map(([k, o]) =>
@@ -145,7 +158,37 @@ function formBody() {
   const options = {};
   $("opts").querySelectorAll("input[data-opt]").forEach(i => options[i.dataset.opt] = i.checked);
   const expected_sha256 = $("train-target").value === "remote" ? verified($("ds").value) : undefined;
-  return {expected_sha256, template: $("tpl").value, dataset: $("ds").value, steps: $("steps").value, batch: $("batch").value, options};
+  const body = {expected_sha256, template: $("tpl").value, dataset: $("ds").value, steps: $("steps").value, batch: $("batch").value, options};
+  if (body.template === "colab_smol") {
+    body.gpu = $("colab-gpu").value;
+    if ($("colab-quick").checked) body.quick = true;
+    body.drive = $("colab-drive").checked;
+    if (body.drive) {
+      body.resume = $("colab-resume").value === "latest";
+      body.resume_every = $("colab-resume-every").value;
+    }
+  }
+  return body;
+}
+
+function updateDriveOptions(body) {
+  const enabled = Boolean(body.drive);
+  $("colab-cpu-short").hidden = body.gpu !== "CPU";
+  const colab = body.template === "colab_smol";
+  $("colab-quick-wrap").hidden = $("colab-drive-wrap").hidden = $("colab-notebook-wrap").hidden = !colab;
+  const supported = ["CPU", "L4"].includes(body.gpu);
+  $("colab-notebook").disabled = !supported || notebookBusy || trainingBusy;
+  $("colab-notebook-note").textContent = supported
+    ? "仅生成 .ipynb，不创建会话。上传至 Colab 网页后选择 " + body.gpu + " 再运行。"
+      + (enabled ? "使用同一账号可复用 Drive 缓存。若缺少示范，请按提示上传数据集 ZIP。" : "请按提示上传数据集 ZIP。")
+    : "如需在 Colab 网页运行，请将计算资源切换为 L4 或 CPU。下载不会创建会话。";
+  $("colab-drive-opts").hidden = $("colab-drive-note").hidden = !enabled;
+  $("colab-resume").disabled = $("colab-resume-every").disabled = !enabled || trainingBusy;
+  if (!enabled) return;
+  const notes = ["首次使用时，请用登录 Colab 的同一 Google 账号授权。优先复用当前实例的缓存，再自动选择模型来源。"];
+  if (body.resume) notes.push("步数填写原计划总步数，批量和验证窗口设置保持不变。自动匹配最近断点。");
+  if (Number(body.resume_every) >= Number(body.steps)) notes.push("如需中途保存，请将间隔设为小于训练总步数的值。");
+  $("colab-drive-note").textContent = notes.join("");
 }
 function formError(msg) { $("formerr").textContent = msg || ""; $("formerr").hidden = !msg; }
 function trainingSummary() {
@@ -153,7 +196,9 @@ function trainingSummary() {
   const remoteTarget = $("train-target").value === "remote";
   const dataset = t?.needs_dataset ? source.datasets.find(row => row.name === body.dataset) : null;
   const missing = t?.needs_dataset && !dataset;
-  const needsData = Boolean(t?.needs_dataset);
+  const colab = body.template === "colab_smol";
+  updateDriveOptions(body);
+  const needsData = Boolean(t?.needs_dataset) || colab;
   const validSteps = $("steps").validity.valid && $("batch").validity.valid
     && Number(body.steps) > 0 && Number(body.batch) > 0;
   $("train-scale").hidden = !needsData || !validSteps;
@@ -163,15 +208,18 @@ function trainingSummary() {
     $("scale-count").textContent = (Number(body.steps) * Number(body.batch)).toLocaleString("zh-CN");
     $("train-scale").title = "按步数与批量的乘积估算，可能重复取样。实际数量受多卡、梯度累积和训练模板影响。";
   }
-  $("start-training").querySelector("span").textContent = t && !needsData ? "运行自检" : "开始训练";
+  $("start-training").querySelector("span").textContent = body.resume ? "继续训练" : t && !needsData ? "运行自检" : "开始训练";
   $("start-training").disabled = $("preview").disabled = !t || !!missing || trainingBusy;
   $("train-dataset-note").hidden = !missing;
   $("train-dataset-note").textContent = missing ? "请先选择兼容的 " + (t.dataset_version || "") + " 数据集。"
     + (remoteTarget ? "本机数据集需要先同步到训练机。" : "") : "";
   const summary = [
-    ["运行位置", remoteTarget ? (remote.settings?.ssh || "训练机") : "本机"],
+    ["运行位置", colab ? "Google Colab · " + body.gpu : remoteTarget ? (remote.settings?.ssh || "训练机") : "本机"],
     ["模板", t?.label || "不可用"],
-    ["数据集", dataset?.name || (needsData ? "待选择" : "—")],
+    ["数据集", colab ? "LIBERO · 32 训 / 4 验" : dataset?.name || (needsData ? "待选择" : "—")],
+    ...(colab ? [["验证窗口", body.quick ? "仅首个" : "全部 64 个"], ["Google Drive", body.drive ? "数据集、依赖与模型" : "不使用"]] : []),
+    ...(body.drive ? [["训练起点", body.resume ? "最近匹配的断点" : "基座模型"],
+      ["保存断点", $("colab-resume-every").validity.valid ? "每 " + body.resume_every + " 步" : "请填写有效间隔"]] : []),
     ...(dataset ? [["格式与规模", [dataset.version, (dataset.episodes ?? "—") + " 段", (dataset.frames ?? "—") + " 帧"].join(" · ")]] : []),
     ...($("train-scale").hidden ? [["步数 / 批量", (body.steps || "—") + " / " + (body.batch || "—")]] : []),
   ];
@@ -181,6 +229,7 @@ function trainingSummary() {
     $("training-summary").innerHTML = html;
   }
   $("train-guidance").textContent = !t ? (remote.error || "读取运行环境后即可配置任务。")
+    : colab ? "新会话按所选资源申请，实际可用型号取决于账号资格和实时库存，结束后自动释放。已有同类 colab 会话（CPU 或 GPU）会沿用原硬件并保持运行。两种模式都会消耗计算单元。"
     : !needsData ? "管线自检只输出模拟日志，不训练模型。"
     : remoteTarget ? "训练会占用共享显卡。请先确认已获授权，显存充足且不会影响其他任务。"
     : "当前任务将在本机运行。请确认模型、训练环境和算力均已就绪。";
@@ -191,6 +240,39 @@ $("train-target").onchange = () => {
   choseTrainingTarget = true;
   rememberDraft(); formError(); clearPreview(); renderForm();
   storeTrainingDrafts();
+};
+$("colab-short-params").onclick = () => {
+  $("steps").value = "2";
+  $("batch").value = "1";
+  $("colab-quick").checked = true;
+  $("colab-resume-every").value = "1";
+  rememberDraft(); formError(); trainingSummary();
+};
+$("colab-notebook").onclick = async () => {
+  if ($("colab-notebook").disabled || !$("form").reportValidity()) return;
+  if (document.documentElement.dataset.preview === "true") {
+    formError("隔离预览不提供笔记本下载。");
+    return;
+  }
+  const {gpu, steps, batch, drive, resume, resume_every, quick} = formBody();
+  formError();
+  notebookBusy = $("colab-notebook").disabled = true;
+  try {
+    const res = await fetch("/api/colab/notebook", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({gpu, steps, batch, drive, resume, resume_every, quick}),
+    });
+    if (!res.ok) throw new Error((await res.json()).error || "笔记本生成失败");
+    const link = document.createElement("a");
+    link.download = "LIBERO-SmolVLA-" + gpu + ".ipynb";
+    link.href = URL.createObjectURL(await res.blob());
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  } catch (e) { formError(e.message); }
+  finally {
+    notebookBusy = false;
+    if (!trainingBusy) updateDriveOptions(formBody());
+  }
 };
 $("tpl").onchange = () => {
   chosenTemplate[$("train-target").value] = $("tpl").value;
@@ -228,6 +310,43 @@ $("train-copy").onclick = async () => {
     $("train-preview-note").textContent = "无法自动复制，请选中下方命令后手动复制。";
   }
 };
+function trainingPending(busy) {
+  trainingBusy = busy;
+  $("colab-l4-start").disabled = $("colab-l4-resume").disabled = busy;
+  if (busy) {
+    $("form").querySelectorAll("button, input, select").forEach(node => { node.disabled = true; });
+  } else {
+    $("train-target").disabled = false;
+    renderForm();
+  }
+}
+
+// 固定方案与下方自定义表单相互独立，即使表单选中训练机，也只提交本机队列。
+async function startColabL4(resume) {
+  if (trainingBusy) return;
+  const status = $("colab-l4-status");
+  status.hidden = false;
+  status.classList.remove("err");
+  status.textContent = "正在提交到本机队列…";
+  trainingPending(true);
+  try {
+    const {job} = await api("/api/start", {
+      template: "colab_smol", gpu: "L4", steps: 200, batch: 12,
+      drive: true, resume, resume_every: 100, quick: false, one_click: true,
+    });
+    status.hidden = true;
+    document.dispatchEvent(new CustomEvent("kuavo-open-local-job", {detail: {id: job.id}}));
+    showTab("jobs");
+  } catch (e) {
+    status.textContent = e.message;
+    status.classList.add("err");
+  } finally {
+    trainingPending(false);
+  }
+}
+$("colab-l4-start").onclick = () => startColabL4(false);
+$("colab-l4-resume").onclick = () => startColabL4(true);
+
 $("form").onsubmit = async ev => {
   ev.preventDefault();
   if (trainingBusy || $("start-training").disabled) return;
@@ -245,22 +364,17 @@ $("form").onsubmit = async ev => {
   }
   const route = trainRoute("start");
   rememberDraft();
-  trainingBusy = true;
-  $("form").querySelectorAll("button, input, select").forEach(node => { node.disabled = true; });
+  trainingPending(true);
   $("start-training").querySelector("span").textContent = "正在启动…";
   try {
     const r = await api(route, body);
     choseJobSource = true;
-    $("job-source").value = target;
+    $("job-source").value = target === "colab" ? "local" : target;
     $("job-filter").value = "all";
     $("job-search").value = "";
     selected = r.job.id;
     $("detail").hidden = true;
     showTab("jobs");
   } catch (e) { formError(e.message); }
-  finally {
-    trainingBusy = false;
-    $("train-target").disabled = false;
-    renderForm();
-  }
+  finally { trainingPending(false); }
 };

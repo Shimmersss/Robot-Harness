@@ -1,0 +1,166 @@
+/* 用本机浏览器从磁盘实测解码、同步、逐帧、书签与筛选。 */
+const {chromium}=require("playwright-core")
+const {pathToFileURL}=require('node:url')
+const path=require('node:path')
+const assert=require('node:assert/strict')
+const folder=path.resolve(process.argv[2])
+const src=pathToFileURL(path.join(folder,'watch.html')).href
+async function main(){
+ const browser=await chromium.launch({channel:'chrome',headless:true,args:['--disable-background-networking','--no-proxy-server']})
+ try{
+   const page=await browser.newPage()
+   const errors=[]
+   page.on('pageerror',e=>errors.push(String(e)))
+   await page.route(/^https?:/,r=>r.abort())
+   const ready=()=>page.waitForFunction(()=>Array.from(document.querySelectorAll('article:not([hidden]) video')).every(v=>v.readyState>=2 && !v.seeking && v.videoWidth===1024),undefined,{timeout:15000})
+   const position=()=>page.locator('video:visible').evaluateAll(v=>v.map(t=>Math.floor(t.currentTime*20)))
+   const count=()=>page.locator('#seek').evaluate(el=>+el.value)
+   for(const [w,h] of [[1360,990],[390,844]]){
+     await page.setViewportSize({width:w,height:h})
+     await page.goto(src)
+     await ready()
+     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),w)
+     assert.equal(await page.locator('video:visible').count(),2)
+     await page.locator('#cardA .marks button').first().click()
+     await ready()
+     assert.equal(await count(),58)
+     assert.deepEqual(await position(),[58,58])
+     assert.equal(await page.locator('#distance polyline').count(),2)
+     assert.match(await page.locator('#cardA .values').innerText(),/距篮心 .+ cm/)
+     await page.selectOption('#camera','wrist')
+     assert.equal(await page.locator('#cardA video').evaluate(v=>getComputedStyle(v).objectPosition),'100% 50%')
+     assert.deepEqual(await position(),[58,58])
+     await page.selectOption('#camera','wide')
+     assert.equal(await page.locator('#cardB video').evaluate(v=>getComputedStyle(v).objectPosition),'0% 50%')
+     await page.selectOption('#camera','both')
+     if(process.argv.includes('--preview')) await page.screenshot({path:path.join(folder,'staging','watch-'+w+'.png')})
+     await page.locator('#next').click()
+     await ready()
+     assert.deepEqual(await position(),[59,59])
+     await page.keyboard.press("ArrowLeft")
+     await ready()
+     assert.deepEqual(await position(),[58,58])
+     await page.selectOption('#speed','2')
+     await page.locator('#play').click()
+     await page.waitForFunction(()=>Number(document.getElementById('seek').value)>=70)
+     await page.locator('#play').click()
+     await ready()
+     const t=await count()
+     assert.deepEqual(await position(),[t,t])
+     await page.locator('#cardA .marks button').last().click()
+     await page.locator('#next').click()
+     await ready()
+     assert.deepEqual(await position(),[162,162])
+     assert.match(await page.locator('#cardA .notice').innerText(),/1 \/ 20/)
+     await page.locator('#link').click()
+     await page.waitForURL(/t=162/)
+     await page.reload()
+     await ready()
+     assert.deepEqual(await position(),[162,162])
+     if(await page.locator('#classroom').count()){
+       await page.locator('#block1 button').nth(2).click()
+       await ready()
+       assert.deepEqual(await position(),[64,64])
+       assert.match(await page.locator('#which').innerText(),/65–96/)
+       assert.match(await page.locator('#chosen').innerText(),/抽到 1 次/)
+       if(process.argv.includes('--preview')) await page.locator('#classroom').screenshot({path:path.join(folder,'staging','classes-'+w+'.png')})
+       await page.locator('#revisit').click()
+       await page.waitForFunction(()=>Number(document.getElementById('seek').value)>=68)
+       await page.locator('#play').click()
+       await ready()
+     }
+     await page.locator('#lesson button').click()
+     await ready()
+     assert.match(await page.locator('#cardB strong').innerText(),/初态 0/)
+     const n=await page.locator('#left option').count()
+     if(n){
+       await page.locator('[data-mode=push]').click()
+       await ready()
+       assert.equal(await page.locator('#all button').count(),8)
+       await page.locator('#lesson button').first().click()
+       await ready()
+       assert.deepEqual(await position(),[103,103])
+       assert.match(await page.locator('#lesson').innerText(),/机械臂末端相差/)
+       await page.locator('#lesson button').nth(1).click()
+       await ready()
+       assert.deepEqual(await position(),[128,128])
+       await page.locator('[data-mode=same]').click()
+       await page.selectOption('#group','fresh')
+       await page.selectOption('#criterion','success')
+       if(n>1) await page.selectOption('#right','full')
+       await page.locator('#all button').last().click()
+       await ready()
+       assert.equal(await page.locator('#all button').count(),14)
+       assert.equal(await page.locator('video:visible').count(),Math.min(2,n))
+       assert.match(await page.locator('#tip').innerText(),/初态 49/)
+       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),w)
+       if(process.argv.includes('--preview')) {
+         await page.evaluate(()=>window.scrollTo(0,0))
+         await page.screenshot({path:path.join(folder,'staging','paired-'+w+'.png')})
+       }
+       if(await page.locator('#picks a[href^="watch.html"]').count()){
+         const checks=await page.locator('#picks a[href^="watch.html"]').evaluateAll(el=>el.map(x=>x.href))
+         for(const href of checks){
+           await page.goto(href)
+           await ready()
+           const args=new URL(href).searchParams
+           assert.equal(await page.inputValue('#left'),args.get('a'))
+           assert.equal(await page.inputValue('#right'),args.get('b'))
+           assert.equal(await page.inputValue('#group'),args.get('g'))
+           assert.equal(await count(),Number(args.get('t')))
+           assert.deepEqual(await position(),[Number(args.get('t')),Number(args.get('t'))])
+           assert.ok((await page.locator('#tip').innerText()).includes('初态 '+args.get('i')))
+           if(args.get('a')==='recap_head' && args.get('b')==='recap_lora' && args.get('g')==='fresh' && args.get('i')==='43' && args.get('t')==='150'){
+             assert.match(await page.locator('#cardA .values').innerText(),/距篮心 0\.6 cm/)
+             assert.match(await page.locator('#cardB .values').innerText(),/距篮心 12\.2 cm/)
+           }
+           if(args.get('b')==='cal_lora' && args.get('g')==='original' && args.get('i')==='49' && args.get('t')==='230'){
+             assert.match(await page.locator('#lesson').innerText(),/10 步仍碰桌面/)
+             await page.getByRole('button',{name:'核对最后一帧'}).click()
+             await ready()
+             assert.deepEqual(await position(),[240,259])
+             assert.match(await page.locator('#cardB .snapshot').innerText(),/篮子 ＋ 桌面/)
+             assert.match(await page.locator('#cardB .phase').innerText(),/仍满足任务判定/)
+           }
+           if(args.get('a')==='recap_head' && args.get('b')==='cal_head' && args.get('g')==='original' && args.get('i')==='47' && args.get('t')==='133'){
+             const read=()=>page.locator('#cardB .snapshot').innerText()
+             assert.match(await read(),/夹爪/)
+             await page.locator('#next').click()
+             await ready()
+             assert.match(await read(),/未检出/)
+             for(let n=0;n<4;n++)await page.locator('#next').click()
+             await ready()
+             assert.deepEqual(await position(),[138,138])
+             assert.match(await read(),/桌面/)
+           }
+         }
+       }
+     }
+     assert.equal(await page.locator('#error:visible').count(),0)
+     const links=await page.locator('.film .cue').evaluateAll(els=>els.map(a=>a.href))
+     if(links.length){
+       await page.locator('.film summary').first().click()
+       assert.equal(await page.locator('.film details').first().evaluate(el=>el.open),true)
+       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),w)
+       const check=process.argv.includes('--chapters') && w>900?links:[links[0],links[links.length-1]]
+       for(const href of check){
+         const args=new URL(href).searchParams
+         await page.goto(href)
+         await ready()
+         assert.equal(await count(),+args.get('t'))
+         const expected=await page.locator('video:visible').evaluateAll((vs,t)=>vs.map(v=>Math.min(t,Math.round(v.duration*20)-1)),+args.get('t'))
+         assert.deepEqual(await position(),expected)
+         assert.equal(await page.locator('[data-mode][aria-pressed=true]').getAttribute('data-mode'),args.get('mode'))
+         if(args.has('a'))assert.equal(await page.inputValue('#left'),args.get('a'))
+         if(args.has('b'))assert.equal(await page.inputValue('#right'),args.get('b'))
+         if(args.has('g'))assert.equal(await page.inputValue('#group'),args.get('g'))
+         if(args.has('i'))assert.match(await page.locator('#tip').innerText(),new RegExp('初态 '+args.get('i')))
+       }
+       console.log('已定位字幕',check.length,'/',links.length)
+     }
+     console.log("回放核对",w,'像素',n,'组',t,'同步帧')
+   }
+   assert.deepEqual(errors,[])
+ }finally{await browser.close()}
+}
+main().catch(e=>{console.error(e);process.exitCode=1})

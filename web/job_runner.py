@@ -66,6 +66,17 @@ def start(folder, job, env):
     folder.parent.mkdir(parents=True, exist_ok=True)
     with (folder.parent / ".submit.lock").open("ab") as submit:
         fcntl.flock(submit, fcntl.LOCK_EX)
+        if job.get("template") == "colab_smol" and job.get("params", {}).get("one_click"):
+            # 快捷文件与网页共用此锁。连续双击时直接定位已有任务，避免排入第二次付费训练。
+            for saved in folder.parent.glob("*-colab_smol_*/job.json"):
+                if saved.parent.is_symlink():
+                    continue
+                try:
+                    previous = refresh_job(saved.parent)
+                except (OSError, ValueError, KeyError):
+                    continue
+                if previous["status"] in ACTIVE and previous.get("params", {}).get("one_click"):
+                    return previous
         folder.mkdir()
         with (folder / "owner.lock").open("xb") as owner, (folder / "log.txt").open("wb") as log:
             fcntl.flock(owner, fcntl.LOCK_EX)
@@ -173,6 +184,8 @@ def _run(folder, job, slot):
         started=time.time(),
         command_sha256=hashlib.sha256(json.dumps(job["argv"]).encode()).hexdigest(),
     )
+    # Drive 任务需在释放新实例前将最后一次完整断点刷到云盘。
+    stop_grace = 180 if job.get("template") == "colab_smol" else 10
     sent = None
     stop_error = False
     while proc.poll() is None:
@@ -182,7 +195,7 @@ def _run(folder, job, slot):
                     os.killpg(proc.pid, signal.SIGTERM)
                     sent = time.monotonic()
                     update(status="stopping")
-                elif time.monotonic() - sent > 10:
+                elif time.monotonic() - sent > stop_grace:
                     os.killpg(proc.pid, signal.SIGKILL)
                     sent = float("inf")
             except ProcessLookupError:

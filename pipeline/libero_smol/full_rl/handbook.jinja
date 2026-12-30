@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>从示范到强化学习 · SmolVLA 抓放实验合订本</title>
+<style>
+@page{size:A4;margin:0}
+*{box-sizing:border-box;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+body{margin:0;width:210mm;height:296mm;padding:15mm 16mm;background:#f7f6ee;color:#173335;font:10.5pt/1.6 system-ui,"PingFang SC",sans-serif;letter-spacing:.015em}
+p,h1,h2,figure{margin:0}
+header,footer{display:flex;justify-content:space-between;font-size:9pt;letter-spacing:.1em;color:#156552}
+header{padding-bottom:4mm;border-bottom:1px solid #aebfb5}
+h1{font:700 32pt/1.25 "Songti SC",serif;letter-spacing:.035em;margin:8mm 0 2mm}
+.sub{font-size:13pt;font-weight:550}
+.strip{display:grid;grid-template-columns:repeat(3,1fr);gap:2.7mm;margin:7mm 0 1mm}
+figure{overflow:hidden;border-radius:2px}
+img{display:block;width:100%;aspect-ratio:1 / 1;object-fit:cover;object-position:0 center}
+figcaption{display:flex;justify-content:space-between;font-size:9pt;padding:1.4mm 0}
+.meta,footer,.menu em{font-size:9pt;color:#516966;font-style:normal}
+h2{font-size:14.5pt;margin-top:6mm;margin-bottom:1mm}
+.menu{border-top:1px solid #9ab7a8}
+.menu>div{display:grid;grid-template-columns:17mm 1fr 18mm;align-items:center;border-bottom:1px solid #cddad2;padding:2mm 0}
+.menu b{color:#146552;font-variant-numeric:tabular-nums;font-size:11pt}
+.menu em{text-align:right}
+aside{background:#e1ece4;padding:3mm 4mm;font-size:10pt;line-height:1.65;margin:6mm 0 4mm;border-left:2pt solid #156552}
+footer{border-top:1px solid #aebfb5;padding-top:3mm;letter-spacing:0}
+</style>
+<body>
+<header><b>SmolVLA　/　LIBERO · OBJECT</b><span>单臂夹爪实验合订本　·　2026 年 12 月</span></header>
+<h1>从示范到强化学习</h1>
+<p class="sub">机械臂已经把奶酪夹起来了，为什么有时还是装不进篮子？</p>
+<div class="strip">
+{% for name,at in [('持续合爪',72),('夹起搬运',128),('保持检查结束',196)] %}
+<figure><img alt="{{name}}" src="{{frames[loop.index0]}}"><figcaption><b>{{name}}</b><span>第 {{at}} 步</span></figcaption></figure>
+{% endfor %}
+</div>
+<p class="meta">同一次仿真的全景画面。RECAP A 全量，新平移 42 号。下篇首页可对照另一个策略执行到第 176 步时的差别。</p>
+<h2>先读哪一页？</h2>
+<div class="menu">
+<div data-page="2"><b>A.01</b><span>从示范开始，区分策略、教师和仿真环境各自能看见什么。</span><em>上篇</em></div>
+<div data-page="4"><b>A.03</b><span>看 ASPIRE 接管与 DAgger 纠错，比较示范构成和训练步数。</span><em>上篇</em></div>
+<div data-page="7"><b>A.06</b><span>固定模型，改变多久观察一次、每次平均几次采样。</span><em>上篇</em></div>
+<div data-page="11"><b>B.01</b><span>比较动作头、LoRA 和全量更新，按相同起点复算成功率。</span><em>下篇</em></div>
+<div data-page="15"><b>B.05</b><span>看抓取与搬运分别在哪一步失败，再对照训练误差。</span><em>下篇</em></div>
+<div data-page="18"><b>B.08</b><span>跟着 PPO 和 RECAP 算一次优势，复核误判，再比较两套标记。</span><em>下篇</em></div>
+<div data-page="21"><b>B.11</b><span>核对真正更新的参数、用时、算力和复现边界。</span><em>下篇</em></div>
+</div>
+<aside><b>读这两组数字前，先看执行方式。</b>　上篇整理 912 回合，其中一组在搬运时每 4 步重看，平均 12 个动作块。下篇是 11 个策略各 44 回合，统一每 32 步重看，平均 4 个动作块。两篇共用部分初态，不能相加当作独立样本，跨篇分数之差也不能归因于强化学习。</aside>
+<footer><span>点击目录行跳转。页码按上下篇分别计数，PDF 书签可直达各节。</span><b>仿真研究　/　未上真机</b></footer>
+</body></html>

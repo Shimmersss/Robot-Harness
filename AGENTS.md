@@ -19,6 +19,7 @@
   - 加入第三方代码、模型、图片或手册前，先确认许可证允许再分发，并保留来源和许可证，登记到 [THIRD_PARTY.md](THIRD_PARTY.md)。许可不明的只放链接。
 - 项目总览和目录说明见 [README.md](README.md)，代码模块说明见 [pipeline/README.md](pipeline/README.md)。
 - Mac 本地训练台入口为根目录的 `启动训练台.command`，双击会复用或启动服务并打开网页，详见 [web/README.md](web/README.md)。
+- 根目录的 `Colab一键训练.command` 和 `Colab断点续训.command` 直接提交耗用额度的 L4 仿真任务。仅检查本机配置时附加 `--check`，见[一键训练说明](web/README.md#一键训练和续训)。
 - 根目录的 `关闭训练台.command` 用于结束当前项目的本地网页服务。
 - ASPIRE 3.0 方块入盒仿真使用根目录的 `ASPIRE离线实验.command`，独立页面与命令行见[离线实验手册](docs/ASPIRE-3.0.md)。
 - GR00T 方块入盒现场只读检查走[只读联调手册](docs/GR00T-方块入盒只读联调.md)。常规 `upper_node.py` 会发布 `/groot/cmd/*`，不能用于只读检查。

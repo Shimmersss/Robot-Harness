@@ -193,3 +193,133 @@ test("相机通道、节点库、回放波形、显存和实验曲线均可交�
   await page.click('[data-average="true"]');
   assert.equal(await page.getAttribute('[data-average="true"]', "aria-pressed"), "true");
 });
+
+test("Colab 仿真训练与本机模板分开，切换后保留参数", async t => {
+  const page = await setup(t, "sample");
+  await page.click("#tab-train");
+  await page.selectOption("#train-target", "colab");
+  assert.equal(await page.inputValue("#tpl"), "colab_smol");
+  assert.equal(await page.inputValue("#steps"), "1200");
+  assert.equal(await page.inputValue("#batch"), "12");
+  assert.match(await page.innerText("#training-summary"), /LIBERO/);
+  assert.match(await page.innerText("#train-guidance"), /计算单元/);
+  assert.equal(await page.isDisabled("#colab-notebook"), true);
+  await page.selectOption("#colab-gpu", "L4");
+  assert.equal(await page.isEnabled("#colab-notebook"), true);
+  assert.match(await page.innerText("#colab-notebook-note"), /不创建会话/);
+  await page.fill("#steps", "100");
+  await page.selectOption("#train-target", "local");
+  assert.equal(await page.isVisible("#colab-notebook"), false);
+  assert.equal(await page.locator('#tpl option[value="colab_smol"]').count(), 0);
+  await page.selectOption("#train-target", "colab");
+  assert.equal(await page.inputValue("#steps"), "100");
+  assert.equal(await page.inputValue("#colab-gpu"), "L4");
+  await checkWidth(page);
+});
+
+test("无卡训练默认启用 Drive，支持续训并记住关闭选择", async t => {
+  const page = await setup(t, "sample");
+  await page.click("#tab-train");
+  await page.selectOption("#train-target", "colab");
+  await page.selectOption("#colab-gpu", "CPU");
+  assert.equal(await page.isChecked("#colab-drive"), true);
+  assert.equal(await page.isVisible("#colab-drive-opts"), true);
+  assert.equal(await page.isEnabled("#colab-notebook"), true);
+  await page.click("#colab-short-params");
+  assert.equal(await page.inputValue("#steps"), "2");
+  assert.equal(await page.inputValue("#batch"), "1");
+  assert.equal(await page.isChecked("#colab-drive"), true);
+  assert.equal(await page.inputValue("#colab-resume-every"), "1");
+  assert.equal(await page.inputValue("#colab-resume"), "base");
+  assert.match(await page.innerText("#colab-drive-note"), /授权/);
+  await page.selectOption("#colab-resume", "latest");
+  await page.fill("#colab-resume-every", "20");
+  assert.match(await page.innerText("#training-summary"), /每 20 步/);
+  assert.match(await page.innerText("#start-training"), /继续训练/);
+  await page.selectOption("#train-target", "local");
+  assert.equal(await page.isVisible("#colab-drive-wrap"), false);
+  assert.equal(await page.evaluate(() => "drive" in formBody()), false);
+  await page.selectOption("#train-target", "colab");
+  const body = await page.evaluate(() => formBody());
+  assert.equal(body.gpu, "CPU");
+  assert.equal(body.quick, true);
+  assert.equal(body.drive, true);
+  assert.equal(body.resume, true);
+  assert.equal(body.resume_every, "20");
+  await page.setViewportSize({width: 390, height: 844});
+  await checkWidth(page);
+  await page.fill("#colab-resume-every", "0");
+  assert.equal(await page.evaluate(() => document.querySelector("#form").checkValidity()), false);
+  await page.uncheck("#colab-drive");
+  assert.equal(await page.evaluate(() => document.querySelector("#form").checkValidity()), true);
+  assert.equal(await page.evaluate(() => "resume" in formBody()), false);
+  assert.equal(await page.evaluate(() => formBody().drive), false);
+  await page.reload();
+  await page.waitForSelector("#colab-drive");
+  assert.equal(await page.isChecked("#colab-drive"), false);
+  assert.equal(await page.isVisible("#colab-drive-opts"), false);
+  assert.equal(await page.evaluate(() => formBody().drive), false);
+});
+
+test("L4 固定方案只提交本机队列，保留自定义草稿并打开任务详情", async t => {
+  const page = await setup(t, "sample");
+  await page.click("#tab-train");
+  await page.selectOption("#train-target", "remote");
+  await page.fill("#steps", "777");
+  assert.match(await page.innerText("#colab-l4-plan"), /200 步.*批量 12.*64.*100 步.*Drive/);
+  assert.match(await page.innerText("#colab-l4-cost"), /L4.*计算单元.*自动释放/);
+  assert.match(await page.innerText("#colab-l4-replace"), /首次保存会替换/);
+  await page.click("#colab-l4-start");
+  assert.match(await page.innerText("#colab-l4-status"), /隔离预览/);
+  // 在页面内拦截所有写请求。沿用隔离预览的只读任务，不向任何服务提交。
+  const id = await page.evaluate(() => {
+    const read = api;
+    window.submissions = [];
+    api = (route, body) => {
+      if (!body) return read(route);
+      window.submissions.push({route, body});
+      return new Promise(resolve => { window.acceptSample = () => resolve({job: data.jobs[0]}); });
+    };
+    return data.jobs[0].id;
+  });
+  for (const resume of [false, true]) {
+    await page.click(resume ? "#colab-l4-resume" : "#colab-l4-start");
+    assert.equal(await page.isDisabled("#colab-l4-start"), true);
+    assert.equal(await page.isDisabled("#colab-l4-resume"), true);
+    assert.equal(await page.isDisabled("#start-training"), true);
+    const entries = await page.evaluate(() => window.submissions.splice(0));
+    assert.deepEqual(entries, [{route: "/api/start", body: {
+      template: "colab_smol", gpu: "L4", steps: 200, batch: 12, drive: true,
+      resume, resume_every: 100, quick: false, one_click: true,
+    }}]);
+    await page.evaluate(() => window.acceptSample());
+    await page.waitForSelector("#jobs #detail");
+    assert.equal(await page.inputValue("#job-source"), "local");
+    assert.equal(await page.getAttribute("#detail", "data-job-id"), id);
+    await page.click('#jobs .page-heading [data-open-tab="train"]');
+    assert.equal(await page.inputValue("#train-target"), "remote");
+    assert.equal(await page.inputValue("#steps"), "777");
+    await page.setViewportSize({width: 390, height: 844});
+    await checkWidth(page);
+  }
+});
+
+test("Mac 快捷入口打开指定本机任务，刷新不会再次提交", async t => {
+  const page = await setup(t, "sample");
+  const id = "20261230-090000-colab_smol_acbd1234";
+  const url = new URL(page.url());
+  url.searchParams.set("localJob", id);
+  url.hash = "jobs";
+  const overview = await page.evaluate(() => data);
+  const detail = await page.evaluate(() => api("/api/job?id=" + data.jobs[0].id));
+  detail.job = {...detail.job, id, template: "colab_smol"};
+  overview.jobs.push(detail.job);
+  await page.route(url.origin + "/api/overview", route => route.fulfill({json: overview}));
+  await page.route(url.origin + "/api/job?id=" + id, route => route.fulfill({json: detail}));
+  await page.goto(url.href);
+  for (const refresh of [false, true]) {
+    if (refresh) await page.reload();
+    await page.waitForSelector('#jobs #detail[data-job-id="' + id + '"]');
+    assert.equal(await page.inputValue("#job-source"), "local");
+  }
+});

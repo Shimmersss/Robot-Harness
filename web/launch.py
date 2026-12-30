@@ -60,13 +60,13 @@ def ready():
         return False
 
 
-def main():
+def ensure_running(*, shutdown=False):
     logs = ROOT / "runs" / ".platform"
     logs.mkdir(parents=True, exist_ok=True)
     log_path = logs / "server.log"
     with (logs / "launch.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if sys.argv[1:] == ["--stop"]:
+        if shutdown:
             stop()
             return
         if not ready():
@@ -88,9 +88,16 @@ def main():
                     process.terminate()
                     raise RuntimeError(f"等待服务超时，详情见 {log_path}")
                 time.sleep(0.2)
-        result = subprocess.run(["/usr/bin/open", URL], check=False)
-        if result.returncode:
-            raise RuntimeError(f"服务已就绪，请在浏览器打开 {URL}")
+
+
+def main():
+    shutdown = sys.argv[1:] == ["--stop"]
+    ensure_running(shutdown=shutdown)
+    if shutdown:
+        return
+    result = subprocess.run(["/usr/bin/open", URL], check=False)
+    if result.returncode:
+        raise RuntimeError(f"服务已就绪，请在浏览器打开 {URL}")
     print(f"训练台已就绪，正在打开 {URL}")
 
 

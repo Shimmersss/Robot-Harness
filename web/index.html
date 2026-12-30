@@ -1211,7 +1211,7 @@
           <label>选择 6 姿态采集数据集
             <select id="aspire-ct-capture"></select>
           </label>
-          <label>肩关节转轴到桌面竖直距离 (cm，卷尺实测)
+          <label><span id="aspire-ct-height-label">肩关节转轴到桌面竖直距离 (cm，卷尺实测)</span>
             <input id="aspire-ct-shoulder-cm" type="number" step="0.1" min="18" max="40" value="29.0">
             <span id="aspire-ct-tablez-hint" style="font-size:11.5px;color:var(--muted)">对应 table_z ≈ 0.1345 m（0.4245 − 0.290）</span>
           </label>
@@ -1442,6 +1442,24 @@
       <div><h2>新建训练</h2><p>选择运行位置和模型，核对训练参数及显卡占用情况。</p></div>
       <button class="ghost" type="button" data-open-tab="jobs"><svg class="icon" aria-hidden="true"><use href="/icons.svg#activity"/></svg>训练任务</button>
     </div>
+    <div class="card" id="colab-l4">
+      <div class="training-host">
+        <span class="data-mark"><svg class="icon" aria-hidden="true"><use href="/icons.svg#monitor-play"/></svg></span>
+        <div>
+          <h3>SmolVLA · LIBERO 仿真 <span class="data-badge">固定方案</span></h3>
+          <p class="status-line" id="colab-l4-plan">200 步 · 批量 12 · 全部 64 个验证窗口 · 每 100 步保存到 Drive</p>
+          <p class="status-line" id="colab-l4-cost">两项操作均由本机队列申请 Colab L4，按运行时间扣除计算单元，任务结束自动释放新建会话。</p>
+          <p class="status-line" id="colab-l4-replace">从基座开始训练时，首次保存会替换同配置的旧断点。</p>
+        </div>
+        <div class="row">
+          <button type="button" class="act" id="colab-l4-start" aria-describedby="colab-l4-plan colab-l4-cost colab-l4-replace">
+            <svg class="icon" aria-hidden="true"><use href="/icons.svg#play"/></svg>申请 Colab L4 并训练
+          </button>
+          <button type="button" class="ghost" id="colab-l4-resume" aria-describedby="colab-l4-plan colab-l4-cost">断点续训</button>
+        </div>
+      </div>
+      <p id="colab-l4-status" class="status-line" role="status" hidden></p>
+    </div>
     <div class="card training-connection">
       <div class="training-host">
         <span class="data-mark"><svg class="icon" aria-hidden="true"><use href="/icons.svg#server"/></svg></span>
@@ -1470,8 +1488,15 @@
     <form class="card" id="form">
       <h3 class="data-head"><span class="data-mark"><svg class="icon" aria-hidden="true"><use href="/icons.svg#settings-2"/></svg></span>训练配置</h3>
       <div class="train-inputs">
-        <label>运行位置<select id="train-target"><option value="remote">训练机</option><option value="local">本机</option></select></label>
+        <label>运行位置<select id="train-target"><option value="remote">训练机</option><option value="local">本机</option><option value="colab">Google Colab</option></select></label>
         <label>模型<select id="tpl"></select></label>
+      </div>
+      <label id="colab-gpu-wrap" hidden>Colab 计算资源
+        <select id="colab-gpu"><option value="CPU">CPU（无卡）</option><option selected>T4</option><option>L4</option><option>G4</option><option>A100</option><option>H100</option></select>
+      </label>
+      <div id="colab-cpu-short" class="row" hidden>
+        <button type="button" class="text-link" id="colab-short-params">填入无卡短测参数</button>
+        <span class="status-line">2 步，批量 1，取 1 个验证窗口。启用 Drive 时每步保存。</span>
       </div>
       <p class="status-line" id="train-gpu" hidden></p>
       <p class="note" id="tplnote" hidden></p>
@@ -1482,6 +1507,28 @@
         <label>批量大小<input id="batch" type="number" min="1" max="1024" required value="32"></label>
       </div>
       <div id="opts"></div>
+      <label class="check" id="colab-quick-wrap" hidden>
+        <input type="checkbox" id="colab-quick">仅验证首个窗口（用于短测）
+      </label>
+      <label class="check" id="colab-drive-wrap" hidden>
+        <input type="checkbox" id="colab-drive" checked aria-controls="colab-drive-opts colab-drive-note">
+        用 Google Drive 缓存数据集、Python 依赖和基座模型，并保存断点
+      </label>
+      <div class="train-inputs" id="colab-drive-opts" hidden>
+        <label>训练起点<select id="colab-resume" disabled>
+          <option value="base">从基座开始</option>
+          <option value="latest">从最近断点继续</option>
+        </select></label>
+        <label>断点间隔（步）<input id="colab-resume-every" type="number" min="1" max="5000000" required disabled value="400"></label>
+      </div>
+      <p id="colab-drive-note" class="status-line" role="status" hidden></p>
+      <div id="colab-notebook-wrap" class="flex flex-col gap-3 items-start" hidden>
+        <button type="button" id="colab-notebook" class="ghost" aria-describedby="colab-notebook-note">
+          <svg class="icon" aria-hidden="true"><use href="/icons.svg#download"/></svg>
+          下载网页版笔记本
+        </button>
+        <p id="colab-notebook-note" class="status-line"></p>
+      </div>
       <div class="row train-actions">
         <button type="button" class="ghost" id="preview"><svg class="icon" aria-hidden="true"><use href="/icons.svg#eye"/></svg>预览命令</button>
         <button type="submit" class="act" id="start-training"><svg class="icon" aria-hidden="true"><use href="/icons.svg#play"/></svg><span>开始训练</span></button>

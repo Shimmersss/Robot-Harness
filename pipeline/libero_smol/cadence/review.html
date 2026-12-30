@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>SmolVLA 搬运实验 · 两页复习笔记</title>
+<style>
+@page{size:A4;margin:0}
+*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+body{margin:0;color:#183a36;background:#e3e9e4;font:14px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+section{background:white;width:210mm;height:297mm;margin:10px auto;position:relative;padding:13mm 15mm 15mm;break-after:page}
+section:last-of-type{break-after:auto}
+header,footer{display:flex;justify-content:space-between;align-items:center;font-size:11px;letter-spacing:.8px;color:#407060}
+header{border-bottom:2px solid #0a7962;padding-bottom:9px;font-weight:700}
+footer{position:absolute;bottom:10mm;left:15mm;right:15mm;border-top:1px solid #cddbd6;padding-top:9px}
+h1,h2,h3,p,figure{margin:0}h1{font-size:31px;line-height:1.28;margin:19px 0 9px;letter-spacing:-.7px}
+h2{font-size:18px;line-height:1.4;margin:14px 0 6px}h2 span{color:#087760;margin-right:9px;font-size:14px}
+h3{font-size:14px}b{font-weight:650}p{margin:7px 0}
+.small,figcaption{font-size:12px;color:#506b62;line-height:1.6}
+.dark,.lesson{background:#123f39;color:white;border-radius:10px;padding:11px 15px;margin:10px 0}
+.dark b{color:#a4f3c9}.lesson{background:#eaf4ec;color:#153b35}.lesson b{color:#0c755e}
+table{width:100%;border-collapse:collapse;margin:9px 0;font-size:13px}
+td,th{border-bottom:1px solid #d9e5df;text-align:center;padding:4px 5px;font-weight:500}
+.total>*{background:#f1f6f3;font-weight:650}
+td:first-child,th:first-child{text-align:left;padding-left:10px}
+thead th{background:#e9f3ee;color:#235c50;font-size:12px;font-weight:600}
+tbody td:last-child{color:#08715d;font-weight:700}
+.compare thead th{text-align:center;padding:2px 5px}
+.compare thead th[rowspan]{text-align:left;padding-left:10px}
+.compare thead tr:first-child th:nth-child(n+2),.compare tr>*:nth-child(even){border-left:1px solid #d9e5df}
+.compare thead tr:nth-child(2) th:nth-child(even){border-left:0}
+.compare thead tr:nth-child(2) th:nth-child(odd){border-left:1px solid #d9e5df}
+.bar{display:grid;grid-template-columns:185px 1fr 123px;align-items:center;gap:10px;font-size:13px;line-height:2.1}
+.bar i{height:12px;border-radius:4px;background:#e8efea;position:relative}
+.bar i:after{content:"";height:18px;border-left:1px dashed #233a32;position:absolute;left:50%;top:-3px}
+.bar em{display:block;background:#09806c;height:100%;border-radius:4px}
+.bar b{text-align:right}
+.strip{display:grid;grid-template-columns:39px repeat(32,1fr);gap:2px;margin-top:9px;align-items:center;font-size:12px}
+.strip i{height:20px;border-radius:2px}.green{background:#20846f}.orange{background:#ce6d31}.grey{background:#d9ded8}
+.strip i:nth-of-type(13){outline:2px solid #0b1a17;outline-offset:1px}
+.photos{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:10px}
+img{display:block;width:100%;border-radius:7px;margin:5px 0 3px}
+@media print{body{background:#fff}section{margin:0}}
+</style></head><body>
+<section>
+  <header><span>LIBERO　/　SmolVLA　　奶油奶酪盒入篮</span><span>复习笔记　　01 / 02</span></header>
+  <h1>超过 50%，是哪一步起了作用？</h1>
+  <p>模型看场景图、腕部图、手臂状态和文字指令，每次预测 32 步。先改变第 97–160 步期间的观察频率，再单独比较每次预测的采样数量。仿真由学生独立完成，每回合最多 240 步。</p>
+  <div class="dark"><b>先分清训练与推理</b>　第四轮从第二轮权重续训 400 步，峰值学习率降至 0.00001，4,800 个窗口中有 480 个来自老师接管。推理时每 4 步重看画面，权重保持不变。</div>
+  <h2><span>01</span>同一批 14 个起点，先选计划</h2>
+  <table><thead><tr><th>模型</th><th>历史批次 · 32 步</th><th>统一重置 · 32 步</th><th>统一重置 · 4 步</th></tr></thead>
+    <tbody><tr><th>第二轮 · ASPIRE 纠偏</th><td>{{r2old}} / 14</td><td>{{r2h32}}</td><td>{{r2h4}}</td></tr>
+    <tr><th>第四轮 · 10% 接管续训</th><td>{{r4old}} / 14</td><td>{{r4h32}}</td><td>{{r4h4}}</td></tr></tbody></table>
+  <p class="small">历史批次会保留上一回合的夹爪累计指令。新实验先清零，再做 10 步稳定动作。两份权重都在 16、8、4 步中选中了 4 步。这组起点已经参与选择，要另外看新摆位。</p>
+  <h2><span>02</span>28 个新摆位，再换两组推理种子</h2>
+  <table class="compare"><thead><tr><th rowspan="2">种子</th><th colspan="2">平均 4 组 · 32 步</th><th colspan="2">平均 4 组 · 4 步</th><th colspan="2">平均 12 组 · 4 步</th></tr>
+    <tr><th>第二轮</th><th>第四轮</th><th>第二轮</th><th>第四轮</th><th>第二轮</th><th>第四轮</th></tr></thead>
+  <tbody>{{comparison}}</tbody></table>
+  <p>种子 42 下，第四轮从 32 步改为 4 步，入篮 {{basecount}} → {{shortcount}} 次（新增 {{gain}}，失去 {{loss}}），平均观察 {{basecost}} → {{shortcost}} 次。{{repeat}}</p>
+  <p class="small">每组在同一份观测上预测一套动作，取平均后执行。三行沿用 14 个背景的同一批摆位，换推理种子无法反映重新训练的波动。</p>
+  <h2><span>03</span>“已经入篮”与“已经放开”会得到不同答案</h2>
+  <p class="small">第四轮 · 4 步 · 种子 42　/　每行共 28 次，虚线为 50%</p>
+  {{bars}}
+  <p class="small">保持指令持续 1 秒。补充判断要求最后半秒持续入篮，“放开”还要求盒子不碰夹爪且接触篮子。最后一行先执行当前计划余下的动作，两种保持都没有新推理。</p>
+  <div class="lesson"><b>读数练习</b>　固定第四轮看周期，再固定 4 步看权重。换种子后哪种变化更一致？</div>
+  <footer><span>本地仿真实测　·　{{total}} 个主测及补测回合　·　{{stamp}}</span><span>下一页看第 125 步</span></footer>
+</section>
+<section>
+  <header><span>LIBERO　/　SmolVLA　　两条轨迹怎样分开</span><span>复习笔记　　02 / 02</span></header>
+  <h1>第 125 步，模型改变了主意</h1>
+  <p>第四轮原摆位 41。第 112 步结束，模型预测第 113–144 步的动作。它先执行前四步，然后依据新画面和状态再次预测。每次更新都会替换还没执行的部分。</p>
+  <div class="strip"><span>预测</span>{{plan}}</div>
+  <div class="strip"><span>执行</span>{{acted}}</div>
+  <p class="small">绿为合爪，橙为松爪。黑框标出第 13 格，也就是第 112 + 13 = 125 步。</p>
+  <div class="lesson"><b>原预测为 {{planvalue}}，实际执行 {{actedvalue}}。</b>　第 125 步用的是第 124 步末的新预测。正负号只代表指令方向，判断有没有放开，还要看夹爪和盒子的实际接触。</div>
+  <h2><span>01</span>把原预测完整执行一次</h2>
+  <p>前 116 步的动作和物理轨迹完全相同。下图停在第 144 步，每幅左看全景，右看手腕。</p>
+  <div class="photos">
+    <figure><h3>照第 112 步末的预测走完</h3><img src="{{left}}" alt="旧计划执行结果"><figcaption>{{leftnote}}</figcaption></figure>
+    <figure><h3>继续每 4 步重新预测</h3><img src="{{right}}" alt="频繁重新预测结果"><figcaption>{{rightnote}}</figcaption></figure>
+  </div>
+  <p class="small">这个例子里，更新指令后盒子还在夹爪上。也有相反的例子，报告里可点新摆位 A 的 36 号。这里只复核一段 32 步预测，不能据此替旧计划判定整个回合的输赢。</p>
+  <h2><span>02</span>入篮的一刻，任务就完成了吗？</h2>
+  <p>原摆位 38 在第 {{hitstep}} 步首次入篮时，夹爪还碰着盒子。两边从这一刻出发，比较最后一帧。</p>
+  <div class="photos">
+    <figure><h3>立即保持一秒</h3><img src="{{hold}}" alt="立即保持时仍接触夹爪"><figcaption>盒子仍与夹爪接触。</figcaption></figure>
+    <figure><h3>先用完余下 {{suffix}} 步，再保持一秒</h3><img src="{{carry}}" alt="执行后续动作已经放开"><figcaption>盒子已脱离夹爪并接触篮子。</figcaption></figure>
+  </div>
+  <p class="small">仿真等待模型回复时会暂停。录像每秒 20 步，4 步约为 200 毫秒仿真时间。这个速度不能当作真实机械臂的实时反馈能力。</p>
+  <footer><span>图片来自本次仿真录像　·　未使用真机</span><span>完整对照见本机交互报告</span></footer>
+</section></body></html>
