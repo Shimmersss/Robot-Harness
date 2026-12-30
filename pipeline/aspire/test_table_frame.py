@@ -67,18 +67,19 @@ def test_measured_surface_and_unsupported_depth():
     [
         (0.140, 0.141, None),
         (0.140, 0.180, "drift_exceeds_limit"),
-        (-0.044, -0.041, "outside_base_height_range"),
+        (-0.044, -0.041, None),
+        (0.340, 0.360, "outside_base_height_range"),
     ],
 )
 def test_existing_realtime_contract_and_remote_source(ref, live, reason):
     intr = SimpleNamespace(fx=300, fy=300, cx=24, cy=24)
     pose = np.diag([1.0, -1.0, -1.0, 1.0])
-    pose[:3, 3] = [0.5, 0, 0.63]
+    pose[:3, 3] = [0.5, 0, live + 0.5]  # 相机随桌面抬升，深度保持在有效范围内
     namespace = {}
     exec(TABLE_HEIGHT_SOURCE, namespace)
     for estimate in [estimate_live_table_z, namespace["estimate_live_table_z"]]:
         value, meta = estimate(
-            np.full((48, 48), 0.63 - live),
+            np.full((48, 48), 0.5),
             intr=intr,
             t_c2b=pose,
             depth_scale=1,

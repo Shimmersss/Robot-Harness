@@ -157,7 +157,8 @@ def test_quality_uses_physical_datum(scene):
         )["passed"]
 
     assert ok()
-    assert not ok(worktable_height_m=None)
+    # 主线已把无低桌信息的桌高范围放宽到 -0.25–0.35 m，-0.048 m 不再因此被拒。
+    assert ok(worktable_height_m=None)
     assert not ok(level_from_base=None)
     assert not ok(table_normal_tilt_deg=1.01)
     assert not ok(table_z_base_m=-0.09)
