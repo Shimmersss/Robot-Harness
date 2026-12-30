@@ -35,7 +35,7 @@ class PinchTest(unittest.TestCase):
         self.assertLess(kinematics.pinch_spread_m.max(), 0.004)
         for item in env.scene.profile["real_grasps"]["items"]:
             joints, error = kinematics.solve(
-                kinematics.point(item["arm_before_rad"]), 0.0, kinematics.grasp_arm, free_wrist=False)
+                kinematics.point(item["arm_before_rad"]), 0.0, kinematics.grasp_arm)
             self.assertLess(error, 0.001)
             np.testing.assert_allclose(joints[3:], item["arm_before_rad"][3:], atol=0.03)
 

@@ -162,6 +162,8 @@ def scene_spec(case: dict) -> SceneSpec:
     if name not in SCENE_PROFILES:
         raise ValueError(f"没有名为 {name!r} 的实测场景，可选 {sorted(SCENE_PROFILES)}")
     p = json.loads(SCENE_PROFILES[name].read_text(encoding="utf-8"))
+    if "plane_in_base" in case:  # 机器人重新站位后，桌面平面以当次测量为准
+        p["table"]["plane_in_base"] = [float(v) for v in case["plane_in_base"]]
     table, block, box = p["table"], p["block"], p["box"]
     normal = np.linalg.norm(table["plane_in_base"][:3])
     return SceneSpec(

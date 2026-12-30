@@ -171,3 +171,13 @@ PYTHONPATH=.:.venv/aspire-upstream/src .venv/bin/python -m pipeline.aspire.low_t
 - 高度最敏感：手偏高 10 mm 开始掉，偏高 15 mm 全部失败，水平偏 10 mm 仍能抓住。真机近桌时推算的手高与实际差 5.5–17.6 mm，上机前必须用腕部相机在近处修正高度。
 - 左臂够不到盒子正中，方块放在靠机器人、靠左的位置，离盒壁约 50 mm。
 - 实测场景的验收把拇指和手指对捏也算作夹住，原场景仍要求贴住手掌，两边的成绩不能直接比较。
+
+### 真机同款流程
+
+[left_pinch_skill.py](../pipeline/aspire/left_pinch_skill.py) 是真机自主任务使用的左手低桌技能，仿真里可以跑同一份代码。关节反馈会加入固定误差，复现近桌时推算高度偏高的现象，由左腕相机逐段修正。
+
+```bash
+PYTHONPATH=.:.venv/aspire-upstream/src .venv/bin/python -m pipeline.aspire.left_pinch_sim
+```
+
+常用参数：`--random N` 跑随机位置，`--joint-error high` 加大误差，`--head-error-mm 12` 加入头部定位误差，`--no-correct` 关掉腕部修正作对照。尚未在真机上验证。

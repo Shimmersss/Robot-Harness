@@ -97,23 +97,23 @@ class PinchKinematics:
         tcp, rotation = self._tcp(joints)
         return tcp + rotation @ self.pinch_in_tcp
 
-    def solve(self, target_world, yaw, seed, free_wrist):
-        """返回关节角和捏合点误差。free_wrist 供搬运段使用，抓取段的腕部保持不动。"""
+    def solve(self, target_world, yaw, seed, free=4, position_weight=20.0):
+        """返回关节角和捏合点误差。free 是放开的关节数：抓取段 4，其余 5 或 7，剩下的保持抓取时的值。"""
         goal = Rotation.from_euler("z", yaw) * self.palm_down
         seed = np.asarray(seed, float)
-        count = 7 if free_wrist else 4
+        fixed = np.r_[np.zeros(4), self.wrist][free:]
 
         def joints(x):
-            return x if free_wrist else np.r_[x, self.wrist]
+            return np.r_[x, fixed]
 
         def residual(x):
             tcp, rotation = self._tcp(joints(x))
             turn = (goal.inv() * Rotation.from_matrix(rotation)).as_rotvec()
-            position = (tcp + rotation @ self.pinch_in_tcp - target_world) * 20
-            return np.r_[position, 0.1 * turn, 0.01 * (x - seed[:count])]
+            position = (tcp + rotation @ self.pinch_in_tcp - target_world) * position_weight
+            return np.r_[position, 0.1 * turn, 0.01 * (x - seed[:free])]
 
-        low, high = self.low[:count] + 1e-3, self.high[:count] - 1e-3
-        found = least_squares(residual, np.clip(seed[:count], low, high), bounds=(low, high), max_nfev=80)
+        low, high = self.low[:free] + 1e-3, self.high[:free] - 1e-3
+        found = least_squares(residual, np.clip(seed[:free], low, high), bounds=(low, high), max_nfev=80)
         q = joints(found.x)
         return q, float(np.linalg.norm(self.point(q) - target_world))
 
@@ -192,7 +192,7 @@ class PinchSimulation(_Simulation):
         for w in np.linspace(0, 1, count + 1)[1:]:
             # 离家动作的起点手姿不同，直接转到预抓位，其余走直线。
             point = start + w * (goal - start) if free or self._near_grasp_pose(joints) else goal
-            seed, error = self.kinematics.solve(point, self.yaw, seed, free)
+            seed, error = self.kinematics.solve(point, self.yaw, seed, 7 if free else 4)
             if error > TOLERANCE_M:
                 env.ik_failures += 1
                 self._record("move", False, 0, target, f"逆解误差 {error * 1000:.1f} 毫米")

@@ -388,6 +388,7 @@ function createAspireTimeline({api, realRunsSelect, openLightbox, collectionStag
         decision: r.decision,
         resolved_3d: r.resolved_3d,
         hand_events: r.execution?.hand_events,
+        skill_report: r.skill_report,
         applied_calibration_patch: r.applied_calibration_patch,
         new_camera_calibration: r.new_camera_calibration,
         stop_reason: r.stop_reason,
@@ -603,6 +604,7 @@ function createAspireTimeline({api, realRunsSelect, openLightbox, collectionStag
           metrics.push(`${label(a)} · ${msg[a.grasp_status] || a.grasp_status}`);
         }
         if (!attempts.length && r.grasp_feedback_diagnosis?.grasp_status) metrics.push(`抓取检测: ${r.grasp_feedback_diagnosis.grasp_status}`);
+        if (r.skill_report) metrics.push(r.skill_report.ok ? "低桌抓取技能：已松手，需看图确认入盒" : `低桌抓取技能未完成：${r.skill_report.error}`);
         if (r.applied_calibration_patch) metrics.push("已本轮生效标定微调");
         if (r.new_camera_calibration) {
           metrics.push(`已自动重标定外参 (scale=${Number(r.new_camera_calibration.depth_scale || 1).toFixed(4)})`);
@@ -666,6 +668,7 @@ function createAspireTimeline({api, realRunsSelect, openLightbox, collectionStag
               new_camera_calibration: r.new_camera_calibration,
               plan_summary: r.plan_summary,
               hand_events: r.execution?.hand_events,
+        skill_report: r.skill_report,
             },
             null,
             2,
