@@ -45,6 +45,12 @@ class PinchTest(unittest.TestCase):
         self.assertTrue(result["success"], result["failure_reason"])
         self.assertLess(result["evaluation"]["box_shift_m"], 0.005)
 
+    def test_hand_returns_after_release_at_a_far_box(self):
+        result = run_case(sample_case(9), max_attempts=1)
+        self.assertTrue(result["success"], result["failure_reason"])
+        self.assertEqual([a["error"] for a in result["actions"] if not a["ok"]], [])
+        self.assertEqual(result["actions"][-1]["action"], "home")
+
     def test_outer_block_is_visible_and_regrasped_after_a_drop(self):
         result = run_case(real_cases()[6], disturbance="drop")
         self.assertTrue(result["success"], result["failure_reason"])

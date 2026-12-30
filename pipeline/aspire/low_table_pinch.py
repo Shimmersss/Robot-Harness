@@ -186,12 +186,13 @@ class PinchSimulation(_Simulation):
         joints = env.data.qpos[env.arm_qpos["left"]].copy()
         start = self.kinematics.point(joints)
         count = max(1, int(np.ceil(np.linalg.norm(goal - start) / STEP_M)))
-        path, seed = [], joints if self.holding or self.yaw_locked else self.kinematics.grasp_arm
+        # 松手后要从盒口上方撤回，腕部同样放开，回家后才归零。
+        free = self.holding or self.yaw_locked
+        path, seed = [], joints if free else self.kinematics.grasp_arm
         for w in np.linspace(0, 1, count + 1)[1:]:
-            free = self.holding or self.yaw_locked
             # 离家动作的起点手姿不同，直接转到预抓位，其余走直线。
             point = start + w * (goal - start) if free or self._near_grasp_pose(joints) else goal
-            seed, error = self.kinematics.solve(point, self.yaw, seed, self.holding)
+            seed, error = self.kinematics.solve(point, self.yaw, seed, free)
             if error > TOLERANCE_M:
                 env.ik_failures += 1
                 self._record("move", False, 0, target, f"逆解误差 {error * 1000:.1f} 毫米")
