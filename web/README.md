@@ -295,6 +295,13 @@ export KUAVO_GROOT_MODEL="$PWD/models/GR00T-N1.7-3B"
 
 ## 自主任务（ASPIRE）
 
+**模型服务**　使用 Chat Completions 兼容接口，客户端会在基础地址后加 `/chat/completions`。在启动终端设置下面的环境变量，只要设了其中一项就整组从环境变量读取；本机 HTTP 端点允许空密钥。`KUAVO_ASPIRE_API_KEY` 在服务进程环境里注入，不要写进文件。Linux 工作台也可从 GNOME 登录密钥环的「Robot-Harness ASPIRE · 模型 API」条目读取，需要能导入 `secretstorage`。
+
+```bash
+export KUAVO_ASPIRE_API_BASE_URL='https://你的模型服务地址/v1'
+export KUAVO_ASPIRE_MODEL='你的模型名'
+```
+
 「ASPIRE 3.0 仿真实验」在新标签页打开本机方块入盒实验台。也可直接双击 [ASPIRE离线实验.command](../ASPIRE离线实验.command)，仅启动离线页面。两种入口共用 `runs/aspire/v3/` 中的实验和技能版本。关闭独立服务可在对应终端按 Control+C，已启动的实验在后台继续，若要中止请先点「停止实验」。见[完整用法和复跑步骤](../docs/ASPIRE-3.0.md)。
 
 [自主任务](http://127.0.0.1:8765/#aspire) 包含「任务工作台」「相机标定」「系统提示词」。可执行能力取决于当前后端、模型、标定和现场条件。示例文字只用于填入任务。
