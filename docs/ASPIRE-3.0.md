@@ -181,3 +181,19 @@ PYTHONPATH=.:.venv/aspire-upstream/src .venv/bin/python -m pipeline.aspire.left_
 ```
 
 常用参数：`--random N` 跑随机位置，`--joint-error high` 加大误差，`--head-error-mm 12` 加入头部定位误差，`--no-correct` 关掉腕部修正作对照。尚未在真机上验证。
+
+### 批量生成训练示范
+
+[sim_demos.py](../pipeline/aspire/sim_demos.py) 在实测低桌场景里自动生成左手抓放示范，导出 GR00T v2.1 和 LeRobot v3 两份数据集，字段、手部顺序和头部画面朝向与真机数据集一致。
+
+```bash
+PYTHONPATH=.:.venv/aspire-upstream/src .venv/bin/python -m pipeline.aspire.sim_demos --episodes 20 --name kuavo-sim-试跑
+```
+
+数据写到 `datasets/`，不进 git。`--seed` 是起始种子，分批生成时用不重叠的种子。`--check` 只检查动作能否完成，不渲染也不写盘。
+
+- 动作全程连续，只在合拢和松手时停。指令按实测的滞后提前量下发，与实测关节角之差不超过下位机的 0.25 rad 上限。
+- 每回合随机变化方块、纸盒和站位，两路相机的位置，关节读数误差，摩擦和质量，手臂滞后，以及灯光、颜色、背景和桌上杂物。随机量都写在数据集的 `meta/kuavo_source.json`。
+- 没入盒、碰到桌面或盒壁、够不到的回合不导出，原因同样写在清单里。
+- 右腕相机没有标定，按左腕镜像推出。右臂保持垂下，右腕画面每回合只渲染一次。
+- 捏合点、相机和滞后参数重新标定后，已有的仿真数据要重新生成。

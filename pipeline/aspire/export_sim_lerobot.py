@@ -15,6 +15,7 @@ from concurrent.futures import ProcessPoolExecutor
 from hashlib import sha256
 import json
 from pathlib import Path
+import shutil
 import tempfile
 
 import av
@@ -31,10 +32,11 @@ from pipeline.aspire.kuavo_box_env import (
     sample_randomized_case,
 )
 from pipeline.convert.bag_episode import FPS, JOINT_NAMES
-from pipeline.convert.export_dataset import LANGUAGE_KEY, PARTS, image_key
+from pipeline.convert.export_dataset import LANGUAGE_KEY, PARTS, image_key, write_json
 from pipeline.gr00t.training import validate_dataset
 
 TASK_TEXT = "put the foam block in the box"
+CHUNK_SIZE = 1000
 
 
 def _encode_mp4(frames_rgb: list[np.ndarray], out_path: Path, fps: int = FPS):
@@ -79,6 +81,13 @@ def _scalar_stats(arr: np.ndarray) -> dict:
     }
 
 
+def _image_stats(images: np.ndarray) -> dict:
+    """抽样画面按颜色通道统计，0 到 1，形状与 LeRobot 一致。"""
+    pixels = images.reshape(-1, 3).astype(np.float64) / 255
+    stats = {key: [[[v]] for v in value] for key, value in _column_stats(pixels).items()}
+    return {**stats, "count": [len(images)]}
+
+
 def _rollout_one_worker(task: tuple[str, str, str, int, str, str]) -> dict:
     """单回合 MuJoCo rollout 工作函数（可安全在多进程中并行渲染与编码）。"""
     robot_xml_s, hand_xml_s, code, seed, desired_side, stage_dir_s = task
@@ -121,6 +130,105 @@ def _rollout_one_worker(task: tuple[str, str, str, int, str, str]) -> dict:
         env.close()
 
 
+def write_groot_v21(output_dir: Path, items: list[dict], provenance: dict) -> None:
+    """把各回合的 npz 和 mp4 写成 GR00T v2.1 数据集并自检。items 每项含 npz 和 videos 两个路径，视频会被移走。"""
+    meta = output_dir / "meta"
+    meta.mkdir(parents=True, exist_ok=True)
+    all_states, all_actions, all_times = [], [], []
+    episodes, episode_stats = [], []
+    total = 0
+    for index, item in enumerate(items):
+        with np.load(item["npz"]) as data:
+            states, actions = data["states"].astype(np.float32), data["actions"].astype(np.float32)
+            samples = {cam: data[f"image_{cam}"] for cam in SIM_CAMERAS if f"image_{cam}" in data}
+        n, chunk = len(states), f"chunk-{index // CHUNK_SIZE:03d}"
+        columns = {
+            "timestamp": np.arange(n, dtype=np.float32) / FPS,
+            "frame_index": np.arange(n, dtype=np.int64),
+            "episode_index": np.full(n, index, dtype=np.int64),
+            "index": np.arange(total, total + n, dtype=np.int64),
+            "task_index": np.zeros(n, dtype=np.int64),
+        }
+        table = pa.table({
+            "observation.state": pa.FixedSizeListArray.from_arrays(pa.array(states.reshape(-1)), 26),
+            "action": pa.FixedSizeListArray.from_arrays(pa.array(actions.reshape(-1)), 26),
+            **{key: pa.array(value) for key, value in columns.items()},
+        })
+        path = output_dir / "data" / chunk / f"episode_{index:06d}.parquet"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pq.write_table(table, path)
+        for cam in SIM_CAMERAS:
+            video = output_dir / "videos" / chunk / image_key(cam) / f"episode_{index:06d}.mp4"
+            video.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(item["videos"][cam], video)
+        all_states.append(states)
+        all_actions.append(actions)
+        all_times.append(columns["timestamp"])
+        episodes.append({"episode_index": index, "tasks": [TASK_TEXT], "length": n})
+        if samples:
+            stats = {"observation.state": _column_stats(states), "action": _column_stats(actions),
+                     **{key: _scalar_stats(value) for key, value in columns.items()}}
+            for value in stats.values():
+                value["count"] = [n]
+            stats.update({image_key(cam): _image_stats(images) for cam, images in samples.items()})
+            episode_stats.append({"episode_index": index, "stats": stats})
+        total += n
+
+    vector = {"dtype": "float32", "shape": [26], "names": list(JOINT_NAMES)}
+    video_feature = {
+        "dtype": "video", "shape": [HEIGHT, WIDTH, 3], "names": ["height", "width", "channels"],
+        "info": {"video.height": HEIGHT, "video.width": WIDTH, "video.codec": "h264", "video.pix_fmt": "yuv420p",
+                 "video.is_depth_map": False, "video.fps": FPS, "video.channels": 3, "has_audio": False},
+    }
+    features = {
+        "observation.state": vector, "action": dict(vector),
+        **{image_key(cam): video_feature for cam in SIM_CAMERAS},
+        "timestamp": {"dtype": "float32", "shape": [1], "names": None},
+        **{key: {"dtype": "int64", "shape": [1], "names": None}
+           for key in ("frame_index", "episode_index", "index", "task_index")},
+    }
+    write_json(meta / "info.json", {
+        "codebase_version": "v2.1", "robot_type": "kuavo_4_pro", "total_episodes": len(items),
+        "total_frames": total, "total_tasks": 1, "chunks_size": CHUNK_SIZE, "fps": FPS,
+        "splits": {"train": f"0:{len(items)}"},
+        "data_path": "data/chunk-{episode_chunk:03d}/episode_{episode_index:06d}.parquet",
+        "video_path": "videos/chunk-{episode_chunk:03d}/{video_key}/episode_{episode_index:06d}.mp4",
+        "features": features, "total_chunks": (len(items) - 1) // CHUNK_SIZE + 1,
+        "total_videos": len(items) * len(SIM_CAMERAS),
+    })
+    spans = {name: {"start": start, "end": end} for name, (start, end) in PARTS.items()}
+    write_json(meta / "modality.json", {
+        "state": spans, "action": spans,
+        "video": {cam: {"original_key": image_key(cam)} for cam in SIM_CAMERAS},
+        "annotation": {LANGUAGE_KEY: {"original_key": "task_index"}},
+    })
+    write_json(meta / "stats.json", {
+        "observation.state": _column_stats(np.concatenate(all_states)),
+        "action": _column_stats(np.concatenate(all_actions)),
+        "timestamp": _scalar_stats(np.concatenate(all_times)),
+    })
+    for name, rows in (("tasks", [{"task_index": 0, "task": TASK_TEXT}]), ("episodes", episodes),
+                       ("episodes_stats", episode_stats)):
+        if rows:
+            (meta / f"{name}.jsonl").write_text(
+                "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+    write_json(meta / "kuavo_source.json", provenance)
+    validate_dataset(output_dir)
+
+
+def write_v3(source: Path, destination: Path) -> None:
+    """由上面写出的 v2.1 生成 LeRobot v3，供 SmolVLA 使用。视频只拼接，不重新编码。"""
+    from lerobot.datasets.v30.convert_dataset_v21_to_v30 import convert_dataset
+
+    with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".v3-") as work:
+        copy = Path(work) / "dataset"
+        shutil.copytree(source, copy)
+        # 每回合一个文件，与真机数据集和网页回放的读取方式一致。
+        convert_dataset(copy.name, root=work, push_to_hub=False, video_file_size_in_mb=1e-6)
+        shutil.copy2(source / "meta" / "kuavo_source.json", copy / "meta")
+        copy.rename(destination)
+
+
 def export_sim_groot_v21(
     robot_xml: Path,
     hand_xml: Path,
@@ -132,18 +240,9 @@ def export_sim_groot_v21(
     max_attempts: int = 32,
     workers: int = 1,
 ) -> dict:
-    import shutil
-
     code = program_path.read_text(encoding="utf-8")
     code_sha = sha256(code.encode("utf-8")).hexdigest()
-    output_dir.mkdir(parents=True, exist_ok=True)
-    (output_dir / "meta").mkdir(parents=True, exist_ok=True)
-    (output_dir / "data" / "chunk-000").mkdir(parents=True, exist_ok=True)
-
-    all_states: list[np.ndarray] = []
-    all_actions: list[np.ndarray] = []
-    all_timestamps: list[float] = []
-    episodes_meta: list[dict] = []
+    items: list[dict] = []
     rollout_log: list[dict] = []
 
     global_index = 0
@@ -169,41 +268,9 @@ def export_sim_groot_v21(
         if ep_idx >= num_episodes or side_counts[need_side] >= side_cap:
             return
 
-        data = np.load(res["npz_path"])
-        states = data["states"].astype(np.float32)
-        actions = data["actions"].astype(np.float32)
-        n = int(states.shape[0])
-        timestamps = np.array([i / float(FPS) for i in range(n)], dtype=np.float32)
-        frame_indices = np.arange(n, dtype=np.int64)
-        episode_indices = np.full(n, ep_idx, dtype=np.int64)
-        indices = np.arange(global_index, global_index + n, dtype=np.int64)
-        task_indices = np.zeros(n, dtype=np.int64)
-
-        table = pa.table({
-            "observation.state": pa.FixedSizeListArray.from_arrays(pa.array(states.reshape(-1), type=pa.float32()), 26),
-            "action": pa.FixedSizeListArray.from_arrays(pa.array(actions.reshape(-1), type=pa.float32()), 26),
-            "timestamp": pa.array(timestamps, type=pa.float32()),
-            "frame_index": pa.array(frame_indices, type=pa.int64()),
-            "episode_index": pa.array(episode_indices, type=pa.int64()),
-            "index": pa.array(indices, type=pa.int64()),
-            "task_index": pa.array(task_indices, type=pa.int64()),
-        })
-        pq.write_table(table, output_dir / "data" / "chunk-000" / f"episode_{ep_idx:06d}.parquet")
-
-        for cam_name in SIM_CAMERAS:
-            key = image_key(cam_name)
-            vpath = output_dir / "videos" / "chunk-000" / key / f"episode_{ep_idx:06d}.mp4"
-            vpath.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(res["video_paths"][cam_name], vpath)
-
-        all_states.append(states)
-        all_actions.append(actions)
-        all_timestamps.extend(timestamps.tolist())
-        episodes_meta.append({
-            "episode_index": ep_idx,
-            "tasks": [TASK_TEXT],
-            "length": n,
-        })
+        with np.load(res["npz_path"]) as data:
+            n = len(data["states"])
+        items.append({"npz": res["npz_path"], "videos": res["video_paths"]})
         side_counts[need_side] += 1
         global_index += n
         print(
@@ -243,93 +310,20 @@ def export_sim_groot_v21(
                     for res in pool.map(_rollout_one_worker, tasks):
                         _accept_result(res)
 
-    if ep_idx == 0:
-        raise RuntimeError("没有任何仿真轨迹通过物理验收，无法导出数据集")
-
-    cat_states = np.concatenate(all_states, axis=0)
-    cat_actions = np.concatenate(all_actions, axis=0)
-    cat_ts = np.array(all_timestamps, dtype=np.float32)
-
-    features = {
-        "observation.state": {"dtype": "float32", "shape": [26], "names": list(JOINT_NAMES)},
-        "action": {"dtype": "float32", "shape": [26], "names": list(JOINT_NAMES)},
-        **{
-            image_key(cam): {
-                "dtype": "video",
-                "shape": [HEIGHT, WIDTH, 3],
-                "names": ["height", "width", "channels"],
-                "info": {
-                    "video.height": HEIGHT,
-                    "video.width": WIDTH,
-                    "video.codec": "h264",
-                    "video.pix_fmt": "yuv420p",
-                    "video.is_depth_map": False,
-                    "video.fps": FPS,
-                    "video.channels": 3,
-                    "has_audio": False,
-                },
-            }
-            for cam in SIM_CAMERAS
-        },
-        "timestamp": {"dtype": "float32", "shape": [1], "names": None},
-        "frame_index": {"dtype": "int64", "shape": [1], "names": None},
-        "episode_index": {"dtype": "int64", "shape": [1], "names": None},
-        "index": {"dtype": "int64", "shape": [1], "names": None},
-        "task_index": {"dtype": "int64", "shape": [1], "names": None},
-    }
-    info = {
-        "codebase_version": "v2.1",
-        "robot_type": "kuavo_4_pro",
-        "total_episodes": ep_idx,
-        "total_frames": global_index,
-        "total_tasks": 1,
-        "chunks_size": 1000,
-        "fps": FPS,
-        "splits": {"train": f"0:{ep_idx}"},
-        "data_path": "data/chunk-{episode_chunk:03d}/episode_{episode_index:06d}.parquet",
-        "video_path": "videos/chunk-{episode_chunk:03d}/{video_key}/episode_{episode_index:06d}.mp4",
-        "features": features,
-        "total_chunks": 1,
-        "total_videos": ep_idx * len(SIM_CAMERAS),
-    }
-    modality = {
-        "state": {name: {"start": s, "end": e} for name, (s, e) in PARTS.items()},
-        "action": {name: {"start": s, "end": e} for name, (s, e) in PARTS.items()},
-        "video": {cam: {"original_key": image_key(cam)} for cam in SIM_CAMERAS},
-        "annotation": {LANGUAGE_KEY: {"original_key": "task_index"}},
-    }
-    stats = {
-        "observation.state": _column_stats(cat_states),
-        "action": _column_stats(cat_actions),
-        "timestamp": _scalar_stats(cat_ts),
-    }
-    meta = output_dir / "meta"
-    (meta / "info.json").write_text(json.dumps(info, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    (meta / "modality.json").write_text(json.dumps(modality, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    (meta / "stats.json").write_text(json.dumps(stats, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    (meta / "tasks.jsonl").write_text(
-        json.dumps({"task_index": 0, "task": TASK_TEXT}, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
-    (meta / "episodes.jsonl").write_text(
-        "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in episodes_meta),
-        encoding="utf-8",
-    )
-    provenance = {
-        "source": "aspire_mujoco_dual_arm_rollout",
-        "task": TASK_TEXT,
-        "program_path": str(program_path),
-        "program_sha256": code_sha,
-        "episodes_kept": ep_idx,
-        "attempts": attempt,
-        "side_counts": side_counts,
-        "total_frames": global_index,
-        "rollouts": rollout_log,
-    }
-    (meta / "kuavo_source.json").write_text(json.dumps(provenance, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-
-    # 用项目自带 GR00T 校验器做严格自检
-    validate_dataset(output_dir)
+        if ep_idx == 0:
+            raise RuntimeError("没有任何仿真轨迹通过物理验收，无法导出数据集")
+        provenance = {
+            "source": "aspire_mujoco_dual_arm_rollout",
+            "task": TASK_TEXT,
+            "program_path": str(program_path),
+            "program_sha256": code_sha,
+            "episodes_kept": ep_idx,
+            "attempts": attempt,
+            "side_counts": side_counts,
+            "total_frames": global_index,
+            "rollouts": rollout_log,
+        }
+        write_groot_v21(output_dir, items, provenance)
     return provenance
 
 

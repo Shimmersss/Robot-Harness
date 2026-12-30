@@ -164,6 +164,8 @@ def scene_spec(case: dict) -> SceneSpec:
     p = json.loads(SCENE_PROFILES[name].read_text(encoding="utf-8"))
     if "plane_in_base" in case:  # 机器人重新站位后，桌面平面以当次测量为准
         p["table"]["plane_in_base"] = [float(v) for v in case["plane_in_base"]]
+    for section, values in case.get("overrides", {}).items():  # 批量生成时在实测值附近随机变化
+        p[section].update(values)
     table, block, box = p["table"], p["block"], p["box"]
     normal = np.linalg.norm(table["plane_in_base"][:3])
     return SceneSpec(
@@ -729,6 +731,10 @@ def build_box_model_xml(
             condim="4",
         )
 
+    if "look" in case:
+        from pipeline.aspire.sim_appearance import apply_look
+
+        apply_look(robot, case["look"], scene)
     return robot, fingers_by_arm
 
 
