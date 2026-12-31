@@ -205,6 +205,10 @@ def seal(group):
     tmp.replace(pack)
     total = pack.stat().st_size
     sha = vault.stage(pack, Path("vault") / pack)
+    note("sealed", group=group, bytes=total)
+    # 收据是唯一的发布点，最后才写。它登记这一刻的完整日志副本，
+    # 之后更新 progress.jsonl 时中断，restore.py 可以用副本补齐。
+    log = vault.stage(Path("progress.jsonl"), Path("vault") / p.log_copy(group))
     receipt = pack.with_suffix(".json")
     p.write(
         receipt,
@@ -213,11 +217,11 @@ def seal(group):
             hashes=hashes,
             bytes=total,
             sha256=sha,
+            log=log,
             protocol=p.digest("inputs/protocol.json"),
         ),
     )
     vault.stage(receipt, Path("vault") / receipt)
-    note("sealed", group=group, bytes=total)
     vault.stage(Path("progress.jsonl"), Path("vault/progress.jsonl"))
 
 

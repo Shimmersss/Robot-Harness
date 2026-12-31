@@ -64,6 +64,13 @@ def key(arm, scene, condition, seed):
     return f"{arm}/s{scene:02d}/{condition}/{seed}"
 
 
+def log_copy(group):
+    """封包时随收据保存的日志副本。"""
+    if group not in set(pack_order()):
+        raise ValueError("评测包名有误")
+    return f"saved/{group}.progress.jsonl"
+
+
 def digest(path):
     with Path(path).open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
