@@ -91,6 +91,35 @@ def archived(root):
     return groups
 
 
+def final_rows(events):
+    """评测中途被杀后，整包会重跑并重新记一条 opening，此前该包的回合作废。"""
+    rows = []
+    for e in events:
+        if e["event"] == "opening":
+            rows = [r for r in rows if r["group"] != e["group"]]
+        elif e["event"] == "row":
+            rows.append(e)
+    return rows
+
+
+def pick_log(cloud, groups):
+    """通常用云端总日志。总日志比收据落后时，改用最后一份收据登记的副本。"""
+    log = cloud / "progress.jsonl"
+    if not groups:
+        return log
+    saved = log.read_bytes() if log.is_file() else b""
+    rows = final_rows(json.loads(v) for v in saved.splitlines())
+    if len(rows) >= sum(1 for g in groups for _ in p.group_keys(g)):
+        return log
+    sha = p.read(cloud / f"saved/{groups[-1]}.json").get("log")
+    p.require(sha is not None, "日志和已封存的批次不同，收据也没有登记日志副本")
+    copy = cloud / p.log_copy(groups[-1])
+    p.require(copy.is_file() and p.digest(copy) == sha, "日志副本缺失或摘要不符")
+    # 日志只会追加。总日志不是副本的开头，就说明来自另一次运行。
+    p.require(copy.read_bytes().startswith(saved), "日志副本与云端总日志不是同一份记录")
+    return copy
+
+
 def run(root, cloud):
     p.require(
         p.digest(root / "inputs/protocol.json")
@@ -116,9 +145,9 @@ def run(root, cloud):
         prefix == list(p.pack_order())[: len(prefix)] and len(prefix) * 40 >= len(base),
         "归档存在缺批，保留原记录",
     )
-    log = cloud / "progress.jsonl"
+    log = pick_log(cloud, prefix)
     events = [json.loads(v) for v in log.read_text().splitlines()]
-    rows = [x for x in events if x["event"] == "row"]
+    rows = final_rows(events)
     planned = [p.key(*tags) for g in prefix for tags in p.group_keys(g)]
     p.require(
         [x["key"] for x in rows] == planned and set(base) <= set(planned),
@@ -128,12 +157,15 @@ def run(root, cloud):
         events[0]["protocol"] == p.digest(root / "inputs/protocol.json"),
         "发现其他实验日志",
     )
-    if (root / "progress.jsonl").exists():
+    local = root / "progress.jsonl"
+    if local.exists():
+        # 同一台实例原地重启时，本地日志会比云端多出未封存的部分，保留不动。
         p.require(
-            p.digest(root / "progress.jsonl") == p.digest(log),
+            local.read_bytes().startswith(log.read_bytes()),
             "临时目录存在另一份进度，拒绝覆盖",
         )
-    vault.stage(log, root / "progress.jsonl")
+    else:
+        vault.stage(log, local)
     for name in prefix:
         raw[name] = recover_group(root, cloud, name)
         if (cloud / f"study/checks/{name}.json").is_file():
@@ -168,12 +200,14 @@ def run(root, cloud):
         rows=len(planned),
         log_sha256=p.digest(log),
     )
+    # 全部核对通过后才补齐云端总日志。
+    vault.stage(log, cloud / "progress.jsonl")
     target = root / "restored.json"
     p.write(target, info)
     if prefix:
         history = cloud / "resumes" / f"{len(planned):04d}"
         vault.stage(target, history / target.name)
-        vault.stage(root / "progress.jsonl", history / "progress.jsonl")
+        vault.stage(log, history / "progress.jsonl")
     print("跨实例恢复完成", len(planned), "录像清单", len(videos), flush=True)
 
 

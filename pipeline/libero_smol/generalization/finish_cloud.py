@@ -149,6 +149,45 @@ def summary(groups):
     print("原始成绩已保存", len(data), flush=True)
 
 
+def readback_alive():
+    try:
+        os.kill(int(Path("oldmovies.pid").read_text()), 0)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def check_old_movies(groups):
+    """旧录像由 continue_run.sh 在后台回读，交付前等它结束并逐条核对原片。"""
+    if not groups:
+        return
+    if not Path("oldmovies.pid").is_file() and not Path("oldmovies.exit").is_file():
+        # 首台实例原地重启时不经过 continue_run.sh，没有后台回读，在这里补做。
+        restore.fetch_movies(Path("."), CLOUD)
+        Path("oldmovies.exit").write_text("0\n")
+    # 先看进程再读退出码，避免把刚好结束的正常回读当成中断。
+    while True:
+        alive = readback_alive()
+        done = Path("oldmovies.exit")
+        code = done.read_text().strip() if done.is_file() else ""
+        if code:
+            break
+        p.require(alive, "旧录像回读中途退出")
+        time.sleep(3)
+    p.require(code == "0", "旧录像回读失败")
+    for group in groups:
+        p.require(
+            Path(f"saved/{group}.movies-ready").is_file(), group + " 旧录像未回读"
+        )
+        checks = p.read(f"saved/study-{group}.json")
+        for tags in p.group_keys(group):
+            name = f"movie/{p.key(*tags)}.mp4"
+            p.require(
+                Path(name).is_file() and p.digest(name) == checks["study/" + name],
+                name + " 旧录像缺失或摘要不符",
+            )
+
+
 def run():
     OUT.mkdir(exist_ok=True)
     WORK.mkdir(exist_ok=True)
@@ -207,6 +246,7 @@ def run():
             and p.read(CLOUD / "study/analysis.json")["n"] == event["trials"],
             "末版汇总缺失",
         )
+        check_old_movies([g for g in sealed if g in verified])
         p.write(
             "delivery.json",
             dict(

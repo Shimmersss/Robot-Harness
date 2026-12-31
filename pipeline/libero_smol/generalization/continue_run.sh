@@ -26,6 +26,7 @@ for name in ('evaluate.py','restore.py','finish_cloud.py','tally.py','continue_r
 print("恢复的回合数",info['rows'],"待补批次",len(list(p.pack_order()))-len(groups),flush=True)
 PY
 bash instance.sh start evaluate
+rm -f oldmovies.exit oldmovies.pid
 nohup bash -c 'python3 -Bu restore.py movies; echo $? > oldmovies.exit' >oldmovies.log 2>&1 </dev/null &
 echo "$!" > oldmovies.pid
 nohup bash -c 'env/bin/python -Bu tally.py; echo $? > tally.exit' > tally.log 2>&1 </dev/null &

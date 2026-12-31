@@ -84,6 +84,21 @@ class BlockFriction(unittest.TestCase):
             finally:
                 env.close()
 
+    def test_changing_it_again_starts_from_the_original_surfaces(self):
+        env = KuavoBoxEnv(ROBOT_XML, HAND_XML, real_cases()[0], real_dynamics=True)
+        try:
+            friction, block = env.model.geom_friction, env.block_geom
+            before = friction.copy()
+            env.set_block_friction(before[block, 0] * 0.4)
+            self.assertLess(friction[env.table_geom, 0], before[env.table_geom, 0])
+            env.set_block_friction(before[block, 0] * 0.8)
+            np.testing.assert_allclose(friction[:, 0], np.minimum(before[:, 0], before[block, 0] * 0.8))
+            env.reset()
+            env.set_block_friction(before[block, 0])
+            np.testing.assert_array_equal(friction, before)
+        finally:
+            env.close()
+
 
 @unittest.skipUnless(ASSETS, "缺少本机 Kuavo 模型")
 class Motion(unittest.TestCase):

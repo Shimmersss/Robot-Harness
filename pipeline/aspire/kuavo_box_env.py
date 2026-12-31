@@ -861,6 +861,7 @@ class KuavoBoxEnv:
         self._frame_seq = 0
         self._renderer: mujoco.Renderer | None = None
         self.initial_box_pos = np.zeros(3)
+        self.initial_friction = self.model.geom_friction[:, 0].copy()
         self.reset()
 
     def close(self):
@@ -872,9 +873,11 @@ class KuavoBoxEnv:
         """设定方块与手、桌面、纸盒之间的滑动摩擦系数。
 
         MuJoCo 取接触双方中较大的系数。只调低方块会被手指的 1.2 盖住，所以其余表面也压到不高于它。
+        因此调低时，手与桌面、纸盒与桌面等不涉及方块的接触也会变滑。
+        每次都从模型初始值算起，重复设置不会累积。
         """
         friction = self.model.geom_friction
-        friction[:, 0] = np.minimum(friction[:, 0], value)
+        friction[:, 0] = np.minimum(self.initial_friction, value)
         friction[self.block_geom, 0] = value
 
     def _mj_step(self):
