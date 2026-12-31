@@ -8,6 +8,7 @@ from bisect import bisect_left
 from collections import Counter
 from contextlib import ExitStack, contextmanager
 from decimal import Decimal, DecimalException
+from itertools import accumulate
 from operator import index as integer
 from statistics import median
 from types import SimpleNamespace
@@ -211,6 +212,26 @@ def _stamp_order(stamps):
     return {"duplicate": duplicate, "backward": backward}
 
 
+def _clock_jumped(headers, late):
+    """逐帧找时钟跳变，短片和首尾也能查到。
+
+    跳变时时标间隔突然多出（或少掉）一段，延迟下限从此同量降低（或升高）。
+    丢帧也会让间隔变大，但下限不变。拥堵改变延迟时，时标间隔照常。
+    """
+    steps = [b - a for a, b in zip(headers, headers[1:])]
+    if not steps:
+        return False
+    usual = median(steps)
+    before = accumulate(late, min)
+    after = list(accumulate(reversed(late), min))[-2::-1]
+    return any(
+        abs(step - usual) > CAMERA_TOLERANCE_NS
+        and abs(a - b) > CAMERA_TOLERANCE_NS
+        and abs((a - b) - (step - usual)) < CAMERA_TOLERANCE_NS
+        for step, a, b in zip(steps, before, after)
+    )
+
+
 def capture_stamps(headers, received):
     """按拍摄时标去掉单帧晚到，返回 (对齐时间, 说明)。时标不可靠时原样返回录包时间。
 
@@ -224,9 +245,9 @@ def capture_stamps(headers, received):
     shift = round(median(delays))
     late = [d - shift for d in delays]
     # 拥堵只会让延迟变大，各时段最快的一帧仍然稳定。时钟跳变或漂移才会移动这个下限。
-    starts = range(0, max(1, len(late) - CLOCK_WINDOW + 1), CLOCK_WINDOW)
+    starts = [*range(0, len(late) - CLOCK_WINDOW + 1, CLOCK_WINDOW), max(0, len(late) - CLOCK_WINDOW)]
     floors = [min(late[i:i + CLOCK_WINDOW]) for i in starts]
-    if max(floors) - min(floors) > CAMERA_TOLERANCE_NS:
+    if max(floors) - min(floors) > CAMERA_TOLERANCE_NS or _clock_jumped(headers, late):
         return received, {"source": "bag", "reason": "拍摄时标与录包时间偏差不稳定"}
     return [h + shift for h in headers], {
         "source": "header", "shift_ms": shift / 1e6, "late_max_ms": max(late) / 1e6,

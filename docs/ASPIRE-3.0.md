@@ -177,7 +177,7 @@ PYTHONPATH=.:.venv/aspire-upstream/src .venv/bin/python -m pipeline.aspire.low_t
 
 [left_pinch_skill.py](../pipeline/aspire/left_pinch_skill.py) 是真机自主任务使用的左手低桌技能，仿真里可以跑同一份代码。关节反馈会加入固定误差，复现近桌时推算高度偏高的现象，由左腕相机逐段修正。
 
-每段动作开始前会量左臂到机身外壳的距离（[torso_clearance.py](../pipeline/aspire/torso_clearance.py)），不到 20 mm 就不动，规划和执行时都查。原厂模型的机身外壳只用于显示，MuJoCo 的碰撞检查看不到它，所以要单独量。到盒口上方时手转约 23°，腕部两个关节一起动，肘部才能让开机身。
+每段动作开始前会量左臂到机身外壳的距离（[torso_clearance.py](../pipeline/aspire/torso_clearance.py)），不到 20 mm 就不动，规划和执行时都查。起步和最后回垂臂按下位机实测的起点查，起点离机身太近时不接管手臂，直接报错，要先把手臂摆回自然下垂。原厂模型的机身外壳只用于显示，MuJoCo 的碰撞检查看不到它，所以要单独量。到盒口上方时手转约 23°，腕部两个关节一起动，肘部才能让开机身。
 
 ```bash
 PYTHONPATH=.:.venv/aspire-upstream/src .venv/bin/python -m pipeline.aspire.left_pinch_sim

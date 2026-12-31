@@ -132,6 +132,49 @@ def test_unreliable_capture_stamps_fall_back_to_record_time():
         assert stamps is received and report["source"] == "bag" and report["reason"]
 
 
+@pytest.mark.parametrize("count,at", [(200, 160), (200, 195), (200, 5), (46, 30), (46, 2), (46, 44)])
+@pytest.mark.parametrize("jump_ms", [400, 80, -60])
+def test_clock_jump_is_found_in_short_clips_and_at_the_ends(count, at, jump_ms):
+    headers, received = (s[:count] for s in _late(40))
+    headers = [h + (jump_ms * MS if i >= at else 0) for i, h in enumerate(headers)]
+    stamps, report = capture_stamps(headers, received)
+    assert stamps is received and report["source"] == "bag"
+
+
+@pytest.mark.parametrize("late", [(0, 1, 2, 3, 4, 5), (40, 41, 42, 43, 44, 45)])
+@pytest.mark.parametrize("lost", [(), (20,), (20, 21, 22)])
+def test_late_or_lost_frames_are_not_mistaken_for_a_clock_jump(late, lost):
+    """首尾拥堵和相机丢帧同时出现，仍按拍摄时间配对。"""
+    headers, received = _late(40, late=late)
+    keep = [i for i in range(46) if i not in lost]
+    headers, received = [headers[i] for i in keep], [received[i] for i in keep]
+    stamps, report = capture_stamps(headers, received)
+    assert report["source"] == "header"
+    assert {s - h for s, h in zip(stamps, headers)} == {40 * MS}
+
+
+def test_jumped_wrist_clock_keeps_every_frame_paired():
+    """审查用例：短片里一路腕相机时钟前跳 400 ms，原来头部第 36 帧配到腕部第 30 帧且质检通过。"""
+    modules = _build_fake_rosbags_modules()
+    api = modules["rosbags.highlevel"]
+
+    class Reader(api.AnyReader):
+        def deserialize(self, raw, msgtype):
+            msg = super().deserialize(raw, msgtype)
+            if raw[0] in CAMERAS:
+                jump = 400 * MS if raw[0] == CAMERAS[1] and raw[1] >= 30 else 0
+                sec, ns = divmod(self.start_time + raw[1] * 66_666_667 + jump, 10**9)
+                msg.header = SimpleNamespace(stamp=SimpleNamespace(sec=sec, nanosec=ns))
+            return msg
+
+    api.AnyReader = Reader
+    result, frames = _read(modules)
+    _, original = _read(modules, camera_timing=False)
+    assert frames == original and len(frames) == 45
+    wrist = result["camera_timing"]["cameras"]["wrist_cam_l"]["capture_alignment"]
+    assert wrist == {"source": "bag", "reason": "拍摄时标与录包时间偏差不稳定"}
+
+
 def test_late_burst_leaves_no_sampling_gap():
     modules = _build_fake_rosbags_modules()
     api = modules["rosbags.highlevel"]

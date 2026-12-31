@@ -30,8 +30,9 @@ def _rotation(quat):
     return out.reshape(3, 3)
 
 
-def _sample(triangles, step, rng):
-    """按面积在三角面上取点，点距约 step。"""
+def _sample(triangles, step):
+    """按面积在三角面上取点，点距约 step。每个网格各用固定种子，结果与取点先后和缓存无关。"""
+    rng = np.random.default_rng(0)
     a, b, c = triangles.transpose(1, 0, 2)
     area = np.linalg.norm(np.cross(b - a, c - a), axis=1) / 2
     index = np.repeat(np.arange(len(a)), rng.poisson(area * 2 / step ** 2))
@@ -50,7 +51,7 @@ def _stl(path):
 
 class TorsoClearance:
     def __init__(self, model, mesh_dir: Path, torso_step=0.004, link_step=0.007):
-        self.model, self.rng = model, np.random.default_rng(0)
+        self.model = model
         self.base = model.body("base_link").id
         key = (str(mesh_dir), torso_step)
         if key not in _FIELDS:
@@ -92,12 +93,11 @@ class TorsoClearance:
             k = m.geom_dataid[g]
             points = m.mesh_vert[m.mesh_vertadr[k]:][:m.mesh_vertnum[k]]
             faces = m.mesh_face[m.mesh_faceadr[k]:][:m.mesh_facenum[k]]
-            clouds.append(_sample(points[faces].astype(float), step, self.rng) @ _rotation(m.geom_quat[g]).T
-                          + m.geom_pos[g])
+            clouds.append(_sample(points[faces].astype(float), step) @ _rotation(m.geom_quat[g]).T + m.geom_pos[g])
         return np.concatenate(clouds)
 
     def _parts(self, mesh_dir, parts, step):
-        return [_sample(_stl(Path(mesh_dir) / f"{name}.STL"), step, self.rng) @ _rotation(quat).T + pos
+        return [_sample(_stl(Path(mesh_dir) / f"{name}.STL"), step) @ _rotation(quat).T + pos
                 for name, (pos, quat) in parts.items()]
 
     def nearest(self, data):

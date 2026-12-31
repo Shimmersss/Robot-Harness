@@ -228,7 +228,7 @@ class PlanPort:
     def __init__(self, twin: Twin, block: Block):
         self.twin, self.block = twin, block
         self.q = np.array([0.16, 0.0, 0.0, -0.4, 0.0, 0.0, 0.0])
-        self.rest, self.hand_level = self.q.copy(), list(OPEN_HAND)
+        self.start, self.hand_level = self.q.copy(), list(OPEN_HAND)
         self.held = None
         self.steps: list[dict[str, Any]] = []
 
@@ -237,7 +237,7 @@ class PlanPort:
     def stop_requested(self): return False
 
     def move(self, name, joints, speed, **_):
-        goal = self.rest if joints is None else np.asarray(joints, float)
+        goal = self.start if joints is None else np.asarray(joints, float)
         for w in np.linspace(0, 1, max(2, int(np.ceil(np.abs(goal - self.q).max() / 0.03)) + 1))[1:]:
             hit = self.twin.collision(self.q + w * (goal - self.q), self.hand_level)
             need(hit is None, f"{name} 段会碰撞：{hit}")
@@ -266,7 +266,8 @@ class LeftPinchSkill:
         self.expected = np.r_[twin.table_xy(block_xy), twin.half_height]
         self.release = twin.table_xy(np.asarray(box_xy, float) + RELEASE_OFFSET)
         self.correct = correct  # 关掉后只按头部坐标走，供对照实验使用
-        self.q = np.zeros(7)
+        self.start = np.array(port.start, float)  # 接管前实测的左臂关节角，最后也回到这里
+        self.q = self.start.copy()
         self.yaw = 0.0
         self.stage, self.closed, self.near = "准备", False, False
         self.grasp_point = None  # 合拢时实测的捏合点，真正提起之后才有值
@@ -275,15 +276,17 @@ class LeftPinchSkill:
 
     # 基本动作
     def _move(self, name, joints, speed, *, tol=0.03, limit=CARRY_LIMIT, trim=True, wait=8.0):
-        if joints is not None:
-            joints = np.asarray(joints, float)
-            change = np.abs(joints - self.q)
-            if change[2] > 1e-6:
-                speed = min(speed, J3_SPEED * change.max() / change[2])
-            gap, link = self.twin.torso_gap(self.q, joints)
-            need(gap >= TORSO_GAP_M, f"{name} 段 {link} 离机身外壳只有 {gap * 1000:.0f} mm")
-            self.q = joints
-        self.port.move(name, joints, speed, tol=tol, limit=limit, trim=trim, wait=wait)
+        goal = self.start if joints is None else np.asarray(joints, float)
+        change = np.abs(goal - self.q)
+        if change[2] > 1e-6:
+            speed = min(speed, J3_SPEED * change.max() / change[2])
+        self._check_torso(name, goal)
+        self.q = goal
+        self.port.move(name, None if joints is None else goal, speed, tol=tol, limit=limit, trim=trim, wait=wait)
+
+    def _check_torso(self, name, goal):
+        gap, link = self.twin.torso_gap(self.q, goal)
+        need(gap >= TORSO_GAP_M, f"{name} 段 {link} 离机身外壳只有 {gap * 1000:.0f} mm")
 
     def _to(self, name, point, speed, *, free=5, yaw=None, **options):
         self._move(name, self.twin.solve(point, self.yaw if yaw is None else yaw, self.q, free), speed, **options)
@@ -446,6 +449,9 @@ class LeftPinchSkill:
     def run(self) -> dict[str, Any]:
         """正常返回时手臂已收回。MotionFault 会原样抛出，此时手臂停在原地。"""
         error = ""
+        # 起步和最后回垂臂走同一段，起点不合适就不接管手臂。
+        need(self.start.shape == (7,) and np.isfinite(self.start).all(), f"左臂起点无效 {self.start}")
+        self._check_torso("起步", SAFE_TRANSIT_QPOS["left"]["tuck_back"])
         self.port.begin()
         self._raise()
         try:

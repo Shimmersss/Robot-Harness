@@ -3,6 +3,7 @@
 import json
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import mujoco
 import numpy as np
@@ -11,6 +12,7 @@ from pipeline.aspire import left_pinch_skill as skill_module
 from pipeline.aspire.left_pinch_skill import (TORSO_GAP_M, Block, LeftPinchSkill, PlanPort, SkillStop, Twin,
                                               plan_left_pinch)
 from pipeline.aspire.paired_v3 import HAND_XML, ROBOT_XML
+from pipeline.aspire import torso_clearance
 from pipeline.aspire.torso_clearance import FAR_M
 
 SCENE = json.loads((Path(__file__).parent / "scene_left_760_cal1231.json").read_text(encoding="utf-8"))
@@ -50,6 +52,37 @@ class TorsoClearanceTest(unittest.TestCase):
         with self.assertRaisesRegex(SkillStop, "离机身外壳只有"):
             skill._move("carry", CLOSE_POSES[0], 0.1)
         self.assertEqual(port.steps, [])
+
+    def test_measured_start_near_the_torso_is_refused_before_taking_over(self):
+        # 下位机和关节限位都放行的起点，到第一个停点途中离外壳不到 10 mm。从全零算则有 60 mm。
+        start = np.array([0.22, -0.26, 0.15, -0.59, 0.10, 0.34, -0.05])
+        twin = self.twin((0.50, 0.30))
+        port = PlanPort(twin, Block(np.zeros(3), 0.0, np.full(2, 48.6)))
+        port.start = start
+        port.begin = lambda: self.fail("起点不合适时不应接管手臂")
+        with self.assertRaisesRegex(SkillStop, "起步.*离机身外壳只有"):
+            LeftPinchSkill(twin, port, "orange", (0.50, 0.30), BOX).run()
+        self.assertEqual(port.steps, [])
+
+    def test_return_to_the_measured_start_is_checked(self):
+        twin = self.twin((0.50, 0.30))
+        port = PlanPort(twin, Block(np.zeros(3), 0.0, np.full(2, 48.6)))
+        port.start = np.array([0.22, -0.26, 0.15, -0.59, 0.10, 0.34, -0.05])
+        skill = LeftPinchSkill(twin, port, "orange", (0.50, 0.30), BOX)
+        skill.q = np.array(skill_module.SAFE_TRANSIT_QPOS["left"]["tuck_back"])
+        with self.assertRaisesRegex(SkillStop, "rest.*离机身外壳只有"):
+            skill._move("rest", None, 0.15)
+        self.assertEqual(port.steps, [])
+
+    def test_result_does_not_depend_on_the_cached_torso(self):
+        # 审查时这一段首次算 20.04 mm 放行，命中缓存后算 19.28 mm 拒绝。
+        goal = np.array([-0.484, -0.2906, -0.193, -1.105, -1.548, 0.07, 0.0])
+        start = goal + [0, 0.04, 0, 0, 0, 0, 0]
+        with mock.patch.dict(torso_clearance._FIELDS, clear=True):
+            cold, warm = self.twin((0.50, 0.30)), self.twin((0.50, 0.30))
+        self.assertEqual(cold.torso_gap(start, goal), warm.torso_gap(start, goal))
+        for body, points in cold.torso.links.items():
+            np.testing.assert_array_equal(points, warm.torso.links[body])
 
     def test_whole_route_keeps_away_from_the_torso(self):
         for block, yaw in (((0.457, 0.263), 35), ((0.56, 0.235), 0), ((0.475, 0.33), -35)):
