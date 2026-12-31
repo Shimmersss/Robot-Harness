@@ -27,7 +27,7 @@ class SshPort:
         boot = ("import sys;n=int(sys.stdin.buffer.readline());s=sys.stdin.buffer.read(n);"
                 "exec(compile(s,'left_arm_server','exec'))")
         remote = "bash -c " + shlex.quote(f"{ros_setup} && exec python3 -B -u -c {shlex.quote(boot)}")
-        self.goal, self.levels, self.shots, self.count = np.zeros(7), [0] * 6, [], 0
+        self.levels, self.shots, self.count = [0] * 6, [], 0
         self.log = (self.out / "session.log").open("a", encoding="utf-8", buffering=1)
         self.process = subprocess.Popen([*ssh_cmd, remote], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT, env=env)
@@ -37,7 +37,8 @@ class SshPort:
             raw = source.encode()
             self.process.stdin.write(b"%d\n" % len(raw) + raw)
             self.process.stdin.flush()
-            self._wait(25)
+            self.start = np.array(self._wait(25)["start"], float)  # 下位机实测的左臂起点
+            self.goal = self.start.copy()
         except BaseException:
             self.close()
             raise
@@ -85,11 +86,10 @@ class SshPort:
 
     def move(self, name, joints, speed, *, tol, limit, trim, wait):
         goal = None if joints is None else [float(v) for v in joints]
-        # 回垂臂时目标由下位机给出，按最长行程估时间。
-        distance = 2.5 if goal is None else float(np.abs(np.array(goal) - self.goal).max())
+        distance = float(np.abs((self.start if goal is None else np.array(goal)) - self.goal).max())
         self._call(distance / speed + wait + 10, op="arm", name=name, q=goal, speed=float(speed), tol=tol,
                    limit=list(limit), trim=bool(trim), wait=wait)
-        self.goal = np.zeros(7) if goal is None else np.array(goal)
+        self.goal = self.start.copy() if goal is None else np.array(goal)
 
     def hand(self, levels, *, rate=40, wait=0.6, must=None):
         self.levels = list(levels)

@@ -30,7 +30,8 @@ class SimPort:
         # 仿真只有一盏顶灯，手的影子会把方块顶面压到近黑，真机画面没有这种情况。
         env.model.light_castshadow[:] = 0
         self.rest = REST.copy()
-        self.command = REST + self.error
+        self.start = REST + self.error  # 技能看到的起点和反馈一样带误差
+        self.command = self.start.copy()
         env.data.qpos[env.arm_qpos["left"]] = REST
         env.data.ctrl[env.arm_ctrl["left"]] = REST
         env.real_left.reset()

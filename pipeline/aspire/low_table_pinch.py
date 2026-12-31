@@ -73,6 +73,7 @@ class PinchKinematics:
         self.env, self.model, self.data = env, env.model, mujoco.MjData(env.model)
         self.index = env.arm_qpos["left"]
         self.low, self.high = env.arm_limits["left"]
+        self.sway = None  # 捏合点由真机关节角算出，这一步不计机身移动
         scene = env.scene
         points, rotations = [], []
         for item in scene.profile["real_grasps"]["items"]:
@@ -85,20 +86,28 @@ class PinchKinematics:
         self.palm_down = Rotation.from_matrix(rotations).mean()
         self.grasp_arm = np.mean([i["arm_before_rad"] for i in scene.profile["real_grasps"]["items"]], axis=0)
         # 抓取时后三个关节固定在真机用过的值，只留肩和肘。
-        self.wrist = np.array([round(self.grasp_arm[4], 2), 0.0, 0.0])
+        self.wrist = np.round(self.grasp_arm[4:], 2) + 0.0  # 末两轴的读数是 0，用标定后的真实角时不是
+        self.sway = env.sway
 
     def _tcp(self, joints):
         self.data.qpos[self.index] = joints
         mujoco.mj_kinematics(self.model, self.data)
         site = self.data.site(TCP_SITES["left"])
-        return site.xpos.copy(), site.xmat.reshape(3, 3).copy()
+        point, rotation = site.xpos.copy(), site.xmat.reshape(3, 3).copy()
+        if self.sway is None:
+            return point, rotation
+        mujoco.mj_comPos(self.model, self.data)
+        return self.sway.carry_along(self.data, point, rotation)
 
     def point(self, joints) -> np.ndarray:
         tcp, rotation = self._tcp(joints)
         return tcp + rotation @ self.pinch_in_tcp
 
-    def solve(self, target_world, yaw, seed, free=4, position_weight=20.0):
-        """返回关节角和捏合点误差。free 是放开的关节数：抓取段 4，其余 5 或 7，剩下的保持抓取时的值。"""
+    def solve(self, target_world, yaw, seed, free=4, position_weight=20.0, extra=None):
+        """返回关节角和捏合点误差。free 是放开的关节数：抓取段 4，其余 5 或 7，剩下的保持抓取时的值。
+
+        extra 由关节角给出附加残差，例如离机身太近的惩罚。
+        """
         goal = Rotation.from_euler("z", yaw) * self.palm_down
         seed = np.asarray(seed, float)
         fixed = np.r_[np.zeros(4), self.wrist][free:]
@@ -110,7 +119,8 @@ class PinchKinematics:
             tcp, rotation = self._tcp(joints(x))
             turn = (goal.inv() * Rotation.from_matrix(rotation)).as_rotvec()
             position = (tcp + rotation @ self.pinch_in_tcp - target_world) * position_weight
-            return np.r_[position, 0.1 * turn, 0.01 * (x - seed[:free])]
+            more = [] if extra is None else [extra(joints(x))]
+            return np.r_[position, 0.1 * turn, 0.01 * (x - seed[:free]), more]
 
         low, high = self.low[:free] + 1e-3, self.high[:free] - 1e-3
         found = least_squares(residual, np.clip(seed[:free], low, high), bounds=(low, high), max_nfev=80)

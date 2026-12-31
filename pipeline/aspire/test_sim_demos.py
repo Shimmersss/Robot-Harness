@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import mujoco
 import numpy as np
 
 from pipeline.aspire.kuavo_box_env import KuavoBoxEnv, real_cases
@@ -28,6 +29,9 @@ def replay(row):
         data.qpos[env.arm_qpos["left"]] = states[0, :7] - np.array(ep["joint_error"])
         data.qpos[env.arm_qpos["right"]] = data.ctrl[env.arm_ctrl["right"]] = RIGHT_REST
         left.reset()
+        env.sway.reset()
+        mujoco.mj_forward(env.model, data)
+        env.sway.start()
         dt = env.model.opt.timestep
         env.arms_moved.add("left")
         for step in range(round(len(actions) / FPS / dt)):
