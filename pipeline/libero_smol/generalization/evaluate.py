@@ -14,6 +14,7 @@ import torch
 import actors
 import field
 import protocol as p
+import restore
 import sft
 import vault
 
@@ -216,30 +217,37 @@ def seal(group):
         ),
     )
     vault.stage(receipt, Path("vault") / receipt)
-    vault.stage(Path("progress.jsonl"), Path("vault/progress.jsonl"))
     note("sealed", group=group, bytes=total)
+    vault.stage(Path("progress.jsonl"), Path("vault/progress.jsonl"))
 
 
 def resume(group):
-    proof = Path("vault/saved") / (group + ".json")
-    if not proof.is_file():
+    receipt = Path("saved") / (group + ".json")
+    saved = Path("vault") / receipt
+    if not saved.is_file():
         return False
-    record = p.read(proof)
-    file = proof.with_suffix(".tar")
-    p.require(
-        record["protocol"] == p.digest("inputs/protocol.json")
-        and record["phase"] == group,
-        "已归档阶段与本次方案不符",
-    )
-    for f in (file, proof):
-        vault.stage(f, Path("saved") / f.name)
-    p.require(p.digest(Path("saved") / file.name) == record["sha256"], "已归档阶段损坏")
+    plan = p.read("restored.json") if Path("restored.json").exists() else {}
+    if group in plan.get("raw", {}):
+        p.require(
+            p.digest(receipt) == p.digest(saved) == plan["raw"][group]
+            and p.digest(receipt.with_suffix(".tar")) == p.read(receipt)["sha256"],
+            "已验收的旧批次发生变化",
+        )
+    else:
+        restore.recover_group(Path("."), Path("vault"), group)
     note("restored", group=group)
     return True
 
 
 def run(phase):
     plan, scenes, ref, stats = task_assets()
+    if (
+        phase == "evaluate"
+        and (Path("vault/saved") / (next(p.pack_order()) + ".json")).is_file()
+    ):
+        if not Path("restored.json").is_file():
+            restore.run(Path("."), Path("vault"))
+        p.require(bool(restore.archived(Path("."))), "已有批次尚未恢复")
     note(
         "start",
         phase=phase,

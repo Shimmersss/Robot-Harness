@@ -8,12 +8,13 @@ import sys
 
 from finish_cloud import summary, stage
 import protocol as p
+import restore
 
 
 def run():
     Path("study").mkdir(exist_ok=True)
-    groups = []
-    for name in p.pack_order():
+    groups = restore.archived(Path("."))
+    for name in list(p.pack_order())[len(groups) :]:
         loc = Path("saved") / (name + ".json")
         while not (Path("vault") / loc).is_file():
             if Path("evaluate.exit").is_file():
