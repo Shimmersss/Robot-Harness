@@ -2,14 +2,13 @@
 
 动作由仿真真值规划，全程连续，只在合拢和松手时停。真机左臂有 0.2–0.8 秒的滞后，这里按实测参数
 提前下发指令，让手实际走过规划的路线，速度也限制在真机跟得上的范围。每回合随机变化位置、站位、
-相机、关节读数误差、接触参数和画面。没成功或碰到桌面、盒壁的回合不导出。
+伸手时的机身移动、相机、关节读数误差、接触参数和画面。没成功或碰到桌面、盒壁的回合不导出。
 
     PYTHONPATH=.:.venv/aspire-upstream/src .venv/bin/python -m pipeline.aspire.sim_demos --episodes 20 --name 试跑
 """
 
 import argparse
 import json
-import shutil
 import tempfile
 import time
 from collections import Counter
@@ -23,6 +22,7 @@ from scipy.ndimage import gaussian_filter1d
 from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 
+from pipeline.aspire.body_sway import sample_sway
 from pipeline.aspire.export_sim_lerobot import TASK_TEXT, write_groot_v21, write_v3
 from pipeline.aspire.kuavo_box_env import (HEAD_CAMERA, HEIGHT, LEFT_WRIST_CAMERA, RIGHT_WRIST_CAMERA, SIM_CAMERAS, WIDTH,
                                             KuavoBoxEnv, scene_spec)
@@ -46,7 +46,13 @@ RIGHT_REST = np.array([0.147, -0.012, 0.028, -0.41, 0.0, 0.0, 0.0])  # 真机垂
 ABOVE_ARM = np.array([-0.80, -0.05, -0.66, -0.84, -0.99, 0.0, 0.0])
 DROP_ARM = np.array([-0.90, -0.08, -0.81, -0.62, -0.82, 0.0, 0.0])
 AWAY_ARM = np.array([-0.53, 0.38, -0.61, -1.44, -0.85, 0.0, 0.0])
+RELEASE_PULL_M = (0.0, 0.006, 0.012, 0.018, 0.024)
 JOINT_ERROR = np.array([-0.020, 0, 0, -0.008, 0, 0, 0])  # 近桌推算偏高约 13 mm 时的读数误差
+
+
+def _keep(new, old):
+    """old 总要先算，随机数的消耗顺序才不变。"""
+    return old if new is None else new
 
 
 def _jitter_pose(matrix, rng, shift_m, turn_deg):
@@ -62,10 +68,43 @@ def _mirror_left_camera(matrix):
     return np.c_[flip @ pose[:, :3] @ flip, flip @ pose[:, 3]].tolist()
 
 
-def sample_episode(seed: int) -> dict:
-    """一回合的全部随机量。以 2026-12-30 的实测值为中心，小范围变化。"""
+def _sample_stance(rng, base) -> tuple[dict, dict, np.ndarray, np.ndarray]:
+    """机器人每次站的位置不同。返回桌子、纸盒的参数，以及基座系里纸盒和方块的位置。
+
+    范围覆盖两天的实测：桌沿 36.3–41.8 cm，桌子朝向 7.7° 和 −1.9°。桌面相对机身的倾斜和高度按
+    2026-12-31 标定后的头部外参换算，范围写在场景配置里。桌沿再远，左臂就够不到桌上足够大的区域。
+    """
+    edge, yaw = float(rng.uniform(0.335, 0.44)), float(rng.uniform(-6.0, 12.0))
+    stance = base["calibration"]["stance"]
+    normal = np.array([rng.uniform(*stance["tilt_x"]), rng.normal(*stance["tilt_y"]), 1.0])
+    normal /= np.linalg.norm(normal)
+    table = {"plane_in_base": [*normal.tolist(), float(rng.uniform(*stance["down_m"]))], "near_edge_x_m": edge, "yaw_deg": yaw}
+    c, s = np.cos(np.radians(yaw)), np.sin(np.radians(yaw))
+    half_width = base["table"]["half_size_m"][1]
+
+    def draw(low, high, margin):
+        """只取整个物体都在桌面上的位置。"""
+        for _ in range(1000):
+            x, y = rng.uniform(low, high)
+            if c * x + s * y >= edge + margin and abs(c * y - s * x) <= half_width - margin:
+                return np.array([x, y])
+        raise ValueError("桌面上没有够得到的位置")
+
+    center = np.array(base["box"]["center_xy_base_m"])
+    return table, {"yaw_deg": yaw + float(rng.normal(0, 4))}, draw(center - 0.025, center + 0.025, 0.13), \
+        draw([0.455, 0.20], [0.545, 0.50], 0.045)
+
+
+def sample_episode(seed: int, wide_stance: bool = True) -> dict:
+    """一回合的全部随机量，以实测值为中心。
+
+    wide_stance=True 使用 2026-12-31 的左臂标定和加宽的站位。
+    wide_stance=False 是那之前的标定和范围，机身不动，用来复现那时的数据和评测场景。
+    两种情况下其余随机量相同。
+    """
     rng = np.random.default_rng(seed)
-    base = scene_spec({"profile": "left_760"}).profile
+    profile = "left_760_cal1231" if wide_stance else "left_760"
+    base = scene_spec({"profile": profile}).profile
     a, b, c, d = base["table"]["plane_in_base"]
     normal = np.array([a, b, c]) + [*np.tan(np.radians(rng.normal(0, 0.4, 2))), 0]
     normal /= np.linalg.norm(normal)
@@ -82,23 +121,34 @@ def sample_episode(seed: int) -> dict:
         "left_wrist_camera": {"optical_in_l7": _jitter_pose(wrist["optical_in_l7"], rng, 0.003, 0.8),
                               "focal_px": wrist["focal_px"] * float(rng.normal(1, 0.008))},
     }
-    case = {"id": f"sim-left-{seed:06d}", "profile": "left_760", "expected_arm": "left", "overrides": overrides,
+    if wide_stance:
+        stance_rng = np.random.default_rng([seed, 2])
+        table, box, box_at, block_at = _sample_stance(stance_rng, base)
+        overrides["table"], overrides["box"] = table, overrides["box"] | box
+    case = {"id": f"sim-left-{seed:06d}", "profile": profile, "expected_arm": "left", "overrides": overrides,
             "look": sample_look(rng)}
     scene = scene_spec(case)
     box_base = np.array(base["box"]["center_xy_base_m"]) + rng.uniform(-0.02, 0.02, 2)
     case.update(block_xy=scene.world_xy(rng.uniform(0.455, 0.535), rng.uniform(0.20, 0.50)),
                 block_yaw_deg=float(rng.uniform(-35, 35)), box_xy=scene.world_xy(*box_base))
+    if wide_stance:
+        box_base = box_at
+        case.update(block_xy=scene.world_xy(*block_at), box_xy=scene.world_xy(*box_at), body_sway=sample_sway(stance_rng))
+    offset, joint_error = np.zeros(7), None
+    if wide_stance:  # 规划和物理都用真实关节角，读数和指令再减去标定出的偏差
+        offset = np.array(base["calibration"]["reading_to_true_rad"])
+        joint_error = (-offset + stance_rng.normal(0, base["calibration"]["reading_spread_rad"])).tolist()
     wobble = np.cos(rng.uniform(0, np.pi)), rng.normal(0, 1, 2)
     return {
         "seed": seed, "case": case,
-        "start_arm": (CENTER_ARM + rng.normal(0, 0.05, 7) * [1, 1, 1, 1, 1, 0.6, 0.6]).tolist(),
+        "start_arm": (CENTER_ARM + rng.normal(0, 0.05, 7) * [1, 1, 1, 1, 1, 0.6, 0.6] + offset).tolist(),
         "hover_shift_m": [float(rng.normal(0, 0.007)), float(rng.normal(0, 0.010)), float(rng.uniform(-0.008, 0.015))],
         "grasp_shift_m": [float(v) for v in np.clip(wobble[1] * 0.0015, -0.003, 0.003)],
         "release_base": (box_base + RELEASE_OFFSET + rng.uniform(-0.012, 0.012, 2)).tolist(),
         "carry_m": CARRY_M + float(rng.uniform(-0.01, 0.02)),
         "pace": float(rng.uniform(0.8, 1.05)),
-        # 近桌偏差的来源还没分清，读数误差的大小和方向都放宽。
-        "joint_error": (JOINT_ERROR * rng.uniform(-0.4, 1.5) + rng.normal(0, 0.003, 7)).tolist(),
+        # 旧标定下近桌偏差的来源没分清，读数误差的大小和方向都放宽。
+        "joint_error": _keep(joint_error, (JOINT_ERROR * rng.uniform(-0.4, 1.5) + rng.normal(0, 0.003, 7)).tolist()),
         "friction": float(rng.uniform(0.8, 1.3)),
         # 单关节实测的滞后偏大：2026-12-07 遥操示范拟合出的第 2–4 关节只有它的 55–75%，静止偏差也不同。
         "lag": [float(rng.uniform(0.5, 1.15)), float(rng.uniform(0.85, 1.15))],
@@ -128,9 +178,11 @@ class Planner:
         return q
 
     def _near(self, point, posture):
-        """搬运段：捏合点到位即可，关节角尽量靠近参考姿势，末两轴保持 0。"""
+        """搬运段：捏合点到位即可，关节角尽量靠近参考姿势，末两轴保持抓取时的值。"""
         goal = point + [0, 0, self.scene.table_height]
-        arm = lambda x: np.r_[x, 0.0, 0.0]
+        def arm(x):
+            return np.r_[x, self.kin.wrist[1:]]
+
         found = least_squares(lambda x: np.r_[60 * (self.kin.point(arm(x)) - goal), 0.2 * (x - posture[:5])],
                               posture[:5], bounds=(self.kin.low[:5] + 0.02, self.kin.high[:5] - 0.02), max_nfev=80)
         self.worst_m = max(self.worst_m, float(np.linalg.norm(self.kin.point(arm(found.x)) - goal)))
@@ -187,13 +239,20 @@ class Planner:
         return self._timed(joints, least)
 
     def carry(self):
-        release = np.array([*self.scene.world_xy(*self.ep["release_base"]), 0.0])
         start = self.kin.point(self.last) - [0, 0, self.scene.table_height]
         height = self.ep["carry_m"]
         rows, least = self._line(self.last, start, start + [0, 0, 0.04], 0.05)
         joints = [self.last, *rows]
-        self.above = self._near(release + [0, 0, height], ABOVE_ARM)
-        self.last = self._near(release + [0, 0, RELEASE_M], DROP_ARM)
+        # 机身后移时原定松手点可能差一点够不到，就在盒内往机器人一侧收，方块离近侧盒壁仍有余量。
+        before = self.worst_m
+        for pull in RELEASE_PULL_M if self.env.sway is not None else (0.0,):
+            self.worst_m = before
+            release = np.array([*self.scene.world_xy(*self.ep["release_base"] - np.array([pull, 0.0])), 0.0])
+            self.above = self._near(release + [0, 0, height], ABOVE_ARM)
+            self.last = self._near(release + [0, 0, RELEASE_M], DROP_ARM)
+            if self.worst_m <= 0.004:
+                break
+        self.pull_m = pull
         # 先升到盒沿以上再横移。
         lifted = self._near(np.r_[start[:2], height - 0.02], rows[-1] + 0.15 * (self.above - rows[-1]))
         joints, more = self._through(joints, [lifted, self.above, self.last])
@@ -256,11 +315,74 @@ def lead_commands(path, delays, tau, band, bias):
                      for j, delay in enumerate(delays)], 1)
 
 
+def configure_scene(env, ep):
+    """示范与策略评测共用腕部视角、摩擦和左侧动力学。每个新场景只调用一次。"""
+    model = env.model
+    right_cam = model.cam(RIGHT_WRIST_CAMERA)
+    pose = np.array(_mirror_left_camera(env.scene.profile["left_wrist_camera"]["optical_in_l7"]))
+    right_cam.pos[:] = pose[:, 3]
+    right_cam.quat[:] = Rotation.from_matrix(pose[:, :3] @ np.diag([1, -1, -1])).as_quat(scalar_first=True)
+    right_cam.fovy[:] = model.cam(LEFT_WRIST_CAMERA).fovy
+    env.set_block_friction(model.geom_friction[env.block_geom, 0] * ep["friction"])
+    apply_dynamics(env.real_left, ep)
+
+
+def settle_scene(env, arm, command, levels):
+    """按示范约定固定右侧，左侧在正式记录前稳定半秒。"""
+    data = env.data
+    data.qpos[env.arm_qpos["left"]] = arm
+    data.ctrl[env.arm_ctrl["left"]] = command
+    data.qpos[env.arm_qpos["right"]] = data.ctrl[env.arm_ctrl["right"]] = RIGHT_REST
+    zero = env._finger_targets_from_cmd6("right", [0.0] * 6)
+    data.qpos[env.finger_qpos["right"]] = data.ctrl[env.finger_ctrl["right"]] = zero
+    start = env._finger_targets_from_cmd6("left", levels)
+    data.qpos[env.finger_qpos["left"]] = data.ctrl[env.finger_ctrl["left"]] = start
+    data.qvel[:] = 0
+    env.real_left.reset()
+    if env.sway is not None:
+        env.sway.reset()
+        mujoco.mj_forward(env.model, data)
+    for _ in range(round(0.5 / env.model.opt.timestep)):
+        env._mj_step()
+    env.arms_moved.add("left")
+    if env.sway is not None:
+        env.sway.start()
+
+
+def read_state(env, error):
+    """以训练时的物理左右顺序读关节和手指，关节读数包含本回合的零点偏差。"""
+    q = env.data.qpos
+    fingers = env._finger_reading("left", q[env.finger_qpos["left"]])
+    return np.r_[q[env.arm_qpos["left"]] + error, np.clip(np.rint(fingers), 0, 99) / 100,
+                 q[env.arm_qpos["right"]], np.zeros(6)].astype(np.float32)
+
+
+class SceneCameras:
+    """左手任务的三路 RGB，输出已按数据集方向转正。"""
+
+    def __init__(self, env, look, seed):
+        self.env, self.look, self.rng = env, look, np.random.default_rng([seed, 1])
+        set_clip(env.model)
+        # 右臂全程不动，右腕画面只渲染一次，逐帧只变噪声。
+        self.still = env._render_camera(RIGHT_WRIST_CAMERA, with_depth=False)[0]
+        hide_unseen(env.model)
+
+    def read(self):
+        images = {}
+        for cam in SIM_CAMERAS:
+            rgb = self.still if cam == RIGHT_WRIST_CAMERA else self.env._render_camera(cam, with_depth=False)[0]
+            rgb = camera_effects(rgb, self.look["image"][cam], self.rng)
+            if cam == HEAD_CAMERA:
+                rgb = np.ascontiguousarray(rgb[::-1, ::-1])
+            images[cam] = rgb
+        return images
+
+
 class _Recorder:
     """边渲染边编码，内存里不留整回合的画面。"""
 
     def __init__(self, env, folder, look, seed):
-        self.env, self.look, self.rng = env, look, np.random.default_rng([seed, 1])
+        self.cameras = SceneCameras(env, look, seed)
         self.paths = {cam: folder / f"{seed:06d}_{cam}.mp4" for cam in SIM_CAMERAS}
         self.files = {cam: av.open(str(path), mode="w") for cam, path in self.paths.items()}
         self.streams, self.samples = {}, {cam: [] for cam in SIM_CAMERAS}
@@ -269,17 +391,9 @@ class _Recorder:
             s.width, s.height, s.pix_fmt = WIDTH, HEIGHT, "yuv420p"
             s.options = {"crf": "23", "preset": "veryfast", "g": str(FPS), "threads": "2"}
         self.count = 0
-        set_clip(env.model)
-        # 右臂全程不动，右腕画面只渲染一次，逐帧只变噪声。
-        self.still = env._render_camera(RIGHT_WRIST_CAMERA, with_depth=False)[0]
-        hide_unseen(env.model)
 
     def add(self):
-        for cam in SIM_CAMERAS:
-            rgb = self.still if cam == RIGHT_WRIST_CAMERA else self.env._render_camera(cam, with_depth=False)[0]
-            rgb = camera_effects(rgb, self.look["image"][cam], self.rng)
-            if cam == HEAD_CAMERA:  # 头部相机倒装，数据集里统一转正，与真机导出一致
-                rgb = np.ascontiguousarray(rgb[::-1, ::-1])
+        for cam, rgb in self.cameras.read().items():
             if self.count % 10 == 0:
                 self.samples[cam].append(rgb[::4, ::4].copy())
             for packet in self.streams[cam].encode(av.VideoFrame.from_ndarray(rgb, format="rgb24")):
@@ -301,16 +415,9 @@ def run_episode(seed: int, folder: Path | None = None) -> dict:
     row = {"seed": seed, "kept": False, "reason": ""}
     try:
         model, data, left = env.model, env.data, env.real_left
-        right_cam = model.cam(RIGHT_WRIST_CAMERA)
-        pose = np.array(_mirror_left_camera(env.scene.profile["left_wrist_camera"]["optical_in_l7"]))
-        right_cam.pos[:] = pose[:, 3]
-        right_cam.quat[:] = Rotation.from_matrix(pose[:, :3] @ np.diag([1, -1, -1])).as_quat(scalar_first=True)
-        right_cam.fovy[:] = model.cam(LEFT_WRIST_CAMERA).fovy
-        env.set_block_friction(model.geom_friction[env.block_geom, 0] * ep["friction"])
-
         dynamics = json.loads(PARAMS_PATH.read_text(encoding="utf-8"))["arm"]
         servo = np.array(dynamics["tau_s"]) - left.tau
-        apply_dynamics(left, ep)
+        configure_scene(env, ep)
         path, levels, marks, worst = plan(env, ep)
         row.update(marks_s={k: round(v, 2) for k, v in marks.items()}, ik_error_mm=round(worst * 1000, 1))
         if worst > 0.006:
@@ -319,18 +426,7 @@ def run_episode(seed: int, folder: Path | None = None) -> dict:
         commands = lead_commands(path, dynamics["delay_s"], left.tau + servo, left.band, left.bias)
         commands = np.clip(commands, *env.arm_limits["left"])
 
-        data.qpos[env.arm_qpos["left"]] = path[0]
-        data.ctrl[env.arm_ctrl["left"]] = commands[0]
-        data.qpos[env.arm_qpos["right"]] = data.ctrl[env.arm_ctrl["right"]] = RIGHT_REST
-        zero = env._finger_targets_from_cmd6("right", [0.0] * 6)
-        data.qpos[env.finger_qpos["right"]] = data.ctrl[env.finger_ctrl["right"]] = zero
-        start = env._finger_targets_from_cmd6("left", levels[0])
-        data.qpos[env.finger_qpos["left"]] = data.ctrl[env.finger_ctrl["left"]] = start
-        data.qvel[:] = 0
-        left.reset()
-        for _ in range(round(0.5 / model.opt.timestep)):
-            env._mj_step()
-        env.arms_moved.add("left")
+        settle_scene(env, path[0], commands[0], levels[0])
 
         if folder is not None:
             recorder = _Recorder(env, folder, ep["case"]["look"], seed)
@@ -348,9 +444,7 @@ def run_episode(seed: int, folder: Path | None = None) -> dict:
                 arm = data.qpos[env.arm_qpos["left"]].copy()
                 gap = max(gap, float(np.abs(command - arm).max()))
                 off.append(np.abs(arm - path[i]).max())
-                fingers = np.array(env._finger_reading("left", data.qpos[env.finger_qpos["left"]]))
-                right = data.qpos[env.arm_qpos["right"]]
-                states.append(np.r_[arm + error, np.clip(np.rint(fingers), 0, 99) / 100, right, np.zeros(6)])
+                states.append(read_state(env, error))
                 actions.append(np.r_[command + error, np.rint(level) / 100, RIGHT_REST, np.zeros(6)])
                 if recorder is not None:
                     recorder.add()

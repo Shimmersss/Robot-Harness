@@ -35,6 +35,21 @@ def add_finger_linkage(robot, params: dict | None = None) -> None:
                       joint2=f"l_{name}MCP", polycoef=text, solref="0.005 1")
 
 
+def moved_hand(move=None) -> dict:
+    """读实测参数。手的安装位姿是经左腕相机量的，相机外参重新标定后，手要跟着同样移动。
+
+    move 是第 7 连杆系里的 3×4 刚体变换，为空时不动。
+    """
+    params = json.loads(PARAMS_PATH.read_text(encoding="utf-8"))
+    if move is not None:
+        move, h = np.array(move, float), params["hand"]
+        turn = Rotation.from_matrix(move[:, :3])
+        h["shell_moved"] = move.tolist()
+        h["mount_shift_m"] = (turn.apply(h["mount_shift_m"]) + move[:, 3]).tolist()
+        h["mount_rotvec_rad"] = (turn * Rotation.from_rotvec(h["mount_rotvec_rad"])).as_rotvec().tolist()
+    return params
+
+
 class LeftRealDynamics:
     """按仿真步推进。`data.ctrl` 对外始终是期望指令，只在积分的一步内换成滞后后的值。"""
 
@@ -73,6 +88,12 @@ class LeftRealDynamics:
                 raise ValueError(f"{name} 不是左腕的直接子部件，安装偏差不能套用")
             m.body_pos[b] = rot.apply(m.body_pos[b]) + shift
             m.body_quat[b] = (rot * Rotation.from_quat(m.body_quat[b], scalar_first=True)).as_quat(scalar_first=True)
+        if "shell_moved" in h:  # 腕部外壳网格里带着手的外形，不跟着移动会在左腕画面里露出来
+            move = np.array(h["shell_moved"])
+            turn = Rotation.from_matrix(move[:, :3])
+            for g in np.flatnonzero(m.geom_bodyid == wrist):
+                m.geom_pos[g] = turn.apply(m.geom_pos[g]) + move[:, 3]
+                m.geom_quat[g] = (turn * Rotation.from_quat(m.geom_quat[g], scalar_first=True)).as_quat(scalar_first=True)
         for act in self.fingers:
             m.jnt_range[m.actuator_trnid[act, 0]] = m.actuator_ctrlrange[act] = (-0.35, 2.2)
         k = float(h["thumb_stiffness_scale"])

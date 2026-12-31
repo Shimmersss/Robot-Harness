@@ -73,7 +73,8 @@ def scan(bag, state_stride=10):
                     values[topic].append(np.r_[msg.left_hand_position, msg.right_hand_position].astype(float))
                 else:
                     values[topic].append(np.asarray(msg.position, float))
-    missing = [topic for topic in SCAN_TOPICS if not times[topic]]
+    # 旧录包脚本没录站立标志。照常扫描，由质检判为不可直接训练。
+    missing = [topic for topic in SCAN_TOPICS if not times[topic] and topic not in (FAULT, STANCE)]
     if missing:
         raise InvalidBag("缺少话题：" + "、".join(missing))
     out = {"duration_s": np.array((end - start) / 1e9), "state_stride": np.array(state_stride)}

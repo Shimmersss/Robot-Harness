@@ -295,9 +295,18 @@ FAKE_ROS = {
             def __init__(self, **k): self.__dict__.update(k)
         class Time:
             now = staticmethod(lambda: 0)
-        arm, goal, hand, handlers = [0.0] * 14, [0.0] * 14, [0.0] * 12, {}
+        START = json.loads(os.environ.get("FAKE_START", "[0, 0, 0, 0, 0, 0, 0]")) + [0.0] * 7
+        arm, goal, hand, handlers = list(START), list(START), [0.0] * 12, {}
         def init_node(*a, **k): threading.Thread(target=world, daemon=True).start()
-        def Subscriber(topic, kind, callback, **k): handlers[topic] = callback
+        class Subscriber:
+            def __init__(self, topic, kind, callback, **k):
+                self.topic, handlers[topic] = topic, callback
+                self.note("+")
+            def unregister(self):
+                handlers.pop(self.topic)
+                self.note("-")
+            def note(self, sign):
+                with open(os.environ["FAKE_IMAGE"] + ".subs", "a") as log: log.write(sign + self.topic + "\\n")
         def wait_for_service(*a): pass
         def ServiceProxy(*a): return lambda control_mode: Bag(result=True)
         class Publisher:
@@ -326,7 +335,8 @@ FAKE_ROS = {
                     "/right_wrist_camera/depth/camera_info": Bag(K=[40, 0, 32, 0, 40, 24, 0, 0, 1], height=48, width=64),
                 }
                 for topic, message in send.items():
-                    if topic in handlers: handlers[topic](message)
+                    callback = handlers.get(topic)
+                    if callback: callback(message)
                 time.sleep(0.02 / SPEED)
         ''',
     "fast_time.py": '''
@@ -349,7 +359,7 @@ FAKE_ROS = {
 class RobotServerTest(unittest.TestCase):
     """假 ROS 里手臂按一阶滞后跟随指令，执行器源码只把时钟换成加速的。"""
 
-    def connect(self, speed=8, stuck=False):
+    def connect(self, speed=8, stuck=False, start=None):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         root = Path(folder.name)
@@ -366,7 +376,7 @@ class RobotServerTest(unittest.TestCase):
         server.write_text(left_pinch_ssh.SERVER.read_text(encoding="utf-8").replace("import time\n", "import fast_time as time\n"),
                           encoding="utf-8")
         setup = (f"export PYTHONPATH={root}/ros FAKE_IMAGE={root}/image.json FAKE_SPEED={speed}"
-                 + (" FAKE_STUCK=1" if stuck else ""))
+                 + (" FAKE_STUCK=1" if stuck else "") + (f" FAKE_START='{json.dumps(start)}'" if start else ""))
         with mock.patch.object(left_pinch_ssh, "SERVER", server):
             port = left_pinch_ssh.SshPort(["bash", "-c"], setup, root / "out")
         self.addCleanup(port.close)
@@ -380,6 +390,17 @@ class RobotServerTest(unittest.TestCase):
         np.testing.assert_allclose(look.depth_m, self.depth * 0.001)
         self.assertEqual(look.rgb.shape, (48, 64, 3))
         self.assertEqual(port.snaps()["step_frames"][0]["tag"], "hover")
+        port.finish()
+
+    def test_depth_is_only_received_while_looking(self):
+        port = self.connect()
+        log = port.out.parent / "image.json.subs"
+        depth = lambda: [line[0] for line in log.read_text().split() if "/depth/image" in line]  # noqa: E731
+        port.begin()
+        self.assertEqual(depth(), ["+", "-"])
+        port.look("hover")
+        port.look("again")
+        self.assertEqual(depth(), ["+", "-"] * 3)
         port.finish()
 
     def test_fault_holds_position_and_refuses_more_commands(self):
@@ -421,7 +442,9 @@ class RobotServerTest(unittest.TestCase):
 
     @unittest.skipUnless(HAS_MODEL, "缺少机器人模型")
     def test_whole_skill_runs_through_the_robot_server(self):
-        port = self.connect(speed=20)
+        start = [0.155, 0.01, -0.025, -0.418, 0.001, 0.002, -0.002]  # 真机站立时的实测读数
+        port = self.connect(speed=20, start=start)
+        np.testing.assert_allclose(port.start, start)
         twin = Twin(PLANE, BLOCK, BOX)
         self.addCleanup(twin.close)
         helper = ScriptedPort(twin, None)
@@ -437,6 +460,7 @@ class RobotServerTest(unittest.TestCase):
         report = execute_left_pinch(plan_left_pinch("orange", BLOCK, BOX, PLANE), port)
         self.assertTrue(report["ok"], report["error"])
         self.assertGreater(len(port.shots), 8)
+        np.testing.assert_allclose(port.goal, start)
 
 
 if __name__ == "__main__":

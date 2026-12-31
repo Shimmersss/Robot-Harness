@@ -44,6 +44,12 @@ def keep(key, convert=lambda m: m):
     return callback
 
 
+def open_depth():
+    # 原始深度图很大，一直订阅会挤掉同时录包的彩色图，用完要 unregister
+    return rospy.Subscriber("/right_wrist_camera/depth/image_rect_raw", Image, keep("wrist_depth"),
+                            queue_size=1, buff_size=2 ** 22)
+
+
 def on_motor_errors(message):
     values = [float(v) for v in message.data]
     latest["errors"] = (time.monotonic(), values)
@@ -174,10 +180,14 @@ class Server:
     def look(self, c):
         # 只用停稳之后到达的画面，关节角在画面到齐后再取。
         asked = time.monotonic() + 0.15
-        while any(k not in latest or latest[k][0] < asked for k in IMAGES):
-            if time.monotonic() - asked > 2.0:
-                raise RuntimeError("相机画面没有更新")
-            self.tick()
+        stream = open_depth()
+        try:
+            while any(k not in latest or latest[k][0] < asked for k in IMAGES):
+                if time.monotonic() - asked > 2.0:
+                    raise RuntimeError("相机画面没有更新")
+                self.tick()
+        finally:
+            stream.unregister()
         depth, info = latest["wrist_depth"][1], latest["wrist_info"][1]
         if depth.encoding not in ("16UC1", "mono16") or [info.height, info.width] != [depth.height, depth.width]:
             raise RuntimeError("腕部深度图格式不符")
@@ -205,13 +215,14 @@ def main():
     # ROS 里的 right_wrist_camera 装在物理左腕
     for key, topic, kind in (("head_jpg", "/head_camera/color/image_raw/compressed", CompressedImage),
                              ("wrist_jpg", "/right_wrist_camera/color/image_raw/compressed", CompressedImage),
-                             ("wrist_depth", "/right_wrist_camera/depth/image_rect_raw", Image),
                              ("wrist_info", "/right_wrist_camera/depth/camera_info", CameraInfo)):
         subscribe(topic, kind, keep(key), queue_size=1, buff_size=2 ** 22)
     wanted = ("joints", "errors", "hand", "stance", "wrist_info") + IMAGES
+    stream = open_depth()  # 接管手臂前先确认深度图能收到
     started = time.monotonic()
     while time.monotonic() - started < 6 and not all(k in latest for k in wanted):
         time.sleep(0.05)
+    stream.unregister()
     try:
         missing = [k for k in wanted if k not in latest]
         if missing:
