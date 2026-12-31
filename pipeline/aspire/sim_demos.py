@@ -156,6 +156,30 @@ def sample_episode(seed: int, wide_stance: bool = True) -> dict:
     }
 
 
+def add_variant(ep: dict, kind: str) -> dict:
+    """在普通回合上加一种纠偏起点。用单独的随机流，不改动原来的随机量。
+
+    off：接近时手偏了或转偏了，再对准。midway：从桌面上方的任意姿势开始。miss：合拢抓空，张开抬起后重抓。
+    """
+    rng = np.random.default_rng([ep["seed"], 3])
+    variant = {"kind": kind}
+    if kind == "off":
+        angle, turned = rng.uniform(0, 2 * np.pi), rng.random() < 0.5
+        shift = rng.uniform(0.015, 0.040) * np.array([np.cos(angle), np.sin(angle)])
+        turn = rng.choice([-1, 1]) * rng.uniform(10, 25)
+        variant.update(shift_m=shift.tolist(), turn_deg=float(turn if turned else 0.0), up_m=float(rng.uniform(0.045, 0.09)))
+    elif kind == "midway":
+        variant.update(xy_base_m=[float(rng.uniform(0.42, 0.54)), float(rng.uniform(0.20, 0.46))],
+                       up_m=float(rng.uniform(0.14, 0.21)), turn_deg=float(rng.uniform(-30, 30)))
+    elif kind == "miss":  # 左右偏开，或者合拢得太高。停在方块后面不行，手指合拢时会往前扫到方块
+        high, left = rng.random() < 0.5, rng.random() < 0.5
+        side, low = float(rng.uniform(0.040, 0.060) if left else rng.uniform(-0.080, -0.065)), float(rng.uniform(0.060, 0.075))
+        variant.update(back_m=float(rng.uniform(0.0, 0.02)), side_m=0.0 if high else side, low_m=low if high else GRASP_Z_M)
+    else:
+        raise ValueError(f"未知的纠偏类型 {kind}")
+    return {**ep, "variant": variant}
+
+
 class Planner:
     """把捏合点路线变成随时间变化的关节角。坐标都在世界系，高度从桌面算起。"""
 
@@ -166,14 +190,16 @@ class Planner:
         yaw = np.radians(episode["case"]["block_yaw_deg"])
         self.yaw = (yaw + np.pi / 4) % (np.pi / 2) - np.pi / 4
         self.worst_m = 0.0
+        self.variant = episode.get("variant") or {"kind": None}
+        self.recover_s = None  # 接近段里开始纠偏的时刻
 
     def _at(self, back, up, side=0.0):
         c, s = np.cos(self.yaw), np.sin(self.yaw)
         return self.block + [-c * back - s * side, -s * back + c * side, up]
 
-    def _solve(self, point, seed):
+    def _solve(self, point, seed, turn=0.0):
         """抓取段：手掌朝下、跟随方块转角，腕部三轴固定。"""
-        q, error = self.kin.solve(point + [0, 0, self.scene.table_height], self.yaw, seed, 4, 60.0)
+        q, error = self.kin.solve(point + [0, 0, self.scene.table_height], self.yaw + turn, seed, 4, 60.0)
         self.worst_m = max(self.worst_m, error)
         return q
 
@@ -188,12 +214,12 @@ class Planner:
         self.worst_m = max(self.worst_m, float(np.linalg.norm(self.kin.point(arm(found.x)) - goal)))
         return arm(found.x)
 
-    def _line(self, begin, start, stop, speed):
-        """直线段，返回关节角和每步的最短用时。"""
+    def _line(self, begin, start, stop, speed, turn=(0.0, 0.0)):
+        """直线段，返回关节角和每步的最短用时。turn 是首尾相对方块转角的偏差。"""
         count = max(2, int(np.ceil(np.linalg.norm(stop - start) / 0.01)) + 1)
         rows = [begin]
         for w in np.linspace(0, 1, count)[1:]:
-            rows.append(self._solve(start + w * (stop - start), rows[-1]))
+            rows.append(self._solve(start + w * (stop - start), rows[-1], turn[0] + w * (turn[1] - turn[0])))
         return rows[1:], [np.linalg.norm(stop - start) / (count - 1) / speed] * (count - 1)
 
     def _through(self, joints, postures, speed=0.22):
@@ -206,8 +232,8 @@ class Planner:
             joints += list(rows)
         return joints, least
 
-    def _timed(self, joints, least):
-        """按速度上限定时，再整体平滑。首尾静止。"""
+    def _timed(self, joints, least, mark=None):
+        """按速度上限定时，再整体平滑。首尾静止。mark 是路点编号，对应的时刻存到 recover_s。"""
         joints = np.array(joints)
         pace = self.ep["pace"] / max(1.0, self.ep["lag"][0])  # 跟随更慢的回合放慢，指令才不会超前过多
         need = np.maximum(np.array(least), (np.abs(np.diff(joints, axis=0)) / JOINT_SPEED).max(1)) / pace
@@ -215,6 +241,8 @@ class Planner:
         grid = np.arange(0, t[-1] + PLAN_DT, PLAN_DT)
         path = np.stack([np.interp(grid, t, j) for j in joints.T], 1)
         pad = int(3 * SMOOTH_S / PLAN_DT)
+        if mark is not None:
+            self.recover_s = float(t[mark] + (pad - pad // 2) * PLAN_DT)
         path = np.r_[np.repeat(path[:1], pad, 0), path, np.repeat(path[-1:], pad, 0)]
         path = gaussian_filter1d(path, SMOOTH_S / PLAN_DT, axis=0, mode="nearest", truncate=3)
         return path[pad // 2: -pad // 2]
@@ -226,15 +254,62 @@ class Planner:
         sx, sy = ep["grasp_shift_m"]
         hover = self._at(BACK_M + dx, UP_M + dz, dy)
         over = self._at(BACK_M + dx, 0.12, dy)
+        mark, v = None, self.variant
+        if v["kind"] == "midway":
+            start = self._solve(np.array([*self.scene.world_xy(*v["xy_base_m"]), v["up_m"]]), self.kin.grasp_arm,
+                                np.radians(v["turn_deg"]))
         # 从起始姿势到方块上方走关节直线，桌面以上有余量。先由抓取姿势反解，腕部归零。
-        over_q = self._solve(over, self.kin.grasp_arm)
-        joints, least = self._through([start], [over_q], speed=0.25)
-        points = [(over, 0.15), (hover, 0.12), (self._at(BACK_M, 0.022), 0.08),
-                  (self._at(BACK_M, GRASP_Z_M), 0.04), (self._at(0.0, GRASP_Z_M) + [sx, sy, 0], 0.035)]
+        if v["kind"] == "off":
+            turn, shift = np.radians(v["turn_deg"]), np.array([*v["shift_m"], 0.0])
+            wrong = self._at(BACK_M + dx, v["up_m"], dy) + shift
+            joints, least = self._through([start], [self._solve(over + shift, self.kin.grasp_arm, turn)], speed=0.25)
+            rows, dt = self._line(joints[-1], over + shift, wrong, 0.12, (turn, turn))
+            joints, least = joints + rows + [rows[-1]], least + dt + [0.3]  # 停一下，偏差完全形成后再纠正
+            mark = len(joints) - 1
+            rows, dt = self._line(joints[-1], wrong, hover, 0.08, (turn, 0.0))
+            joints, least = joints + rows, least + dt
+            points = [(hover, 0.12)]
+        else:
+            over_q = self._solve(over, self.kin.grasp_arm)
+            joints, least = self._through([start], [over_q], speed=0.25)
+            points = [(over, 0.15), (hover, 0.12)]
+        self._descend(joints, least, points, [sx, sy, 0])
+        self.last = joints[-1]
+        return self._timed(joints, least, mark)
+
+    def _descend(self, joints, least, points, shift):
+        points = [*points, (self._at(BACK_M, 0.022), 0.08), (self._at(BACK_M, GRASP_Z_M), 0.04),
+                  (self._at(0.0, GRASP_Z_M) + shift, 0.035)]
         for (a, _), (b, speed) in zip(points, points[1:]):
             rows, dt = self._line(joints[-1], a, b, speed)
             joints += rows
             least += dt
+
+    def miss(self):
+        """走到偏离方块的地方，在那里合拢会抓空。"""
+        back, side, low = (self.variant[k] for k in ("back_m", "side_m", "low_m"))
+        over = self._at(back, 0.12, side)
+        joints, least = self._through([np.array(self.ep["start_arm"])], [self._solve(over, self.kin.grasp_arm)], speed=0.25)
+        points = [(over, 0.15), (self._at(back, max(UP_M, low + 0.02), side), 0.12), (self._at(back, low + 0.017, side), 0.08),
+                  (self._at(back, low, side), 0.04)]
+        for (a, _), (b, speed) in zip(points, points[1:]):
+            rows, dt = self._line(joints[-1], a, b, speed)
+            joints += rows
+            least += dt
+        self.last = joints[-1]
+        return self._timed(joints, least)
+
+    def retry(self):
+        """抓空后抬起，重新对准再下去。"""
+        dx, dy, dz = self.ep["hover_shift_m"]
+        sx, sy = self.ep["grasp_shift_m"]
+        low = self._at(self.variant["back_m"], self.variant["low_m"], self.variant["side_m"])
+        up, hover = low + [0, 0, max(UP_M + 0.02 - self.variant["low_m"], 0.02)], self._at(BACK_M + dx, UP_M + dz, dy)
+        joints, least = self._line(self.last, low, up, 0.08)
+        joints, least = [self.last, *joints], list(least)
+        rows, dt = self._line(joints[-1], up, hover, 0.10)
+        joints, least = joints + rows, least + dt
+        self._descend(joints, least, [(hover, 0.12)], [sx, sy, 0])
         self.last = joints[-1]
         return self._timed(joints, least)
 
@@ -277,17 +352,33 @@ def plan(env, episode):
         hand.append(np.array(target, float))
 
     levels = []
-    path = planner.approach()
-    arm.append(path)
-    # 接近途中把手指收到预备开度，到方块上方前完成。
-    shape = np.clip((np.linspace(0, 1, len(path)) - 0.15) / 0.3, 0, 1)[:, None]
-    levels.append(hand[-1] + shape * (np.array(PRE_CLOSE, float) - hand[-1]))
-    hand.append(np.array(PRE_CLOSE, float))
+
+    def reach(path):
+        arm.append(path)
+        # 接近途中把手指收到预备开度，到方块上方前完成。
+        shape = np.clip((np.linspace(0, 1, len(path)) - 0.15) / 0.3, 0, 1)[:, None]
+        levels.append(hand[-1] + shape * (np.array(PRE_CLOSE, float) - hand[-1]))
+        hand.append(np.array(PRE_CLOSE, float))
+
+    def close(q):
+        hold(q, PRE_CLOSE, 0.15)
+        for target, _ in CLOSE_STEPS:
+            hold(q, target, 0.6)
+        hold(q, CLOSE_STEPS[-1][0], 0.5)
+
+    if planner.variant["kind"] == "miss":
+        reach(planner.miss())
+        close(arm[-1][-1])
+        marks["recover"] = sum(map(len, arm)) * PLAN_DT
+        hold(arm[-1][-1], RELEASE_HAND, 0.6, ramp=0.5)
+        reach(planner.retry())
+    else:
+        reach(planner.approach())
+        if planner.recover_s is not None:
+            marks["recover"] = planner.recover_s
+    path = arm[-1]
     marks["close"] = sum(map(len, arm)) * PLAN_DT
-    hold(path[-1], PRE_CLOSE, 0.15)
-    for target, _ in CLOSE_STEPS:
-        hold(path[-1], target, 0.6)
-    hold(path[-1], CLOSE_STEPS[-1][0], 0.5)
+    close(path[-1])
     marks["lift"] = sum(map(len, arm)) * PLAN_DT
     path = planner.carry()
     arm.append(path)
@@ -297,7 +388,7 @@ def plan(env, episode):
     path = planner.leave()
     arm.append(path)
     levels.append(np.repeat(hand[-1][None], len(path), 0))
-    hold(path[-1], RELEASE_HAND, 0.4)
+    hold(path[-1], RELEASE_HAND, episode.get("tail_s", 0.4))
     return np.concatenate(arm), np.concatenate(levels), marks, planner.worst_m
 
 
@@ -407,9 +498,13 @@ class _Recorder:
             file.close()
 
 
-def run_episode(seed: int, folder: Path | None = None) -> dict:
-    """跑一回合。folder 为空时只做物理检查，不渲染。"""
-    ep = sample_episode(seed)
+def run_episode(seed: int, folder: Path | None = None, *, episode: dict | None = None, tap=None) -> dict:
+    """跑一回合。folder 为空时只做物理检查，不渲染。
+
+    tap(env, episode, marks) 在开始前调用，返回的对象每个物理步收到 step(时间, 指令, 手指)，
+    结束后由 verdict() 给出额外的不合格原因。
+    """
+    ep = sample_episode(seed) if episode is None else episode
     env = KuavoBoxEnv(ROBOT_XML, HAND_XML, ep["case"], real_dynamics=True)
     recorder = None
     row = {"seed": seed, "kept": False, "reason": ""}
@@ -430,6 +525,7 @@ def run_episode(seed: int, folder: Path | None = None) -> dict:
 
         if folder is not None:
             recorder = _Recorder(env, folder, ep["case"]["look"], seed)
+        watcher = None if tap is None else tap(env, ep, marks)
         error, states, actions, off = np.array(ep["joint_error"]), [], [], []
         dt, frame, gap = model.opt.timestep, 0, 0.0
         for step in range(round(len(path) * PLAN_DT / dt)):
@@ -449,6 +545,8 @@ def run_episode(seed: int, folder: Path | None = None) -> dict:
                 if recorder is not None:
                     recorder.add()
                 frame += 1
+            if watcher is not None:
+                watcher.step(step, command, level)
             env._mj_step()
             env._record_step_telemetry()
         result = env.evaluate_episode()
@@ -458,7 +556,7 @@ def run_episode(seed: int, folder: Path | None = None) -> dict:
                    joint_speed=round(float(np.abs(np.diff(states[:, :7], axis=0)).max() * FPS), 2))
         checks = {"没入盒": result["success"], "碰桌面": not result["table_collision_steps"],
                   "碰盒壁": not result["box_wall_hit_steps"], "指令超前过多": gap <= MAX_GAP}
-        failed = [name for name, ok in checks.items() if not ok]
+        failed = [name for name, ok in checks.items() if not ok] + ([] if watcher is None else watcher.verdict())
         row.update(kept=not failed, reason="、".join(failed))
         if recorder is not None and row["kept"]:
             recorder.close()
@@ -469,6 +567,7 @@ def run_episode(seed: int, folder: Path | None = None) -> dict:
                             "videos": {cam: str(folder / f"{seed:06d}_{cam}.mp4") for cam in SIM_CAMERAS}}
         elif folder is None:
             row["arrays"] = (states, actions)
+            row["block_end"] = data.body("foam_block").xpos.copy()
         row["episode"] = ep
         return row
     finally:
