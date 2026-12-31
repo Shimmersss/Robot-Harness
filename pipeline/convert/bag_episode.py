@@ -45,6 +45,7 @@ HAND_PROFILES = {
 FPS = 15
 CAMERA_TOLERANCE_NS = 50_000_000
 SIGNAL_TOLERANCE_NS = 100_000_000
+CLOCK_WINDOW = 75  # 帧，15 Hz 下 5 秒
 JOINT_NAMES = [
     f"{side}_{part}_{joint}"
     for side in ("left", "right")
@@ -210,6 +211,29 @@ def _stamp_order(stamps):
     return {"duplicate": duplicate, "backward": backward}
 
 
+def capture_stamps(headers, received):
+    """按拍摄时标去掉单帧晚到，返回 (对齐时间, 说明)。时标不可靠时原样返回录包时间。
+
+    每路各用自己的中位延迟换算，正常帧仍落在通常的收图时刻，相机时钟整体偏快或偏慢不影响结果。
+    """
+    if len(headers) != len(received) or not all(headers):
+        return received, {"source": "bag", "reason": "拍摄时标缺失"}
+    if any(b <= a for a, b in zip(headers, headers[1:])):
+        return received, {"source": "bag", "reason": "拍摄时标重复或倒退"}
+    delays = [b - h for h, b in zip(headers, received)]
+    shift = round(median(delays))
+    late = [d - shift for d in delays]
+    # 拥堵只会让延迟变大，各时段最快的一帧仍然稳定。时钟跳变或漂移才会移动这个下限。
+    starts = range(0, max(1, len(late) - CLOCK_WINDOW + 1), CLOCK_WINDOW)
+    floors = [min(late[i:i + CLOCK_WINDOW]) for i in starts]
+    if max(floors) - min(floors) > CAMERA_TOLERANCE_NS:
+        return received, {"source": "bag", "reason": "拍摄时标与录包时间偏差不稳定"}
+    return [h + shift for h in headers], {
+        "source": "header", "shift_ms": shift / 1e6, "late_max_ms": max(late) / 1e6,
+        "late_frames": sum(d > CAMERA_TOLERANCE_NS for d in late),
+    }
+
+
 class _CameraTiming:
     """仅暂存每条图像的时间和配对索引，不复制图像或高频信号。"""
 
@@ -219,6 +243,7 @@ class _CameraTiming:
         self.head = array("q")
         self.wrists = {topics[key]: array("q") for key in CAMERA_KEYS[1:]}
         self.unmatched = dict.fromkeys(self.wrists, 0)
+        self.capture = {}
         self.metadata_counts = Counter()
         self.arrivals = {topic: {} for topic in topics.values()}
 
@@ -267,6 +292,8 @@ class _CameraTiming:
                     h - b for h, b in zip(headers, stamps) if h
                 ),
             }
+            if topic in self.capture:
+                entry["capture_alignment"] = self.capture[topic]
             if topic == head:
                 continue
             indices = self.wrists[topic]
@@ -291,13 +318,16 @@ class _CameraTiming:
                 ),
             }
         return {
-            "alignment": "nearest_bag_record_time",
+            "alignment": ("capture_time_with_median_delay"
+                          if any(c["source"] == "header" for c in self.capture.values())
+                          else "nearest_bag_record_time"),
             "tolerance_ms": CAMERA_TOLERANCE_NS / 1e6,
             "head_in_overlap": overlap_count,
             "exported": len(self.head),
             "cameras": cameras,
             "note": (
-                "按 bag 记录时间配对。各相机统计全段，重复和回退比较相邻有效时间。"
+                "各相机用拍摄时标加本路中位延迟配对，时标不可靠的一路按 bag 记录时间配对，见 capture_alignment。"
+                "以下时差均为原始录包时差。各相机统计全段，重复和回退比较相邻有效时间。"
                 "未匹配数以共同覆盖内头帧计，配对差仅统计写入帧，方向为腕减头。"
                 "相对偏差是两路 header 减记录时间之差，可能包含时钟偏移和传输延迟。"
                 "metadata 只对同一路唯一同戳的 RealSense global_time 计算原始 "
@@ -318,7 +348,10 @@ def read_episode(
     camera_clock=None,
     source_frames=None,
 ):
-    """遥操沿用录包时间。自动采集用校正后的原图时标匹配反馈和最近已发目标。"""
+    """遥操以通常的收图时刻对齐，晚到的帧按拍摄时标放回原位。旧版自动采集用校正后的原图时标。
+
+    camera_timing=False 时不读拍摄时标，全部按录包时间配对。
+    """
     from rosbags.highlevel import AnyReaderError
     from rosbags.rosbag1 import ReaderError
 
@@ -387,6 +420,14 @@ def read_episode(
         if camera_start > teacher.begin or camera_end < teacher.end:
             raise InvalidBag("三路图像未覆盖本次完整执行")
         camera_start, camera_end = teacher.begin, teacher.end
+    elif timing is not None:
+        alignment_times = dict(times)
+        for topic in CAMERAS:
+            if times[topic]:
+                alignment_times[topic], timing.capture[topic] = capture_stamps(timing.headers[topic], times[topic])
+        if all(times[t] for t in CAMERAS):
+            camera_start = max(start_ns, *(alignment_times[t][0] for t in CAMERAS))
+            camera_end = min(alignment_times[t][-1] for t in CAMERAS)
     overlap = max(0, camera_end - camera_start)
     if overlap <= 2_000_000_000:
         errors.append("三路相机共同覆盖不足或等于 2 秒")
@@ -424,7 +465,7 @@ def read_episode(
                     source = command
                 else:
                     # 缺少整路指令时，按约定使用下一张头部图像对应的反馈。
-                    head_times = times[head_topic]
+                    head_times = alignment_times[head_topic]
                     index = None
                     if head_index + 1 < len(head_times):
                         index = nearest(times[state], head_times[head_index + 1], SIGNAL_TOLERANCE_NS)

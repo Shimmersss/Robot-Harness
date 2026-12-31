@@ -145,3 +145,25 @@ def test_cut_keeps_stamps_and_payload(tmp_path: Path):
     with pytest.raises(FileExistsError):
         cs.cut_clip(source, tmp_path / "clip.bag", 2.0, 4.0)
     assert json.dumps(result)
+
+
+def test_bag_without_stance_can_be_scanned_but_is_not_training_ready(monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace as NS
+
+    topics = [t for t in cs.SCAN_TOPICS if t != cs.STANCE]
+    links = [NS(topic=t, msgtype="") for t in topics]
+    message = NS(
+        header=NS(stamp=NS(sec=1, nanosec=0)), data=np.zeros(4, np.uint8), position=np.zeros(14),
+        joint_data=NS(joint_q=np.zeros(28)), left_hand_position=np.zeros(6), right_hand_position=np.zeros(6),
+    )
+    reader = NS(start_time=0, end_time=10**9, connections=links, deserialize=lambda raw, kind: message,
+                messages=lambda connections: ((c, i * 10**8, b"x") for i in range(10) for c in connections))
+    monkeypatch.setattr(cs, "open_ros1", lambda *a: nullcontext(reader))
+    data = cs.scan("old.bag")
+    assert len(data["t" + cs.STANCE]) == 0
+    report = cs.quality(data, 0.0, 0.9)
+    assert "没有采到站立标志" in report["issues"] and not report["training_ready"]
+    links.pop(0)
+    with pytest.raises(cs.InvalidBag, match="缺少话题"):
+        cs.scan("old.bag")
