@@ -344,7 +344,7 @@ def load_run_detail(root: Path, run_id: str) -> dict[str, Any]:
                         "。请现场核对机器人状态和控制模式，勿假定已回垂。"
                     )
             ex = e.get("execution") or {}
-            if ex.get("hand_events") and not (e.get("grasp_feedback_diagnosis") or {}).get("attempts"):
+            if ex.get("hand_events") and "views" not in ex and not (e.get("grasp_feedback_diagnosis") or {}).get("attempts"):
                 e["grasp_feedback_diagnosis"] = diagnose_hand_grasp_feedback(ex)
             for img_key, path_key in (
                 ("summary_grid_image", "summary_grid_path"),

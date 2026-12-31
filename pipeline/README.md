@@ -7,14 +7,14 @@
 | `record/` | 录制 rosbag 并验收图像和状态 | 下位机 `~/kuavo_vla/record/` | 1 | 新版（含电机故障码话题）已同步下位机，11-16 静止试录通过；11-12 遥操试录 3 段通过检查 |
 | `collect/` | 自动录制与标注，由训练台「自动采集」页调用。`watch.py` 让模型判断起停并调用 `record/` 录制，`label.py` 切段打标签，`export.py` 把确认过的段导出为 LeRobot v3 和 GR00T v2.1 | 运行训练台的电脑 | 1、2 | 录包重放、切段和两种格式的导出已跑通。真机值守和真实模型的判断准确度未验证。见[使用说明](../docs/自动录制与标注.md) |
 | `operate/` | 从控制台启停 Quest、启动实机、确认站立并调用录制脚本 | 下位机 `~/kuavo_vla/operate/` | 1 | 已部署，实机完整流程待复测 |
-| `convert/` | rosbag 转 LeRobot v3 标准层，再导出 GR00T 用的 v2.1 | 训练机 | 2 | 已用于训练台导出：Mac 上导出 LeRobot v3 和 GR00T v2.1，`inspect_dataset.py` 检查通过 |
+| `convert/` | rosbag 转 LeRobot v3 标准层，再导出 GR00T 用的 v2.1 | 训练机 | 2 | 已用于训练台导出：Mac 上导出 LeRobot v3 和 GR00T v2.1，`inspect_dataset.py` 检查通过。长录制先用 [`clean_session.py`](../docs/数据与训练管线.md#长录制的清洗)切段质检 |
 | `gr00t/` | GR00T 的乐聚 modality 配置、命令行训练入口、留出子集生成 | 训练机 | 3、5、9 | `leju_config.py` 和短训启动器已接入训练台；`train_groot.sh` 在 RTX 5090 上跑完 8000 步微调，见下文 |
 | `serve/` | SmolVLA 的推理服务，线协议与已有 GR00T 部署一致 | 本机回环、训练机 | 6 | [推理服务](eval/README.md)与 16、26 维适配已实现。本机通过协议回环，真实权重未验收 |
 | `deploy/groot/` | GR00T 上机部署：话题↔模型映射、推理服务、上位机推理节点、下位机安全执行节点 | 训练机、上位机、下位机 | 10 | 映射已用 bag 逐帧核对，全链路已用 bag 回放。2026-12-14 起已在实机做只读预测和仅手臂短测，完整抓放未验证 |
 | `smolvla/` | SmolVLA 短训入口，复用训练机已有的 lerobot 环境和基座权重 | 训练机 | 5 | 200 步短训在 RTX 4090 上跑通，可从 Mac 训练台网页启动，结束后自动做离线推理检查 |
 | [`libero_smol/`](libero_smol/README.md) | LIBERO 奶油奶酪盒入篮，含示范采集、SmolVLA 微调、闭环评测和离线回放 | Mac mini + 训练机 | 仿真 | 单臂 Panda 夹爪实验，与真机控制独立 |
 | `eval/` | 开环评测和真机试验记录 | 训练机 | 5、9、10 | [实验室](../docs/训练台2.0.md)支持 GR00T 与 Kuavo-VLA 归档、基线和分段回放，SmolVLA 快速检查已接入任务页 |
-| `aspire/` | [3.0 本机离线实验](../docs/ASPIRE-3.0.md)从 `lab_v3.py` 进入，提供视觉纠偏、重抓、技能版本和参数进化。另有 Code-as-Policies 仿真、双臂手眼标定、直腕原语与多模态真机闭环。举臂准备位筛选见 `optimize_vla_pose.py` 和 `search_h.py` | 本机 + 训练机 + 下位机 | ASPIRE | 3.0 仅验证本地仿真。既有真机路径独立维护 |
+| `aspire/` | [3.0 本机离线实验](../docs/ASPIRE-3.0.md)从 `lab_v3.py` 进入，提供视觉纠偏、重抓、技能版本和参数进化。另有 Code-as-Policies 仿真、双臂手眼标定、直腕原语与多模态真机闭环。举臂准备位筛选见 `optimize_vla_pose.py` 和 `search_h.py`。[实测低桌场景和左侧动态](../docs/ASPIRE-3.0.md#实测低桌场景和左侧动态)可选用，用 `real_grasp_replay.py` 对照真机抓取，低桌抓取用 `low_table_pinch.py`，真机自主任务和仿真共用的左手抓取技能在 `left_pinch_skill.py`，批量生成仿真训练示范用 `sim_demos.py` | 本机 + 训练机 + 下位机 | ASPIRE | 3.0 仅验证本地仿真。既有真机路径独立维护 |
 | `workflow/` | 可视化工作流的后端：13 类节点、4 套模板、人工确认和单节点试跑，由训练台「工作流编排」页调用 | 运行训练台的电脑 | ASPIRE | [历史复盘和离线编译](../docs/工作流离线复盘.md)可用，工作流真机执行未接入 |
 | `kuavo_vla/` | 乐聚 Kuavo-VLA-1.0 离线测试：`make_samples.py` 从 grip1 数据集抽测试样本，`bench_infer.py` 测加载、显存、耗时和开环误差，`run_bench.sh` 是它在 3090 上的运行入口，`analyze_bench.py` 与保持不动基线对比 | 本机 + 训练机 | — | 3090 上离线推理跑通，峰值显存 12.2 GB，加 `--linear-patch --compile` 后单次约 0.42 s；官方训练过的 4 个任务能复现示范，方块入盒零样本误差大于保持不动，不上真机 |
 
@@ -70,11 +70,11 @@ pipeline/eval/eval_groot.sh "$GROOT_WORKDIR/runs/$RUN_NAME/checkpoint-8000" "$GR
 | `analyze_right_drift.py`、`run_f_offline.py`、`run_g_offline.py`、`run_h_offline.py` | 本机 | 实验 F、G、H 的离线诊断：右臂漂移归因、配对推理、图像区域替换和准备位静态预测。只读本地数据和模型，不连机器人 |
 | `test_deploy.py` | 本机 | 单元测试：`python -m unittest pipeline.deploy.groot.test_deploy` |
 
-上机顺序（每一步都等用户确认）：
+上机顺序（第 1、2 步只读，第 3 步起需用户在场并当场同意）：
 
 1. 先按[方块入盒只读联调](../docs/GR00T-方块入盒只读联调.md)在 Mac 准备 V0 校验包，现场确认后先核对实际发布者和反馈。使用独立的 `observe_arm.py` 与 `observe.py`，不启动常规执行节点。
-2. 现场另行确认后使用 Orin 本机服务做预测，结果只写文件。常规 `upper_node.py` 会发布 `/groot/cmd/*`，即使下位机不加 `--execute` 也不可作为只读入口。只读联调不验证执行节点和下发行为。
-3. 人工关卡：用户在场、机器人挂在吊架上、急停在手，停掉遥操作，下位机加 `--execute --max-speed 0.3`，上位机 `--action-hz 5 --execution-horizon 4`，先看手臂方向。手部预测不稳定或手通道未核实时，下位机再加 `--arm-only`，只下发手臂，手保持原状。下位机默认 `--max-travel 0.3`：目标相对本次首次放行时实测角的累计偏移超过 0.3 rad 即锁定故障，防止 2026-12-14 D01 那样每步都合规的缓慢单向漂移。上位机可加 `--arm-bias profiles/foam-box-20261207-arm-bias.json`，从预测手臂目标中扣除训练数据的固定偏差（目前只校正左肩 L1 的 -0.051 rad），文件由 `make_arm_bias.py` 生成。第一次不加 `--async-inference`：同样的 `--action-hz` 下它会让机器人平均动得更快。急停：`rostopic pub /groot/estop std_msgs/Bool "data: true" -1`，锁定后须重启下位机节点。H12 长按 D 上锁后，节点同样停止下发，解锁后须重启节点；按键监听服务没运行时只暂停。这些都是软件停止，不切断电机，现场仍须有人拿实体急停。
+2. 使用 Orin 本机服务做预测，结果只写文件。常规 `upper_node.py` 会发布 `/groot/cmd/*`，即使下位机不加 `--execute` 也不可作为只读入口。只读联调不验证执行节点和下发行为。
+3. 执行：用户在场、机器人挂在吊架上、急停在手，停掉遥操作，下位机加 `--execute --max-speed 0.3`，上位机 `--action-hz 5 --execution-horizon 4`，先看手臂方向。手部预测不稳定或手通道未核实时，下位机再加 `--arm-only`，只下发手臂，手保持原状。下位机默认 `--max-travel 0.3`：目标相对本次首次放行时实测角的累计偏移超过 0.3 rad 即锁定故障，防止 2026-12-14 D01 那样每步都合规的缓慢单向漂移。上位机可加 `--arm-bias profiles/foam-box-20261207-arm-bias.json`，从预测手臂目标中扣除训练数据的固定偏差（目前只校正左肩 L1 的 -0.051 rad），文件由 `make_arm_bias.py` 生成。第一次不加 `--async-inference`：同样的 `--action-hz` 下它会让机器人平均动得更快。急停：`rostopic pub /groot/estop std_msgs/Bool "data: true" -1`，锁定后须重启下位机节点。H12 长按 D 上锁后，节点同样停止下发，解锁后须重启节点；按键监听服务没运行时只暂停。这些都是软件停止，不切断电机，现场仍须有人拿实体急停。
 
 ## record
 

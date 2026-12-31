@@ -73,11 +73,21 @@ from pipeline.aspire.real_agent_loop import (
 )
 from pipeline.aspire.worktable import planning_table
 from pipeline.aspire.real_perception import load_camera_calibration_full
+from pipeline.aspire.left_pinch_skill import COLORS, SkillStop, plan_left_pinch
 from pipeline.aspire.live_stream import LiveStreamWriter
 from pipeline.aspire.prompt_store import resolve_system_prompt
 from pipeline.aspire.policy_reply import parse_l2_model_reply
 
 MAX_PROGRAM_STEPS = 240
+
+# 只在低桌工位随 scene["skills"] 交给模型，其他桌子上不可用。
+PINCH_TO_BOX_DOC = {
+    "call": 'robot.pinch_to_box(color, block_xyz, box_xyz)',
+    "use": "左手抓低桌上的泡棉方块并放进纸盒。包含举臂、接近、抓取、搬运、松手和收臂，下降途中会用左腕相机逐步修正高度和水平位置。",
+    "args": "color 为 'orange' 或 'yellow'；block_xyz 用 robot.deproject(u, v, snap_object=True)；box_xyz 用 robot.deproject(u, v, snap_container=True)，传盒子中心，不要自己加偏移。",
+    "rules": "低桌上抓方块入盒优先用它，不要用 move_to 自己拼抓取。一轮只能调用一次，且不能和其他运动指令混用。多个方块分多轮抓。",
+    "result": "没抓成时会自动收回手臂，原因在上一轮的 skill_report 里。",
+}
 
 _FORBIDDEN_NAMES = {
     "__import__",
@@ -140,6 +150,7 @@ CODE_AS_POLICIES_SYSTEM_PROMPT = """你是 Kuavo 4 Pro 真机人形机器人的 
 - `scene["meshes"]`：本机已导入的物体 3D Mesh 资产列表（含 `id`、`name`、`size_xyz_m`、`grasp_local_xyz`；若目标在列表中强烈建议优先调用 `robot.locate_mesh`）
 - `scene["optional_box_xy"]`、`scene["optional_box_rim_z"]`：可选的纸盒参考（若场景无纸盒勿强用）
 - `scene["arm_preference"]`：用户手臂偏好（`"auto"` / `"left"` / `"right"`）
+- `scene["skills"]`（可选）：当前工位可用的整套技能，附调用方式和规则。任务适用时**优先使用技能**，不要用基础指令重写同样的动作
 
 `robot` 提供的带物理安全护栏的真机控制 API：
 1. **`xyz = robot.locate_mesh(mesh_id, u_1000, v_1000, box_1000=None)`（已知 3D Mesh 刚体物体首选！）**
@@ -267,6 +278,7 @@ def _compact_round_for_prompt(rec: dict[str, Any]) -> dict[str, Any]:
             "policy_logs": ps.get("policy_logs"),
         } if ps else None,
         "grasp_feedback_diagnosis": rec.get("grasp_feedback_diagnosis"),
+        "skill_report": rec.get("skill_report"),
         "applied_calibration_patch": rec.get("applied_calibration_patch"),
         "new_camera_calibration": rec.get("new_camera_calibration"),
     }
@@ -397,8 +409,11 @@ class GuardedPolicyCompiler:
         table_floor_z_m: float | None = None,
         mesh_store: MeshAssetStore | None = None,
         sam_base_url: str | None = None,
+        table_plane: list[float] | None = None,
     ) -> None:
         self.kin = kin
+        self.table_plane = table_plane  # 低桌工位当次实测的桌面平面，其他桌子为 None
+        self.skill_program: dict[str, Any] | None = None
         self.raw_rgb_path = Path(raw_rgb_path)
         self.depth_m = depth_m
         self.intr = intr
@@ -1109,8 +1124,28 @@ class GuardedPolicyCompiler:
         dur = float(np.clip(float(seconds), 0.05, 5.0))
         self.steps.append({"type": "wait", "duration_s": round(dur, 2), "tag": "wait"})
 
+    def pinch_to_box(self, color: str, block_xyz: Any, box_xyz: Any) -> None:
+        """左手低桌抓方块入盒。这里先预演整条路线，真机执行时再由腕部相机逐段修正。"""
+        if self.table_plane is None:
+            raise PolicySafetyError("pinch_to_box 只能在已实测的 760 mm 低桌工位使用")
+        if self.skill_program is not None:
+            raise PolicySafetyError("pinch_to_box 一轮只能调用一次，其余方块留到下一轮")
+        if str(color) not in COLORS:
+            raise PolicySafetyError(f"pinch_to_box 的颜色只能是 {list(COLORS)}")
+        try:
+            points = [np.asarray(p, dtype=np.float64).reshape(-1) for p in (block_xyz, box_xyz)]
+            if any(p.size not in (2, 3) for p in points):
+                raise SkillStop("坐标应为 [x, y] 或 [x, y, z]")
+            self.skill_program = plan_left_pinch(str(color), points[0], points[1], self.table_plane)
+        except (SkillStop, TypeError, ValueError) as exc:
+            raise PolicySafetyError(f"pinch_to_box 预演未通过：{exc}") from exc
+
     def finalize_safe_return(self) -> dict[str, Any]:
         """自动兜底：确保任何已举起的手臂在程序结束前张开手并安全回垂，并为漏写 snap_camera 的关键移动自动补拍。"""
+        if self.skill_program is not None:
+            if self.steps:
+                raise PolicySafetyError("pinch_to_box 已包含举臂和收臂，不能和其他运动指令混用")
+            return {**self.skill_program, "policy_logs": self.logs[:30], "max_abs_y_m": 0.0}
         transit_tags = {"tuck_back", "lift_behind", "reach_high", "reach_high_ret", "lift_behind_ret", "tuck_back_ret", "rest"}
         work_moves = [st for st in self.steps if st.get("type") in ("move", "move_both") and st.get("tag") not in transit_tags]
         if work_moves and sum(1 for st in work_moves if st.get("snap_camera")) < 3:
@@ -1368,6 +1403,9 @@ def run_code_as_policies_loop(
                 lrec["live_reasoning_tail"] = str(info["reasoning_tail"])[-1200:]
             _save_summary("running", lrec)
 
+    if stop_check is not None and hasattr(backend, "stop_check"):
+        backend.stop_check = stop_check  # 技能执行中可在接触方块前停下
+
     llm_call = model_fn or (
         lambda payload, imgs: call_l2_multimodal_model(
             payload,
@@ -1451,6 +1489,10 @@ def run_code_as_policies_loop(
             "arm_preference": arm_preference,
             "meshes": mesh_store.summary_for_prompt(),
         }
+        # 只有低桌工位的测量结果带桌面平面。左手技能在用户指定右手时不提供。
+        table_plane = live_tbl_meta.get("base_plane") if arm_preference != "right" else None
+        if table_plane is not None:
+            scene_ctx["skills"] = {"pinch_to_box": PINCH_TO_BOX_DOC}
 
         prompt_payload: dict[str, Any] = {
             "task_prompt": task_prompt,
@@ -1569,6 +1611,7 @@ def run_code_as_policies_loop(
                     table_floor_z_m=table_floor_z,
                     mesh_store=mesh_store,
                     sam_base_url=sam_base_url,
+                    table_plane=table_plane,
                 )
                 compiled_hand_cal = cand_hand_cal
                 compiled_patch_applied = cand_patch_applied
@@ -1777,7 +1820,11 @@ def run_code_as_policies_loop(
                 _fail_and_save(rec, exc)
                 raise
             rec["execution"] = exec_res
-            rec["grasp_feedback_diagnosis"] = diagnose_hand_grasp_feedback(exec_res)
+            if "views" in exec_res:
+                # 技能自己核对过手指受阻和提起后的画面，不用按全握手型推测。
+                rec["skill_report"] = {k: exec_res.get(k) for k in ("ok", "stage", "error", "views")}
+            else:
+                rec["grasp_feedback_diagnosis"] = diagnose_hand_grasp_feedback(exec_res)
             next_imgs: list[tuple[str, Path]] = []
             has_summary_grid = bool(exec_res.get("summary_grid_path") and Path(exec_res["summary_grid_path"]).is_file())
             if preview_path.is_file():

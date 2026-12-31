@@ -1257,8 +1257,31 @@ class SSHRealRobotBackend:
                 est_s += float(st.get("duration_s", 0.5))
         return int(max(300, min(900, round(est_s * 1.6 + 120.0))))
 
+    stop_check: Callable[[], bool] | None = None
+
+    def _execute_left_pinch(self, plan_dict: dict[str, Any], out_dir: Path) -> dict[str, Any]:
+        """左手低桌技能边看边走，不能像普通动作程序那样一次下发。没抓成但已收回手臂时正常返回，供下一轮重试。"""
+        from pipeline.aspire.left_pinch_skill import execute_left_pinch
+        from pipeline.aspire.left_pinch_ssh import SshPort
+
+        port = SshPort(self.ssh_cmd, self.ros_setup, out_dir, env=self.ssh_env, stop_check=self.stop_check)
+        res: dict[str, Any] = {"ok": False}
+        try:
+            res = execute_left_pinch(plan_dict, port)
+        except Exception as exc:
+            res["error"] = str(exc)
+            raise RuntimeError(f"真机执行中止：{exc}") from exc
+        finally:
+            port.close()
+            res.update(program_type=plan_dict["program_type"], arm="left", arms_used=["left"])
+            res.update(stitch_execution_photos(out_dir, port.snaps(), "left"))
+            (out_dir / "report.json").write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+        return res
+
     def execute_grasp_plan(self, plan_dict: dict[str, Any], out_dir: Path) -> dict[str, Any]:
         out_dir.mkdir(parents=True, exist_ok=True)
+        if plan_dict.get("program_type") == "left_pinch_v1":
+            return self._execute_left_pinch(plan_dict, out_dir)
         script = (
             REMOTE_EXECUTE_PROGRAM_SCRIPT
             if plan_dict.get("program_type") == "action_program_v1"

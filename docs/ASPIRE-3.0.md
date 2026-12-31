@@ -129,3 +129,71 @@ node --test web/tests/aspire3.browser.cjs
 ```
 
 浏览器回归需要 Chrome 和 `playwright-core`，安装方式见[离线测试](离线测试.md#浏览器交互回归)。这条测试启动专用环回服务并在一次性目录实际运行 MuJoCo，覆盖回放、技能版本、进化、文件损坏与页面恢复。
+
+## 实测低桌场景和左侧动态
+
+2026-12-30 的真机测量整理成两份参数，都默认关闭，已有场景和评测不受影响：
+
+| 参数 | 内容 | 启用方式 |
+| --- | --- | --- |
+| [scene_left_760.json](../pipeline/aspire/scene_left_760.json) | 760 mm 低桌的桌面位置和倾斜、方块和纸盒尺寸、头部和左腕相机外参、9 次抓取的位置和手指读数 | 场景里写 `"profile": "left_760"`，或直接用 `real_cases()` |
+| [real_dynamics_left.json](../pipeline/aspire/real_dynamics_left.json) | 左臂延迟、滞后和摩擦死区，手指角度、连杆和安装偏差，腕手质量，接触参数 | `KuavoBoxEnv(..., real_dynamics=True)` |
+
+启用实测动态后，`move_to_pose` 会等左臂停稳，再按剩余误差补偿最多两次，动作明显变慢。
+
+用真机抓取检验手和接触，结果应为 63 次全部夹住：
+
+```bash
+PYTHONPATH=.:.venv/aspire-upstream/src .venv/bin/python -m pipeline.aspire.real_grasp_replay --offsets
+```
+
+加 `--place` 跑首次入盒的整回合，加 `--plain` 用原手部参数作对照。
+
+使用前要知道：
+
+- 接触参数是用这 9 次抓取反推的，同一批数据不能再当独立验证。摩擦、泡棉软硬、夹持力、方块和纸盒质量都没有实测，场景文件的 `assumed` 列出了所有假设值。
+- 仿真里食指比真机早停约 5 级，中指会碰到方块，真机的中指基本不碰。仿真全部夹住，不等于真机成功率。
+- 近桌时，按关节角推算的手比实际高 5.5–17.6 mm，随姿态变化。它只用来摆放回放场景，没有当常数补进模型。
+- 默认腕姿不能用于低桌，9 个位置全部失败，请用下面的低桌手姿。
+- 右手没有实测，仍是原参数。
+
+### 低桌捏取手姿
+
+[low_table_pinch.py](../pipeline/aspire/low_table_pinch.py) 用真机抓取的手姿：掌心朝下，拇指和手指对捏。手先停在方块后上方，降到桌边，再向前滑 23 mm 套住方块后合拢。视觉定位、掉落判断和重抓沿用原策略。
+
+```bash
+PYTHONPATH=.:.venv/aspire-upstream/src .venv/bin/python -m pipeline.aspire.low_table_pinch
+```
+
+默认跑 9 个真机位置，加 `--random 30` 跑随机位置。在代码里用 `run_case(case)`，或把 `simulation=PinchSimulation` 传给 `run_episode`。
+
+- 只有左手，只在仿真里验证过，不连接机器人。
+- 高度最敏感：手偏高 10 mm 开始掉，偏高 15 mm 全部失败，水平偏 10 mm 仍能抓住。真机近桌时推算的手高与实际差 5.5–17.6 mm，上机前必须用腕部相机在近处修正高度。
+- 左臂够不到盒子正中，方块放在靠机器人、靠左的位置，离盒壁约 50 mm。
+- 实测场景的验收把拇指和手指对捏也算作夹住，原场景仍要求贴住手掌，两边的成绩不能直接比较。
+
+### 真机同款流程
+
+[left_pinch_skill.py](../pipeline/aspire/left_pinch_skill.py) 是真机自主任务使用的左手低桌技能，仿真里可以跑同一份代码。关节反馈会加入固定误差，复现近桌时推算高度偏高的现象，由左腕相机逐段修正。
+
+```bash
+PYTHONPATH=.:.venv/aspire-upstream/src .venv/bin/python -m pipeline.aspire.left_pinch_sim
+```
+
+常用参数：`--random N` 跑随机位置，`--joint-error high` 加大误差，`--head-error-mm 12` 加入头部定位误差，`--no-correct` 关掉腕部修正作对照。尚未在真机上验证。
+
+### 批量生成训练示范
+
+[sim_demos.py](../pipeline/aspire/sim_demos.py) 在实测低桌场景里自动生成左手抓放示范，导出 GR00T v2.1 和 LeRobot v3 两份数据集，字段、手部顺序和头部画面朝向与真机数据集一致。
+
+```bash
+PYTHONPATH=.:.venv/aspire-upstream/src .venv/bin/python -m pipeline.aspire.sim_demos --episodes 20 --name kuavo-sim-试跑
+```
+
+数据写到 `datasets/`，不进 git。`--seed` 是起始种子，分批生成时用不重叠的种子。`--check` 只检查动作能否完成，不渲染也不写盘。
+
+- 动作全程连续，只在合拢和松手时停。指令按实测的滞后提前量下发，与实测关节角之差不超过下位机的 0.25 rad 上限。
+- 每回合随机变化方块、纸盒和站位，两路相机的位置，关节读数误差，摩擦和质量，手臂滞后，以及灯光、颜色、背景和桌上杂物。随机量都写在数据集的 `meta/kuavo_source.json`。
+- 没入盒、碰到桌面或盒壁、够不到的回合不导出，原因同样写在清单里。
+- 右腕相机没有标定，按左腕镜像推出。右臂保持垂下，右腕画面每回合只渲染一次。
+- 捏合点、相机和滞后参数重新标定后，已有的仿真数据要重新生成。

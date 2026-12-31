@@ -1,5 +1,7 @@
 # Kuavo ASPIRE 抓水瓶落地方案
 
+> 已归档（2026-12-30）。只作历史参考，文中的计划、门禁和规则不再执行，现行规则见 [AGENTS.md](../../AGENTS.md)。
+
 ## Release 数据检查
 
 从本仓库 [Release `bag`](https://github.com/Shimmersss/Robot-Harness/releases/tag/bag) 下载了 `pick_up_the_water_bottle_trial_20261112-201918-816113816.bag`，原件保存在 `datasets/aspire/`。文件大小为 234,817,496 字节，SHA-256 与 Release 登记值一致，为 `6e8cfb6cef6f2158d4f4988007ef5d19b75e9aed494e25c83b8cf79f790160a1`。
@@ -21,7 +23,7 @@ ASPIRE 的核心循环是用程序完成任务、记录感知与动作调用、�
 1. **离线回放和感知基线。** 在 `pipeline/aspire/` 增加只读入口，复用 `pipeline/convert/bag_episode.py` 的对齐和 `web/replay_diagnostics.py` 的异常索引。按帧提供三路图像、28 轴姿态和 26 维状态与动作。先人工标注腕部画面的可见瓶子，以及头部空帧、遮挡帧。用红标做一个 CPU 检测基线，每帧记录相机、时间、候选框和拒绝原因。验收时用标注计算误报、漏报和框重叠度，并确认能从结果跳回原画面。当前录制用于调试，另采的独立场景用于泛化评测。
 2. **补齐只读几何观测。** 核查头部 Orbbec 的彩色与对齐深度话题、`CameraInfo`、深度单位和时间戳，并核对相机到机身基座的外参。下一次采集把瓶子放在头部视野内、固定桌面上，使用带标签的瓶子。记录静态场景中几个已知瓶位，核对反投影后在基座坐标系的误差和重复性。透明瓶身的深度空洞单独统计。
 3. **仿真闭环。** 先验证乐聚 MuJoCo 环境能加载 v45 本体和灵巧手，再搭建固定桌面和瓶子，先测试一侧手。用小接口封装观测、目标定位、规划、仿真执行和结果核验。每次试验保存输入画面、定位结果、规划失败原因、仿真执行轨迹和结果标签。用一组瓶位调试，再用不同的留出瓶位计算抓起并保持的成功率、碰撞次数和失败原因。任务成功由仿真中的瓶子与手、桌面的关系独立判断。 [乐聚仿真手册](https://kuavo.lejurobot.com/beta_manual/basic_usage/kuavo-ros-control/docs/4%E5%BC%80%E5%8F%91%E6%8E%A5%E5%8F%A3/%E4%BB%BF%E7%9C%9F%E7%8E%AF%E5%A2%83%E4%BD%BF%E7%94%A8/)
-4. **人工关卡。** 仿真通过后再评估现有下位机执行节点与适配层的接口。按[计划书](计划书.md)的人工关卡执行，现场逐步确认。实机验收以实际夹稳、离开支撑面并保持为准，记录试验结果和对应 Bag。
+4. **人工关卡。** 仿真通过后再评估现有下位机执行节点与适配层的接口。按[计划书](../计划书.md)的人工关卡执行，现场逐步确认。实机验收以实际夹稳、离开支撑面并保持为准，记录试验结果和对应 Bag。
 
 本次完成 Release 下载、离线数据质量检查和三路抽帧复核。尚未运行瓶子检测、几何定位、仿真或真机试验。
 
@@ -112,7 +114,7 @@ PYTHONPATH="$PWD/.venv/aspire-upstream/src" \
 
 ## Isaac Sim 抓瓶场景
 
-用 [导出脚本](../pipeline/aspire/isaac_export.py) 将固定底座的 Kuavo v45、v49 左手、网格、五个瓶位的关节轨迹及上游 ASPIRE 记录器打包。桌面高 0.95 米，红色圆柱瓶重 45 克。导出会先按已知瓶位在 MuJoCo 重跑各案例，并将基线结果写入 `task.json`。下面的命令生成一个新目录。
+用 [导出脚本](../../pipeline/aspire/isaac_export.py) 将固定底座的 Kuavo v45、v49 左手、网格、五个瓶位的关节轨迹及上游 ASPIRE 记录器打包。桌面高 0.95 米，红色圆柱瓶重 45 克。导出会先按已知瓶位在 MuJoCo 重跑各案例，并将基线结果写入 `task.json`。下面的命令生成一个新目录。
 
 ```bash
 MUJOCO_GL=disable .venv/aspire-runtime/bin/python -m pipeline.aspire.isaac_export \
@@ -170,7 +172,7 @@ export KUAVO_ASPIRE_MODEL='你的模型名'
 
 ### 本机 MuJoCo 右臂小方块抓叠 ASPIRE 智能体闭环
 
-新增 [kuavo_cube_env.py](../pipeline/aspire/kuavo_cube_env.py) 与 [cube_agent_loop.py](../pipeline/aspire/cube_agent_loop.py)，将 ASPIRE 智能体闭环从单行 RGB 阈值升级为**完整 Python 抓取/叠放控制程序的沙箱生成、诊断与迭代修订**：
+新增 [kuavo_cube_env.py](../../pipeline/aspire/kuavo_cube_env.py) 与 [cube_agent_loop.py](../../pipeline/aspire/cube_agent_loop.py)，将 ASPIRE 智能体闭环从单行 RGB 阈值升级为**完整 Python 抓取/叠放控制程序的沙箱生成、诊断与迭代修订**：
 
 - **仿真与工具适配**：固定底座 Kuavo v45 + v49 右手（7 轴右臂 + 10 轴手指 + `r_grasp_tcp` 抓取中心），桌面布置黄（待抓）、红（底座）、绿/蓝（干扰）四个 5.2 cm 自由刚体方块，划分 2 个开发场景（`dev-1`, `dev-2`）与 3 个独立留出场景（`held_out-1..3`）。通过上游 `NVlabs/ASPIRE` 的 `ToolRegistry` 和 `ProgramExecutor` 仅向生成程序暴露 `get_task_context`、`get_robot_state`、`localize_object`、`move_to_pose`、`open_gripper`、`close_gripper` 等公开工具，严禁读取仿真真值坐标或判定逻辑；头部纯 RGB-D 顶面定位误差实测 2.3–6.7 mm。
 - **独立物理验收**：程序结束后额外保持 0.8 秒物理步进，独立检查黄色方块抬升净空 ≥ 5 cm、掌指持续接触、叠放高度差与水平偏移 ≤ 3.2 cm、黄红持续接触、手完全撤离且无碰桌/自碰撞。
@@ -194,14 +196,14 @@ PYTHONPATH="$PWD/.venv/aspire-runtime/lib/python3.12/site-packages:$PWD/.venv/as
 
 ### 离线手部通道治理、6↔10 关节映射与真机安全执行桥（2026-12-03）
 
-- **历史 Bag 一致性核对**：离线比对 2026-11-12（抓瓶）与 2026-12-02（叠方块）两份真实 Bag，结合 [capture_ik.py](../pipeline/operate/kuavo_quest_head/capture_ik.py#L51-L52) 的左右手指令互换补丁，确认该台设备长期存在腕相机与灵巧手通道同时左右互换。
-- **可追溯 `hand_profile`**：在 [bag_episode.py](../pipeline/convert/bag_episode.py)、[episodes.py](../web/episodes.py)、[export_dataset.py](../pipeline/convert/export_dataset.py) 及训练台导入页新增 `hand_profile`（`standard` / `swapped_hands`），与 `camera_profile` 一并计入版本化索引键和导出元数据 `meta/kuavo_source.json`，历史无标记索引兼容默认 `standard`。
-- **强脑手 6↔10 映射**：新增 [qiangnao_mapping.py](../pipeline/aspire/qiangnao_mapping.py)，提供 6 路真机语义（`0–100`）↔ v49 仿真 10 关节（弧度）双向换算及物理/ROS 通道互转，并已接入 [kuavo_cube_env.py](../pipeline/aspire/kuavo_cube_env.py) 复测小方块叠放 5/5 场景全部通过（`calibrated_on_hardware=False`，真机开机后再做单指低幅标定）。
-- **真机安全执行桥（离线替身版）**：新增 [kuavo_real_bridge.py](../pipeline/aspire/kuavo_real_bridge.py) 与 [test_real_bridge.py](../pipeline/aspire/test_real_bridge.py)，默认 `allow_physical_motion=False` 只读互锁，内置单流新鲜度与 RGB-D 同步闸门、电机故障码拦截、急停检查、多步轨迹中途过期立即丢弃剩余航点、14 轴关节限幅与单步跳变限速、以及 `swapped_hands` 物理路由。当前验收范围为离线替身测试与本机 MuJoCo；实机开机后的单指标定、ROS1 实时传输接入与人工关卡空跑仍待现场验收。
+- **历史 Bag 一致性核对**：离线比对 2026-11-12（抓瓶）与 2026-12-02（叠方块）两份真实 Bag，结合 [capture_ik.py](../../pipeline/operate/kuavo_quest_head/capture_ik.py#L51-L52) 的左右手指令互换补丁，确认该台设备长期存在腕相机与灵巧手通道同时左右互换。
+- **可追溯 `hand_profile`**：在 [bag_episode.py](../../pipeline/convert/bag_episode.py)、[episodes.py](../../web/episodes.py)、[export_dataset.py](../../pipeline/convert/export_dataset.py) 及训练台导入页新增 `hand_profile`（`standard` / `swapped_hands`），与 `camera_profile` 一并计入版本化索引键和导出元数据 `meta/kuavo_source.json`，历史无标记索引兼容默认 `standard`。
+- **强脑手 6↔10 映射**：新增 [qiangnao_mapping.py](../../pipeline/aspire/qiangnao_mapping.py)，提供 6 路真机语义（`0–100`）↔ v49 仿真 10 关节（弧度）双向换算及物理/ROS 通道互转，并已接入 [kuavo_cube_env.py](../../pipeline/aspire/kuavo_cube_env.py) 复测小方块叠放 5/5 场景全部通过（`calibrated_on_hardware=False`，真机开机后再做单指低幅标定）。
+- **真机安全执行桥（离线替身版）**：新增 [kuavo_real_bridge.py](../../pipeline/aspire/kuavo_real_bridge.py) 与 [test_real_bridge.py](../../pipeline/aspire/test_real_bridge.py)，默认 `allow_physical_motion=False` 只读互锁，内置单流新鲜度与 RGB-D 同步闸门、电机故障码拦截、急停检查、多步轨迹中途过期立即丢弃剩余航点、14 轴关节限幅与单步跳变限速、以及 `swapped_hands` 物理路由。当前验收范围为离线替身测试与本机 MuJoCo；实机开机后的单指标定、ROS1 实时传输接入与人工关卡空跑仍待现场验收。
 
 ### 双臂「方块入盒」仿真环境与 ASPIRE 智能体闭环（2026-12-09）
 
-基于 2026-12-07 实机清洗数据集（`kuravo_bags/clean/20261207-put-foam-block-in-box/`，19 段 `put the foam block in the box`：左 10 段 + 右 9 段，复核通过 17 段，失败模式 B5 右臂抬升不足撞倒纸盒、C1 左臂偏高/偏心落盒后），新增 [kuavo_box_env.py](../pipeline/aspire/kuavo_box_env.py)、[box_agent_loop.py](../pipeline/aspire/box_agent_loop.py) 与 [test_box_env.py](../pipeline/aspire/test_box_env.py)：
+基于 2026-12-07 实机清洗数据集（`kuravo_bags/clean/20261207-put-foam-block-in-box/`，19 段 `put the foam block in the box`：左 10 段 + 右 9 段，复核通过 17 段，失败模式 B5 右臂抬升不足撞倒纸盒、C1 左臂偏高/偏心落盒后），新增 [kuavo_box_env.py](../../pipeline/aspire/kuavo_box_env.py)、[box_agent_loop.py](../../pipeline/aspire/box_agent_loop.py) 与 [test_box_env.py](../../pipeline/aspire/test_box_env.py)：
 
 - **双臂 MuJoCo 仿真场景**：固定底座 Kuavo v45 + v49 **左右双手**（14 轴双臂 + 20 轴双灵巧手 + `l_grasp_tcp` / `r_grasp_tcp`，均接入强脑手 6↔10 映射）。桌面中央放置 5 片几何体构成的**自由刚体开放式纸盒**（`freejoint`，17.6×17.6×12.8 cm，撞壁会真实倾倒/移位以复现 B5 失败），左右摆位点放置 5.6 cm 橙色泡棉方块；划分 4 个开发场景（左 2 + 右 2）与 4 个独立留出场景（左 2 + 右 2，含不同头角与摆位偏移）。
 - **公开工具与独立验收**：仅暴露头部 RGB-D 感知（`"orange foam block"` 与 `"cardboard box"`，实测定位误差约 0–3 mm）及 `arm="left"|"right"` 双臂运动/手部原语；独立物理验收在程序结束后保持 0.8 s，逐项检查同侧臂选择、夹持稳定、越过盒沿净空、方块落入盒内局部空间、纸盒直立未推偏（倾角 ≤ 15°、移位 ≤ 5.5 cm）、松手撤离及零碰撞，并给出 B5/C1 类型诊断反馈。
@@ -228,25 +230,25 @@ PYTHONPATH="$PWD/.venv/aspire-runtime/lib/python3.12/site-packages:$PWD/.venv/as
 沿「先跑明白纯 ASPIRE 代码即策略，再按需做数据蒸馏/混训」路线，补齐仿真压测、开放词汇真机感知与统一真机适配层：
 
 1. **多代困难场景进化与 20 场景随机压力测试**：
-   - 在 [kuavo_box_env.py](../pipeline/aspire/kuavo_box_env.py) 新增 6 场景困难基准 `hard_eval`（旋转泡棉方块、变高/偏置纸盒、蓝绿干扰物、不同头角及浅俯角滑脱边界）、随机采样器 `sample_randomized_case()`、3 路仿真相机 15 Hz 轨迹录制与综合 `fitness_score`，并新增 20 场景压测脚本 [stress_test_box.py](../pipeline/aspire/stress_test_box.py)。
+   - 在 [kuavo_box_env.py](../../pipeline/aspire/kuavo_box_env.py) 新增 6 场景困难基准 `hard_eval`（旋转泡棉方块、变高/偏置纸盒、蓝绿干扰物、不同头角及浅俯角滑脱边界）、随机采样器 `sample_randomized_case()`、3 路仿真相机 15 Hz 轨迹录制与综合 `fitness_score`，并新增 20 场景压测脚本 [stress_test_box.py](../../pipeline/aspire/stress_test_box.py)。
    - **第 2 代困难进化（`run-20261209T141330.458702Z-b9214638`）**：基线 `0/4`（fitness `0.0566`）→ Gen 1 `4/4`（`1.0457` / `1.0498`）→ Gen 2 `model_r2_2` **`4/4`**（fitness **`1.0531`**），留出集 **`4/4`**（`1.0469`）；但在 20 场景随机压测中为 **`18/20`（90.0%）**，暴露了浅俯角（`seed=104`/`109`）抓握滑脱问题。
    - **第 3 代定向进化（`run-20261209T144010.258865Z-a67a0c84`）**：将浅俯角滑脱边界加入 `hard_eval` 后，大模型在 `model_r2_1` 自主演化出**抓取后视觉复检 + 滑脱重定位多偏航重试（`yaw_retry`）**策略，扩展 6 场景 `hard_eval` 从 `5/6` 升至 **`6/6（100%）`**（fitness `1.0391`），留出集 **`4/4（100%）`**，20 场景随机压测提升至 **`19/20`（95.0%，左 `9/10`、右 `10/10`，平均 fitness `1.0204`，最大盒倾角 `0.03°`，0 撞壁）**。
 2. **`5090-2` 上 `Cosmos-Reason2-2B` 开放词汇真机感知实测**：
-   - 新增 [vlm_perception_server.py](../pipeline/aspire/vlm_perception_server.py) 与 [real_perception.py](../pipeline/aspire/real_perception.py)（RealSense RGB-D 掩码反投影、Kuavo 头部 FK/手眼外参、可插拔颜色/HTTP 开放词汇分割器）。
+   - 新增 [vlm_perception_server.py](../../pipeline/aspire/vlm_perception_server.py) 与 [real_perception.py](../../pipeline/aspire/real_perception.py)（RealSense RGB-D 掩码反投影、Kuavo 头部 FK/手眼外参、可插拔颜色/HTTP 开放词汇分割器）。
    - 复用 `5090-2` 已有只读权重 `~/lzx/GR00T/models/Cosmos-Reason2-2B`（工作输出隔离在 `/data/ljy/kuavo_vla/`），对全部 **19 段真实 2026-12-07 Kuavo 头部相机帧（A1–A6、B1–B6、C1–C7）**做零样本定位实测：在背景红椅、与纸盒同色的瓦楞纸桌面及机械手半遮挡下，橙色泡棉方块与中央纸盒定位均达 **`19/19（100%）`**，由此推导的左右臂 **`19/19（100%）`** 与真实记录一致（平均定位耗时 3.78 s/次，模型加载 1.39 s）。同时确认 2B 模型零样本问答验收偏乐观（漏判 B5/C1 两段细微失败），后续真机验收以几何核验为主、VLM 负责开放词汇目标定位。
 3. **统一真机 ASPIRE 适配层与 19 段真实画面只读 Dry-Run**：
-   - 在 [kuavo_real_bridge.py](../pipeline/aspire/kuavo_real_bridge.py) 补齐默认只读互锁（`read_only=True`）的 `ROS1KuavoTransport`；新增 [kuavo_real_aspire.py](../pipeline/aspire/kuavo_real_aspire.py)，将与仿真完全同构的 `ToolRegistry` 接到 `RealScenePerception` + Kuavo v45 多初值有界 IK + `KuavoRealBridge`。
+   - 在 [kuavo_real_bridge.py](../../pipeline/aspire/kuavo_real_bridge.py) 补齐默认只读互锁（`read_only=True`）的 `ROS1KuavoTransport`；新增 [kuavo_real_aspire.py](../../pipeline/aspire/kuavo_real_aspire.py)，将与仿真完全同构的 `ToolRegistry` 接到 `RealScenePerception` + Kuavo v45 多初值有界 IK + `KuavoRealBridge`。
    - 将仿真进化出的 `selected_program.py` **不改一行代码**在全部 19 段真实画面 + `Cosmos-Reason2-2B` 检测框上执行离线 Dry-Run：**`19/19`** `program_ok=True`、**`19/19`** 选臂正确、每段规划 `92–158` 步关节限幅与单步限速航点、且 **`19/19`** 被 `safety_interlock` 拦截（`command_publish_count == 0`，零物理运动）。
 4. **6 维逐指灵巧手原语开放（仿真与真机适配层对齐）**：
-   - 在 [qiangnao_mapping.py](../pipeline/aspire/qiangnao_mapping.py) 新增 `coerce_qiangnao_6()`（支持 6 维列表或按手指名传字典）及 `pinch`（拇指+食指精细捏取）、`flat_spread`（五指展平）手型预设；
-   - 在 [kuavo_box_env.py](../pipeline/aspire/kuavo_box_env.py)、[kuavo_real_aspire.py](../pipeline/aspire/kuavo_real_aspire.py) 和 [box_agent_loop.py](../pipeline/aspire/box_agent_loop.py) 同步注册并暴露 `set_hand_fingers(fingers_6, arm=...)`、`set_hand_preset(preset, open_level, arm=...)` 与 `get_hand_state(arm=...)`（通过 `ToolRegistry(shared_public_names=...)` 纳入白名单），并确保后续 `move_to_pose`/`go_home` 保持自定义 6 维手势不被 1D 夹爪覆盖，同时修正仿真自碰撞判定以允许同侧手内正常拇指对掌/捏合接触。
+   - 在 [qiangnao_mapping.py](../../pipeline/aspire/qiangnao_mapping.py) 新增 `coerce_qiangnao_6()`（支持 6 维列表或按手指名传字典）及 `pinch`（拇指+食指精细捏取）、`flat_spread`（五指展平）手型预设；
+   - 在 [kuavo_box_env.py](../../pipeline/aspire/kuavo_box_env.py)、[kuavo_real_aspire.py](../../pipeline/aspire/kuavo_real_aspire.py) 和 [box_agent_loop.py](../../pipeline/aspire/box_agent_loop.py) 同步注册并暴露 `set_hand_fingers(fingers_6, arm=...)`、`set_hand_preset(preset, open_level, arm=...)` 与 `get_hand_state(arm=...)`（通过 `ToolRegistry(shared_public_names=...)` 纳入白名单），并确保后续 `move_to_pose`/`go_home` 保持自定义 6 维手势不被 1D 夹爪覆盖，同时修正仿真自碰撞判定以允许同侧手内正常拇指对掌/捏合接触。
 5. **仿真 GR00T v2.1 导出脚手架（预备，待纯 ASPIRE 跑明白后再混训）**：
-   - 新增 [export_sim_lerobot.py](../pipeline/aspire/export_sim_lerobot.py)（支持多进程批量 rollout 与 `validate_dataset()` 自检），已在单测中验证导出 2 回合通过校验，并校正了仿真双腕相机朝向；目前按计划暂不在 `5090-2` 启动 GR00T 混训。
+   - 新增 [export_sim_lerobot.py](../../pipeline/aspire/export_sim_lerobot.py)（支持多进程批量 rollout 与 `validate_dataset()` 自检），已在单测中验证导出 2 回合通过校验，并校正了仿真双腕相机朝向；目前按计划暂不在 `5090-2` 启动 GR00T 混训。
 
 ### 实机上机联调第 1–3 步与 3D 桌面全连杆避碰护栏（2026-12-10）
 
-- **第 1 步（纯只读感知核验）**：确认实机奥比中光头部深度话题为 `/head_camera/depth/image_raw`（`16UC1` mm，RGB-D 时间差 13.78 ms，有效深度 83.38%，`fx=367.10`）；发现线上 `/head_camera_calibrated_mount` 下俯角比真实相机少 `+45.74°`，新增 [real_perception.py](../pipeline/aspire/real_perception.py) `align_camera_extrinsics_to_table_plane()` 用实时水平桌面深度法向量重力调平，在 `5090-2` `Cosmos-Reason2-2B`（抗橙色芬达易拉罐干扰）配合下准确测得实机桌面 `z = +0.183 m`、方块高 `4.9 cm`、纸盒高 `11.7 cm`。
+- **第 1 步（纯只读感知核验）**：确认实机奥比中光头部深度话题为 `/head_camera/depth/image_raw`（`16UC1` mm，RGB-D 时间差 13.78 ms，有效深度 83.38%，`fx=367.10`）；发现线上 `/head_camera_calibrated_mount` 下俯角比真实相机少 `+45.74°`，新增 [real_perception.py](../../pipeline/aspire/real_perception.py) `align_camera_extrinsics_to_table_plane()` 用实时水平桌面深度法向量重力调平，在 `5090-2` `Cosmos-Reason2-2B`（抗橙色芬达易拉罐干扰）配合下准确测得实机桌面 `z = +0.183 m`、方块高 `4.9 cm`、纸盒高 `11.7 cm`。
 - **第 2 步（强脑手低幅标定，只动手不动臂）**：分阶段低幅测试反馈误差 ≤ 1%、0 故障，肉眼实机确认 `hand_profile="swapped_hands"`。
-- **第 3 步复盘与硬防护**：空桌试跑中暴露直接从垂臂 `start` 线性插值到低位 `ready` 会扫过桌沿的问题（现场手部无损，已关机停止试验）。已在 [kuavo_real_aspire.py](../pipeline/aspire/kuavo_real_aspire.py) 强制增加 `TabletopSafetyZone` 四连杆（`tcp`/`wrist`/`forearm_mid`/`elbow`）逐中间步 3D 禁入区校验，并固化左右臂镜像的三段式「**先往后屈肘 (`tuck_back`) → 桌沿后方抬高越过桌面 (`lift_behind`) → 高位前伸 (`reach_high`)**」抬臂及逆序收臂过渡轨迹，单测已复现拦截原碰撞路径并验证新轨迹零违规。
+- **第 3 步复盘与硬防护**：空桌试跑中暴露直接从垂臂 `start` 线性插值到低位 `ready` 会扫过桌沿的问题（现场手部无损，已关机停止试验）。已在 [kuavo_real_aspire.py](../../pipeline/aspire/kuavo_real_aspire.py) 强制增加 `TabletopSafetyZone` 四连杆（`tcp`/`wrist`/`forearm_mid`/`elbow`）逐中间步 3D 禁入区校验，并固化左右臂镜像的三段式「**先往后屈肘 (`tuck_back`) → 桌沿后方抬高越过桌面 (`lift_behind`) → 高位前伸 (`reach_high`)**」抬臂及逆序收臂过渡轨迹，单测已复现拦截原碰撞路径并验证新轨迹零违规。
 
 当前验收限于本机 MuJoCo 仿真、实机第 1 步只读感知、第 2 步低幅手标定与离线全连杆避碰单测；新的三段式安全抬臂/收臂轨迹与第 4 步实机抓取待下次开机按人工关卡验证。
