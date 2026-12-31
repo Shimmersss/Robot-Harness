@@ -14,6 +14,7 @@ import contactmap
 import ingest
 import movie
 import protocol as p
+import restore
 import vault
 
 CLOUD = Path("vault")
@@ -157,8 +158,16 @@ def run():
     )
     env = movie.world()
     sealed = []
+    verified = p.read("restored.json")["videos"] if restore.archived(Path(".")) else {}
     try:
         for group in p.pack_order():
+            if group in verified:
+                p.require(
+                    p.digest(f"saved/study-{group}.json") == verified[group],
+                    group + " 已恢复的录像清单发生变化",
+                )
+                sealed.append(group)
+                continue
             records = {}
             for tags in p.group_keys(group):
                 key = p.key(*tags)
@@ -178,11 +187,26 @@ def run():
                     [sys.executable, "-B", "enrich.py", str(len(sealed))], check=False
                 )
                 print("增补结果", proc.returncode, flush=True)
+                if len(sealed) == len(list(p.pack_order())):
+                    proc.check_returncode()
         while not Path("evaluate.exit").is_file():
             time.sleep(2)
         p.require(Path("evaluate.exit").read_text().strip() == "0", "评测未正常完成")
         event = json.loads(Path("progress.jsonl").read_text().splitlines()[-1])
         p.require(event["event"] == "done" and event["trials"] == 1440, "最终记录有误")
+        for _ in range(120):
+            if (
+                Path("raw-ready.json").is_file()
+                and (CLOUD / "raw-ready.json").is_file()
+            ):
+                break
+            time.sleep(1)
+        p.require(
+            (CLOUD / "raw-ready.json").is_file()
+            and (CLOUD / "study/analysis.json").is_file()
+            and p.read(CLOUD / "study/analysis.json")["n"] == event["trials"],
+            "末版汇总缺失",
+        )
         p.write(
             "delivery.json",
             dict(

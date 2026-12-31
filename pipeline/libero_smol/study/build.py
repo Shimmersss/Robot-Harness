@@ -259,6 +259,19 @@ def lesson(root, date):
     return data, c
 
 
+def recap_links(root, date):
+    """只在阶段报告、合订本和本地回放均在时显示第三篇入口。"""
+    study = root / "recap-generalization-20261230"
+    files = ("report.html", "watch.html", "handbook-880.pdf", "metadata/check-0880/interim.json")
+    if date != "20261229" or not all((study / name).is_file() for name in files):
+        return ""
+    return ('<p class="note screen"><b>泛化复测</b>　'
+            f'<a href="../{study.name}/report.html">880 回合阶段报告</a>　'
+            f'<a href="../{study.name}/watch.html">同步回放三组录像</a>　'
+            f'<a href="../{study.name}/handbook-880.pdf">三篇合订 PDF</a>'
+            '　已配齐的 840 回合用于比较。</p>')
+
+
 def build(out):
     match = re.fullmatch("study-([0-9]{8})", out.name)
     require(match, "请以 study-年月日 命名")
@@ -277,7 +290,7 @@ def build(out):
                  '<a href="../colab-full-rl-20261230/report.html">全量微调、PPO 和 RECAP 对照</a>　'
                  '<a href="../colab-full-rl-20261230/watch.html">逐帧看夹爪和奶酪 ↗</a>'
                  '　新一轮仿真单独统计。</p>')
-    content = content.replace("{{FOLLOWUP_LINK}}", links)
+    content = content.replace("{{FOLLOWUP_LINK}}", links + recap_links(root, date))
     paper = all((out/f"paper.{ext}").is_file() for ext in ("html", "pdf", "docx"))
     content = content.replace("{{PAPER_LINK}}", '<a href="paper.html">论文版</a>' if paper else "")
     files = ('<a href="paper.pdf" download>论文 PDF</a><a href="paper.docx" download>论文 Word</a>')
