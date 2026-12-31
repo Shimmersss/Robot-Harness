@@ -306,7 +306,7 @@ def run_episode(seed: int, folder: Path | None = None) -> dict:
         right_cam.pos[:] = pose[:, 3]
         right_cam.quat[:] = Rotation.from_matrix(pose[:, :3] @ np.diag([1, -1, -1])).as_quat(scalar_first=True)
         right_cam.fovy[:] = model.cam(LEFT_WRIST_CAMERA).fovy
-        model.geom_friction[env.block_geom, 0] *= ep["friction"]
+        env.set_block_friction(model.geom_friction[env.block_geom, 0] * ep["friction"])
 
         dynamics = json.loads(PARAMS_PATH.read_text(encoding="utf-8"))["arm"]
         servo = np.array(dynamics["tau_s"]) - left.tau
