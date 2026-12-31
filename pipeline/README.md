@@ -14,7 +14,7 @@
 | `smolvla/` | SmolVLA 短训入口，复用训练机已有的 lerobot 环境和基座权重 | 训练机 | 5 | 200 步短训在 RTX 4090 上跑通，可从 Mac 训练台网页启动，结束后自动做离线推理检查 |
 | [`libero_smol/`](libero_smol/README.md) | LIBERO 奶油奶酪盒入篮，含示范采集、SmolVLA 微调、闭环评测和离线回放 | Mac mini + 训练机 | 仿真 | 单臂 Panda 夹爪实验，与真机控制独立 |
 | `eval/` | 开环评测和真机试验记录 | 训练机 | 5、9、10 | [实验室](../docs/训练台2.0.md)支持 GR00T 与 Kuavo-VLA 归档、基线和分段回放，SmolVLA 快速检查已接入任务页 |
-| `aspire/` | [3.0 本机离线实验](../docs/ASPIRE-3.0.md)从 `lab_v3.py` 进入，提供视觉纠偏、重抓、技能版本和参数进化。另有 Code-as-Policies 仿真、双臂手眼标定、直腕原语与多模态真机闭环。举臂准备位筛选见 `optimize_vla_pose.py` 和 `search_h.py`。[实测低桌场景和左侧动态](../docs/ASPIRE-3.0.md#实测低桌场景和左侧动态)可选用，用 `real_grasp_replay.py` 对照真机抓取，低桌抓取用 `low_table_pinch.py`，真机自主任务和仿真共用的左手抓取技能在 `left_pinch_skill.py`，批量生成仿真训练示范用 `sim_demos.py` | 本机 + 训练机 + 下位机 | ASPIRE | 3.0 仅验证本地仿真。既有真机路径独立维护 |
+| `aspire/` | [3.0 本机离线实验](../docs/ASPIRE-3.0.md)从 `lab_v3.py` 进入，提供视觉纠偏、重抓、技能版本和参数进化。另有 Code-as-Policies 仿真、双臂手眼标定、直腕原语与多模态真机闭环。举臂准备位筛选见 `optimize_vla_pose.py` 和 `search_h.py`。[实测低桌场景和左侧动态](../docs/ASPIRE-3.0.md#实测低桌场景和左侧动态)可选用，用 `real_grasp_replay.py` 对照真机抓取，低桌抓取用 `low_table_pinch.py`，真机自主任务和仿真共用的左手抓取技能在 `left_pinch_skill.py`，批量生成仿真训练示范用 `sim_demos.py`，近桌手高误差分析用 `near_table_height.py` | 本机 + 训练机 + 下位机 | ASPIRE | 3.0 仅验证本地仿真。既有真机路径独立维护 |
 | `workflow/` | 可视化工作流的后端：13 类节点、4 套模板、人工确认和单节点试跑，由训练台「工作流编排」页调用 | 运行训练台的电脑 | ASPIRE | [历史复盘和离线编译](../docs/工作流离线复盘.md)可用，工作流真机执行未接入 |
 | `kuavo_vla/` | 乐聚 Kuavo-VLA-1.0 离线测试：`make_samples.py` 从 grip1 数据集抽测试样本，`bench_infer.py` 测加载、显存、耗时和开环误差，`run_bench.sh` 是它在 3090 上的运行入口，`analyze_bench.py` 与保持不动基线对比 | 本机 + 训练机 | — | 3090 上离线推理跑通，峰值显存 12.2 GB，加 `--linear-patch --compile` 后单次约 0.42 s；官方训练过的 4 个任务能复现示范，方块入盒零样本误差大于保持不动，不上真机 |
 
