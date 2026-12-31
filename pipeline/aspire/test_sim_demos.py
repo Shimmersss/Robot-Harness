@@ -22,7 +22,7 @@ def replay(row):
     env = KuavoBoxEnv(ROBOT_XML, HAND_XML, ep["case"], real_dynamics=True)
     try:
         data, left = env.data, env.real_left
-        env.model.geom_friction[env.block_geom, 0] *= ep["friction"]
+        env.set_block_friction(env.model.geom_friction[env.block_geom, 0] * ep["friction"])
         apply_dynamics(left, ep)
         arm = actions[:, :7] - np.array(ep["joint_error"])
         data.qpos[env.arm_qpos["left"]] = states[0, :7] - np.array(ep["joint_error"])
@@ -60,6 +60,25 @@ class Sampling(unittest.TestCase):
             self.assertFalse([env.model.geom(i).name for i in range(env.model.ngeom) if env.model.geom(i).name.startswith("look_")])
         finally:
             env.close()
+
+
+@unittest.skipUnless(ASSETS, "缺少本机 Kuavo 模型")
+class BlockFriction(unittest.TestCase):
+    def test_every_contact_with_the_block_uses_the_requested_value(self):
+        for scale in (0.4, 1.0, 1.3):
+            env = KuavoBoxEnv(ROBOT_XML, HAND_XML, real_cases()[0])
+            try:
+                friction, block = env.model.geom_friction, env.block_geom
+                before = friction[:, 0].copy()
+                value = before[block] * scale
+                env.set_block_friction(value)
+                # MuJoCo 取接触双方中较大的系数。
+                np.testing.assert_allclose(np.maximum(friction[:, 0], friction[block, 0]), value)
+                if scale >= 1:
+                    others = np.arange(len(before)) != block
+                    np.testing.assert_array_equal(friction[others, 0], before[others])
+            finally:
+                env.close()
 
 
 @unittest.skipUnless(ASSETS, "缺少本机 Kuavo 模型")
