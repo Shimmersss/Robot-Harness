@@ -5,6 +5,7 @@ import io
 import json
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -15,7 +16,8 @@ from PIL import Image
 from pipeline.aspire import left_pinch_ssh
 from pipeline.aspire.kuavo_box_env import KuavoBoxEnv, real_cases, scene_spec
 from pipeline.aspire.left_pinch_sim import JOINT_ERRORS, SimPort, run_case
-from pipeline.aspire.left_pinch_skill import Block, MotionFault, PlanPort, SkillStop, Twin, execute_left_pinch, plan_left_pinch
+from pipeline.aspire.left_pinch_skill import (Block, LeftPinchSkill, MotionFault, PlanPort, SkillStop, Twin,
+                                              execute_left_pinch, plan_left_pinch)
 from pipeline.aspire.paired_v3 import HAND_XML, ROBOT_XML
 from pipeline.aspire.real_code_policy import PINCH_TO_BOX_DOC, GuardedPolicyCompiler, PolicySafetyError, compile_policy_code
 
@@ -24,6 +26,21 @@ PLANE, BOX = SCENE["table"]["plane_in_base"], SCENE["box"]["center_xy_base_m"]
 BLOCK = SCENE["real_grasps"]["items"][0]["block_center_base_m"]
 CODE = "def run_policy(robot, scene):\n    robot.pinch_to_box('orange', {block}, {box})\n"
 HAS_MODEL = ROBOT_XML.exists() and HAND_XML.exists()
+
+
+def break_lift(twin):
+    """第一次求解提起动作时失败，此时手还没有离开抓取高度。"""
+    solve = twin.solve
+
+    def broken(point, yaw, seed, free):
+        if skill[0].stage == "提起" and not broken.done:
+            broken.done = True
+            raise SkillStop("模拟够不到")
+        return solve(point, yaw, seed, free)
+
+    broken.done, skill = False, []
+    twin.solve = broken
+    return skill
 
 
 def compiler(plane=PLANE):
@@ -110,6 +127,18 @@ class SimulatedGraspTest(unittest.TestCase):
         port.hand = hand
         report = execute_left_pinch(plan_left_pinch("orange", BLOCK, BOX, PLANE), port)
         self.assertIn("没有受阻", report["error"])
+        self.assertEqual(port.env.table_collision_steps, 0)
+        self.assert_home(port)
+
+
+    def test_failed_lift_does_not_press_into_the_table(self):
+        port, twin = self.port(), Twin(PLANE, BLOCK, BOX)
+        self.addCleanup(twin.close)
+        holder = break_lift(twin)
+        holder.append(LeftPinchSkill(twin, port, "orange", BLOCK, BOX))
+        report = holder[0].run()
+        self.assertIn("模拟够不到", report["error"])
+        self.assertEqual(port.env.table_collision_steps, 0)
         self.assert_home(port)
 
 
@@ -118,7 +147,20 @@ class ScriptedPort(PlanPort):
 
     def __init__(self, twin, fail):
         super().__init__(twin, Block(np.r_[twin.table_xy(BLOCK), twin.half_height], 0.0, np.array([48.6, 48.6])))
-        self.fail = fail
+        self.fail, self.stop_after, self.stopped = fail, None, False
+
+    def look(self, name):
+        if self.fail == name:
+            raise SkillStop("模拟的观察失败")
+        seen = super().look(name)
+        if self.fail == "sagged" and name in ("lifted", "before_put_down"):
+            if name == "lifted":
+                raise SkillStop("模拟的观察失败")
+            seen.joints = self.grasped  # 指令已提起，实测还在抓取高度
+        if name == "closed":
+            self.grasped = self.q.copy()
+        self.stopped = self.stopped or name == self.stop_after
+        return seen
 
     def hand(self, levels, **options):
         if self.fail == "stuck" and levels == [0, 100, 0, 0, 0, 0]:
@@ -131,7 +173,7 @@ class ScriptedPort(PlanPort):
         super().move(name, joints, speed, **options)
 
     def stop_requested(self):
-        return self.fail == "stop"
+        return self.fail == "stop" or self.stopped
 
 
 @unittest.skipUnless(HAS_MODEL, "缺少机器人模型")
@@ -156,6 +198,47 @@ class FailureTest(unittest.TestCase):
         tags = [s["tag"] for s in port.steps]
         self.assertNotIn("slide", tags)
         self.assertEqual(tags[-1], "rest")
+
+    def test_stop_is_honoured_until_the_hand_starts_closing(self):
+        for name in ("hover", "near", "low", "slide"):
+            port, run = self.run_with(None)
+            port.stop_after = name
+            with self.subTest(name):
+                self.assertIn("停止请求", run()["error"])
+                self.assertLess(max(s["fingers"][2] for s in port.steps if s["type"] == "hand"), 30)
+                self.assertEqual("slide" in [s["tag"] for s in port.steps], name == "slide")
+                self.assertEqual(port.steps[-1]["tag"], "rest")
+
+    def test_stop_after_closing_finishes_the_current_block(self):
+        port, run = self.run_with(None)
+        port.stop_after = "closed"
+        self.assertTrue(run()["ok"])
+
+    def test_failed_lift_opens_without_going_down(self):
+        twin = Twin(PLANE, BLOCK, BOX)
+        self.addCleanup(twin.close)
+        port, holder = ScriptedPort(twin, None), break_lift(twin)
+        holder.append(LeftPinchSkill(twin, port, "orange", BLOCK, BOX))
+        self.assertIn("模拟够不到", holder[0].run()["error"])
+        tags = [s["tag"] for s in port.steps]
+        self.assertNotIn("put_down", tags)
+        self.assertEqual(tags[-1], "rest")
+        height = {s["tag"]: twin.pinch(s["q"])[2] for s in port.steps if s["type"] == "move"}
+        self.assertGreater(height["back"], height["slide"] + 0.01)
+        self.assertGreater(height["rise"], height["back"])
+
+    def test_block_is_put_back_at_the_grasp_height_after_a_failed_check(self):
+        port, run = self.run_with("lifted")
+        self.assertIn("观察失败", run()["error"])
+        height = {s["tag"]: port.twin.pinch(s["q"])[2] for s in port.steps if s["type"] == "move"}
+        self.assertAlmostEqual(height["put_down"], height["slide"] + 0.003, delta=0.002)
+        self.assertEqual(port.steps[-1]["tag"], "rest")
+
+    def test_stays_put_when_the_measured_lift_is_wrong(self):
+        port, run = self.run_with("sagged")
+        with self.assertRaisesRegex(MotionFault, "实测提起"):
+            run()
+        self.assertEqual([s["tag"] for s in port.steps if s["type"] == "move"][-1], "lift")
 
 
 @unittest.skipUnless(HAS_MODEL, "缺少机器人模型")
@@ -223,6 +306,7 @@ FAKE_ROS = {
                 import math
                 if "arm_traj" in self.topic: goal[:] = [math.radians(v) for v in m.position]
                 else: hand[:] = m.left_hand_position + m.right_hand_position
+                with open(os.environ["FAKE_IMAGE"] + ".log", "a") as log: log.write("%s %s\\n" % (goal[0], hand[8]))
         def world():
             image = json.load(open(os.environ["FAKE_IMAGE"]))
             import base64
@@ -306,6 +390,34 @@ class RobotServerTest(unittest.TestCase):
             port.move("far", [1.0, 0, 0, 0, 0, 0, 0], 0.15, **options)
         with self.assertRaisesRegex(MotionFault, "跟踪误差超限"):
             port.move("back", [0.0] * 7, 0.15, **options)
+
+    def test_lost_connection_stops_a_motion_halfway(self):
+        arm = dict(op="arm", name="x", q=[0.4, 0, 0, 0, 0, 0, 0], speed=0.1, tol=0.05, limit=[0.12] * 7, trim=False, wait=1.0)
+        hand = dict(op="hand", levels=[80] * 6, rate=20, wait=1.0)
+        for command, column, begun, most in ((arm, 0, 0.05, 0.25), (hand, 1, 10, 50)):
+            for ending in ("close", "garbage"):
+                with self.subTest(command["op"], ending=ending):
+                    port = self.connect(speed=4)
+                    port.begin()
+                    log = port.out.parent / "image.json.log"
+
+                    def sent():
+                        return float(log.read_text().splitlines()[-1].split()[column])
+
+                    pipe = port.process.stdin
+                    pipe.write(json.dumps(command).encode() + b"\n")
+                    pipe.flush()
+                    until = time.monotonic() + 10
+                    while sent() < begun and time.monotonic() < until:
+                        time.sleep(0.005)
+                    self.assertGreaterEqual(sent(), begun)
+                    if ending == "close":
+                        pipe.close()
+                    else:
+                        pipe.write(b"{broken\n")
+                        pipe.flush()
+                    port.process.wait(10)
+                    self.assertLess(sent(), most)
 
     @unittest.skipUnless(HAS_MODEL, "缺少机器人模型")
     def test_whole_skill_runs_through_the_robot_server(self):

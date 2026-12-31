@@ -66,9 +66,24 @@ jobs:
           pipeline/operate/quest_usb_video/test_composite.py web
 
   simulation:
-    name: ASPIRE 与工作流离线编译
+    name: ASPIRE 与工作流离线编译（${{ matrix.group }}）
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # 软件渲染很慢，按耗时分到三台机器。「其余」用排除法，新增的测试文件会自动跑到。
+        include:
+          - group: 数据导出
+            tests: pipeline/aspire/test_sim_demos.py pipeline/aspire/test_box_env.py
+            lerobot: true
+          - group: 左手抓取
+            tests: pipeline/aspire/test_left_pinch_skill.py pipeline/aspire/test_low_table_pinch.py
+          - group: 其余
+            tests: >-
+              pipeline/aspire pipeline/workflow
+              --ignore=pipeline/aspire/test_sim_demos.py --ignore=pipeline/aspire/test_box_env.py
+              --ignore=pipeline/aspire/test_left_pinch_skill.py --ignore=pipeline/aspire/test_low_table_pinch.py
     env:
       MUJOCO_GL: egl
       LIBGL_ALWAYS_SOFTWARE: "1"
@@ -104,5 +119,11 @@ jobs:
           ln -s kuavo-models/src/kuavo_assets/models/biped_s49 .venv/kuavo-hand-s49
           test -f .venv/kuavo-assets/xml/biped_s45.xml
           test -f .venv/kuavo-hand-s49/xml/biped_s49.xml
+      - name: 安装 LeRobot，检查导出的数据能读
+        if: matrix.lerobot
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch==2.10.0 torchvision==0.25.0
+          python -m pip install -r web/requirements-export.txt
+          python -m pip install --no-deps lerobot==0.4.4
       - name: 场景、规划编译、回放与失败诊断
-        run: python -m pytest -q -rs pipeline/aspire pipeline/workflow
+        run: python -m pytest -q -rs --durations=10 ${{ matrix.tests }}

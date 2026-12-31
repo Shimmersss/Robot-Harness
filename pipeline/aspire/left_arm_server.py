@@ -1,7 +1,8 @@
 """下位机端的左臂分步执行器，源码由 `left_pinch_ssh.py` 经 SSH 送过去运行，不在机器人上留文件。
 
 从标准输入逐行读命令，每条执行完回一行结果。两条命令之间持续以 20 Hz 保持当前目标。
-出现故障后只保持原地，后续命令一律拒绝，不自动回拉。输入断开时退出，手臂停在最后的目标上。
+出现故障后只保持原地，后续命令一律拒绝，不自动回拉。
+输入断开时，正在执行的动作也在下一个控制周期停下，随后退出，手臂停在最后发出的目标上。
 由 2026-12-30 真机抓取用过的执行器整理而来。
 """
 
@@ -26,6 +27,11 @@ START_LIMIT = [0.4, 0.35, 0.35, 0.65, 0.4, 0.35, 0.35]
 IMAGES = ("head_jpg", "wrist_jpg", "wrist_depth")
 
 latest, faults = {}, []
+lost = threading.Event()  # 命令输入已断开
+
+
+class Disconnected(Exception):
+    pass
 
 
 def say(kind, **values):
@@ -87,6 +93,8 @@ class Server:
         self.live, self.due = False, time.monotonic()
 
     def tick(self, checked=True):
+        if lost.is_set():  # 先于发布检查，断开后不再送出新目标
+            raise Disconnected
         if checked:
             check()
         if self.live:
@@ -216,31 +224,35 @@ def main():
     commands = queue.Queue()
 
     def read():
-        for line in sys.stdin:
-            if line.strip():
-                commands.put(json.loads(line))
-        commands.put(None)
+        try:
+            for line in sys.stdin:
+                if line.strip():
+                    commands.put(json.loads(line))
+        finally:  # 正常断开、读失败和收到坏数据都算断开
+            lost.set()
 
     threading.Thread(target=read, daemon=True).start()
     say("READY", start=server.start)
     fault = None
-    while True:
+    while not lost.is_set():
         try:
             command = commands.get_nowait()
         except queue.Empty:
             try:
                 server.tick(fault is None)
+            except Disconnected:
+                break
             except Exception as exc:
                 fault = str(exc)
             continue
-        if command is None:
-            break
         if fault is None:
             try:
                 if command["op"] not in ("begin", "arm", "hand", "look", "finish"):
                     raise RuntimeError("未知命令")
                 say("OK", **getattr(server, command["op"])(command))
                 continue
+            except Disconnected:
+                break
             except Exception as exc:
                 fault = str(exc)
         say("FAULT", why=fault, q=arm(), fingers=fingers())

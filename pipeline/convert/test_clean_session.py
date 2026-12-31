@@ -77,6 +77,40 @@ def test_dropped_frames_faults_and_stance_block_training():
     assert "故障码" in issues and "站立" in issues
 
 
+def drop(data, topic, keep, keys=("t", "captured", "crc")):
+    for key in keys:
+        data[key + topic] = data[key + topic][keep]
+
+
+@pytest.mark.parametrize("lost", [(2, 6), (10, 14), (0, 6), (10, 20), (1, 15)])
+def test_missing_picture_at_either_end_blocks_training(lost):
+    data, topic = fake(), CAMERAS[1]
+    t = data["t" + topic]
+    drop(data, topic, (t < lost[0]) | (t >= lost[1]))
+    report = cs.quality(data, 2.0, 14.0)
+    assert not report["training_ready"]
+    assert "丢帧" in "".join(report["issues"])
+
+
+def test_recording_that_ends_with_the_clip_is_still_ready():
+    report = cs.quality(fake(), 0.0, 20.0)
+    assert report["training_ready"], report["issues"]
+
+
+@pytest.mark.parametrize("topic, label", [(cs.FAULT, "电机故障码"), (cs.STANCE, "站立标志")])
+def test_missing_safety_signal_is_not_reported_as_healthy(topic, label):
+    data = fake()
+    full = data["t" + topic]
+    drop(data, topic, full < 1, ("t", "v"))
+    report = cs.quality(data, 2.0, 14.0)
+    assert not report["training_ready"] and f"没有采到{label}" in report["issues"]
+    if topic == cs.FAULT:
+        assert report["motor_faults"] is None
+    data = fake()
+    drop(data, topic, (full < 5) | (full > 7), ("t", "v"))
+    assert f"{label}最长间隔" in "".join(cs.quality(data, 2.0, 14.0)["issues"])
+
+
 @pytest.mark.parametrize("change", [
     {"id": "a1"}, {"use": "train"}, {"end_s": 99}, {"close_s": 9}, {"start_s": 5.5, "end_s": 5.0},
 ])

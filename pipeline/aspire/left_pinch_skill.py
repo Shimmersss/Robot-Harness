@@ -30,6 +30,7 @@ COLORS = {"orange": "橙色", "yellow": "黄色"}
 BLOCK_X, BLOCK_Y = (0.43, 0.56), (0.18, 0.53)
 NEAR_UP_M = 0.022  # 降到桌边之前的中间停点
 LIFT_M, CARRY_M, RELEASE_M = 0.03, 0.19, 0.15  # 提起量，搬运和松手时捏合点离桌高度
+BACK_RISE_M = 0.015  # 撤离后退时的抬升。途中会撤掉静差补偿，手短暂下沉约 11 mm，只抬 5 mm 时拇指擦到桌面
 RELEASE_OFFSET = np.array([-0.041, 0.092])  # 左臂够不到盒中心，松手点让向机器人和左侧
 CENTER_ARM = np.array([-0.8088, 0.72, -0.9721, -1.5093, -0.3362, 0.0, 0.0])  # 桌面上方的中转姿势
 RETREAT_XY, RETREAT_M = np.array([0.54, 0.16]), 0.227
@@ -246,6 +247,7 @@ class LeftPinchSkill:
         self.q = np.zeros(7)
         self.yaw = 0.0
         self.stage, self.closed, self.near = "准备", False, False
+        self.grasp_point = None  # 合拢时实测的捏合点，真正提起之后才有值
         self.views: list[dict[str, Any]] = []
         self.hand_events: list[dict[str, Any]] = []
 
@@ -332,7 +334,6 @@ class LeftPinchSkill:
 
         self.near = True
         for name, up, speed in (("near", NEAR_UP_M, 0.04), ("low", GRASP_Z_M, 0.03)):
-            need(not self.port.stop_requested(), "收到停止请求")
             self._servo(name, self._at(BACK_M, up), speed)
             self._see(name, reach=0.02 if name == "near" else 0.008, partial=True)
         for attempt in range(3):
@@ -344,12 +345,17 @@ class LeftPinchSkill:
         need(not self.correct or (np.abs(error[:2]).max() < 0.007 and -0.007 < error[2] < 0.004),
              f"合拢前位置误差 {np.round(error * 1000, 1)} mm")
 
+    def _check_stop(self):
+        need(not self.port.stop_requested(), "收到停止请求")
+
     def _servo(self, name, point, speed):
+        self._check_stop()
         joints = self.twin.solve(point, self.yaw, self.q, 4)
         need(np.abs(joints - self.q).max() < 0.45, f"{name} 段关节变化过大")
         self._move(name, joints, speed, tol=0.004, limit=[0.1] * 7, wait=14.0)
 
     def _grasp(self):
+        self._check_stop()  # 开始合拢后手里可能有方块，不再中途停
         self.stage, self.closed = "合拢", True
         for levels, wait in CLOSE_STEPS:
             fingers = self._hand("grasp", levels, rate=25, wait=wait)
@@ -357,7 +363,9 @@ class LeftPinchSkill:
         need(57 - min(fingers[2:4]) >= 3, f"手指没有受阻 {fingers}，没夹住")
         _, before, look = self._see("closed", held=True)
         self.stage = "提起"
-        self._to("lift", self.twin.pinch(look.joints) + [0, 0, LIFT_M], 0.03, tol=0.012, limit=[0.1] * 7)
+        grasp_point = self.twin.pinch(look.joints)
+        self._to("lift", grasp_point + [0, 0, LIFT_M], 0.03, tol=0.012, limit=[0.1] * 7)
+        self.grasp_point = grasp_point
         _, after, look = self._see("lifted", held=True)
         slip = float(np.linalg.norm(after.in_wrist - before.in_wrist))
         self.hand_events.append({"at": "lifted", "arm": "left", "cmd": CLOSE_STEPS[-1][0],
@@ -387,14 +395,17 @@ class LeftPinchSkill:
     def _leave_table(self):
         """抓取没成时撤离：放低、张手、后退、升起。"""
         if self.closed:
-            if self.stage == "提起":
-                self._to("put_down", self.twin.pinch(self.q) - [0, 0, LIFT_M - 0.003], 0.03, limit=[0.1] * 7)
+            if self.grasp_point is not None:
+                # 没提起来时手还在抓取高度，再往下放会压到桌面，直接张手。
+                rise = float((self.twin.pinch(self.port.look("before_put_down").joints) - self.grasp_point)[2])
+                need(abs(rise - LIFT_M) < 0.015, f"实测提起 {rise * 1000:.0f} mm，与指令 {LIFT_M * 1000:.0f} mm 不符，不能放低")
+                self._to("put_down", self.grasp_point + [0, 0, 0.003], 0.03, limit=[0.1] * 7)
             self._hand("let_go", PRE_CLOSE, wait=0.8, must=6)
             self.closed = False
         if self.near:
             here = self.twin.pinch(self.q)
             c, s = np.cos(self.yaw), np.sin(self.yaw)
-            self._to("back", here + [-c * 0.028, -s * 0.028, 0.005], 0.03)
+            self._to("back", here + [-c * 0.028, -s * 0.028, BACK_RISE_M], 0.03)
             self._to("rise", np.r_[(here + [-c * 0.030, -s * 0.030, 0])[:2], 0.12], 0.05)
             self.near = False
 

@@ -141,8 +141,15 @@ def quality(data, start, end):
             issues.append(f"{topic} 最长间隔 {gaps[topic]} 秒")
     # 画面晚到可以按拍摄时标重新对齐，丢帧补不回来，两种情况分开记。
     for topic in CAMERAS:
-        t = data["t" + topic]
-        steps = np.diff(data["captured" + topic][(t >= start) & (t <= end)]) / 1e9
+        t, captured = data["t" + topic], data["captured" + topic]
+        inside = np.flatnonzero((t >= start) & (t <= end))
+        steps = np.array([])
+        if len(inside):
+            # 连同片段外紧邻的一帧一起算，片头片尾缺帧才看得出来。
+            steps = np.diff(captured[max(inside[0] - 1, 0): inside[-1] + 2]) / 1e9
+            # 录制在片段边缘才开始或已经结束，没有邻帧，只能按到达时间算。
+            edges = [t[0] - start] * (inside[0] == 0) + [end - t[-1]] * (inside[-1] == len(t) - 1)
+            steps = np.r_[steps, [e for e in edges if e > CAMERA_GAP_S]]
         capture[topic] = {
             "max_gap_s": round(float(steps.max()), 3) if len(steps) else None,
             "gaps": int(np.count_nonzero(steps > CAMERA_GAP_S)),
@@ -159,12 +166,21 @@ def quality(data, start, end):
         if frozen[topic]:
             issues.append(f"{topic} 有 {frozen[topic]} 帧与上一帧相同")
     window = lambda topic: (data["t" + topic] >= start) & (data["t" + topic] <= end)
-    faults = int(np.count_nonzero(data["v" + FAULT][window(FAULT)]))
+    # 没采到不等于没有故障，两种情况分开报。
+    for topic, label in ((FAULT, "电机故障码"), (STANCE, "站立标志")):
+        t = data["t" + topic][window(topic)]
+        gaps[topic] = round(float(np.diff(np.r_[start, t, end]).max()), 3)
+        if not len(t):
+            issues.append(f"没有采到{label}")
+        elif gaps[topic] > STATE_GAP_S:
+            issues.append(f"{label}最长间隔 {gaps[topic]} 秒")
+    codes = data["v" + FAULT][window(FAULT)]
+    faults = int(np.count_nonzero(codes)) if len(codes) else None
     if faults:
         issues.append(f"{faults} 条电机故障码非零")
     stance = data["v" + STANCE][window(STANCE)]
     standing = bool(len(stance) and np.all(stance == 1))
-    if not standing:
+    if len(stance) and not standing:
         issues.append("站立标志不全为 1")
     t_state = data["t" + STATES[0]][:: int(data["state_stride"])]
     state = data["v" + STATES[0]][:, 12:26]
