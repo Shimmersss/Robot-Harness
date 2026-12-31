@@ -297,7 +297,15 @@ FAKE_ROS = {
             now = staticmethod(lambda: 0)
         arm, goal, hand, handlers = [0.0] * 14, [0.0] * 14, [0.0] * 12, {}
         def init_node(*a, **k): threading.Thread(target=world, daemon=True).start()
-        def Subscriber(topic, kind, callback, **k): handlers[topic] = callback
+        class Subscriber:
+            def __init__(self, topic, kind, callback, **k):
+                self.topic, handlers[topic] = topic, callback
+                self.note("+")
+            def unregister(self):
+                handlers.pop(self.topic)
+                self.note("-")
+            def note(self, sign):
+                with open(os.environ["FAKE_IMAGE"] + ".subs", "a") as log: log.write(sign + self.topic + "\\n")
         def wait_for_service(*a): pass
         def ServiceProxy(*a): return lambda control_mode: Bag(result=True)
         class Publisher:
@@ -326,7 +334,8 @@ FAKE_ROS = {
                     "/right_wrist_camera/depth/camera_info": Bag(K=[40, 0, 32, 0, 40, 24, 0, 0, 1], height=48, width=64),
                 }
                 for topic, message in send.items():
-                    if topic in handlers: handlers[topic](message)
+                    callback = handlers.get(topic)
+                    if callback: callback(message)
                 time.sleep(0.02 / SPEED)
         ''',
     "fast_time.py": '''
@@ -380,6 +389,17 @@ class RobotServerTest(unittest.TestCase):
         np.testing.assert_allclose(look.depth_m, self.depth * 0.001)
         self.assertEqual(look.rgb.shape, (48, 64, 3))
         self.assertEqual(port.snaps()["step_frames"][0]["tag"], "hover")
+        port.finish()
+
+    def test_depth_is_only_received_while_looking(self):
+        port = self.connect()
+        log = port.out.parent / "image.json.subs"
+        depth = lambda: [line[0] for line in log.read_text().split() if "/depth/image" in line]  # noqa: E731
+        port.begin()
+        self.assertEqual(depth(), ["+", "-"])
+        port.look("hover")
+        port.look("again")
+        self.assertEqual(depth(), ["+", "-"] * 3)
         port.finish()
 
     def test_fault_holds_position_and_refuses_more_commands(self):

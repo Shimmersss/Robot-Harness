@@ -137,6 +137,7 @@ node --test web/tests/aspire3.browser.cjs
 | 参数 | 内容 | 启用方式 |
 | --- | --- | --- |
 | [scene_left_760.json](../pipeline/aspire/scene_left_760.json) | 760 mm 低桌的桌面位置和倾斜、方块和纸盒尺寸、头部和左腕相机外参、9 次抓取的位置和手指读数 | 场景里写 `"profile": "left_760"`，或直接用 `real_cases()` |
+| [scene_left_760_cal1231.json](../pipeline/aspire/scene_left_760_cal1231.json) | 同一张桌子，关节零位、相机、手的安装和桌面按 2026-12-31 左臂标定成套换算，新生成的示范默认使用。文件里是真实关节角，读数等于真实角减 `reading_to_true_rad` |
 | [real_dynamics_left.json](../pipeline/aspire/real_dynamics_left.json) | 左臂延迟、滞后和摩擦死区，手指角度、连杆和安装偏差，腕手质量，接触参数 | `KuavoBoxEnv(..., real_dynamics=True)` |
 
 启用实测动态后，`move_to_pose` 会等左臂停稳，再按剩余误差补偿最多两次，动作明显变慢。
@@ -176,6 +177,8 @@ PYTHONPATH=.:.venv/aspire-upstream/src .venv/bin/python -m pipeline.aspire.low_t
 
 [left_pinch_skill.py](../pipeline/aspire/left_pinch_skill.py) 是真机自主任务使用的左手低桌技能，仿真里可以跑同一份代码。关节反馈会加入固定误差，复现近桌时推算高度偏高的现象，由左腕相机逐段修正。
 
+每段动作开始前会量左臂到机身外壳的距离（[torso_clearance.py](../pipeline/aspire/torso_clearance.py)），不到 20 mm 就不动，规划和执行时都查。原厂模型的机身外壳只用于显示，MuJoCo 的碰撞检查看不到它，所以要单独量。到盒口上方时手转约 23°，腕部两个关节一起动，肘部才能让开机身。
+
 ```bash
 PYTHONPATH=.:.venv/aspire-upstream/src .venv/bin/python -m pipeline.aspire.left_pinch_sim
 ```
@@ -194,6 +197,7 @@ PYTHONPATH=.:.venv/aspire-upstream/src .venv/bin/python -m pipeline.aspire.sim_d
 
 - 动作全程连续，只在合拢和松手时停。指令按实测的滞后提前量下发，与实测关节角之差不超过下位机的 0.25 rad 上限。
 - 每回合随机变化方块、纸盒和站位，两路相机的位置，关节读数误差，摩擦和质量，手臂滞后，以及灯光、颜色、背景和桌上杂物。随机量都写在数据集的 `meta/kuavo_source.json`。
+- 站位范围覆盖 12-30 和 12-31 的实测：桌沿 33.5–44 cm，桌子朝向 −6° 到 12°。手臂伸出时机身后移最多约 2 cm，后仰 0–0.4°，由 [body_sway.py](../pipeline/aspire/body_sway.py) 模拟。加宽之前的范围用 `sample_episode(seed, wide_stance=False)` 复现。
 - 没入盒、碰到桌面或盒壁、够不到的回合不导出，原因同样写在清单里。
 - 右腕相机没有标定，按左腕镜像推出。右臂保持垂下，右腕画面每回合只渲染一次。
 - 捏合点、相机和滞后参数重新标定后，已有的仿真数据要重新生成。

@@ -45,6 +45,7 @@ from cap_harness.errors import ApiError, ErrorCode
 from cap_harness.geometry import mask_to_point_cloud as cap_mask_to_point_cloud
 from cap_harness.geometry import matrix_to_pose
 from cap_harness.registry import SHARED_PUBLIC_TOOL_NAMES, ToolRegistry
+from pipeline.aspire.body_sway import BodySway, add_sway_joints
 from pipeline.aspire.qiangnao_mapping import (
     HAND_PRESETS,
     QIANGNAO_CHANNEL_NAMES,
@@ -54,7 +55,7 @@ from pipeline.aspire.qiangnao_mapping import (
     qiangnao_6_to_sim_10,
     sim_10_to_qiangnao_6,
 )
-from pipeline.aspire.real_dynamics import LeftRealDynamics, add_finger_linkage
+from pipeline.aspire.real_dynamics import LeftRealDynamics, add_finger_linkage, moved_hand
 from pipeline.aspire.sim_observe import software_egl_device
 
 WIDTH, HEIGHT = 640, 480
@@ -113,7 +114,8 @@ HOLD_SECONDS = 0.8
 BOX_MAX_TILT_DEG = 15.0
 BOX_MAX_SHIFT_M = 0.055
 
-SCENE_PROFILES = {"left_760": Path(__file__).with_name("scene_left_760.json")}
+# left_760_cal1231 与 left_760 是同一场景，关节、相机、手和桌面按 2026-12-31 左臂标定成套换算。
+SCENE_PROFILES = {name: Path(__file__).with_name(f"scene_{name}.json") for name in ("left_760", "left_760_cal1231")}
 
 
 @dataclass(frozen=True)
@@ -542,6 +544,8 @@ def build_box_model_xml(
         for joint in link.findall("joint"):
             if joint.get("name") not in active:
                 link.remove(joint)
+    if "body_sway" in case:
+        add_sway_joints(base)
 
     for tag in ("actuator", "sensor"):
         robot.remove(robot.find(tag))
@@ -798,8 +802,12 @@ class KuavoBoxEnv:
 
         # 可选：左侧改用真机实测的滞后、摩擦死区和手指角度。默认关闭，已有评测结果不变。
         self.real_left = (
-            LeftRealDynamics(self.model, self.arm_ctrl["left"], self.finger_ctrl["left"]) if real_dynamics else None
+            LeftRealDynamics(self.model, self.arm_ctrl["left"], self.finger_ctrl["left"],
+                             moved_hand((self.scene.profile or {}).get("calibration", {}).get("hand_in_l7_moved")))
+            if real_dynamics else None
         )
+
+        self.sway = BodySway(self.model, self.arm_qpos["left"], case["body_sway"]) if "body_sway" in case else None
 
         self.table_geom = self.model.geom("table").id
         self.block_geom = self.model.geom("foam_block").id
@@ -870,6 +878,8 @@ class KuavoBoxEnv:
         friction[self.block_geom, 0] = value
 
     def _mj_step(self):
+        if self.sway is not None:
+            self.sway.step(self.data)
         if self.real_left is None:
             mujoco.mj_step(self.model, self.data)
         else:
@@ -897,6 +907,8 @@ class KuavoBoxEnv:
         mujoco.mj_resetData(self.model, self.data)
         if self.real_left is not None:
             self.real_left.reset()
+        if self.sway is not None:
+            self.sway.reset()
         self.gripper_open_level = {"left": 1.0, "right": 1.0}
         self.hand_cmd_6 = {
             "left": [float(v) for v in normalized_open_to_qiangnao_6(1.0, preset="cube_grasp")],

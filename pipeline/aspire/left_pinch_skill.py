@@ -22,6 +22,7 @@ from pipeline.aspire.kuavo_box_env import KuavoBoxEnv
 from pipeline.aspire.kuavo_real_aspire import SAFE_TRANSIT_QPOS
 from pipeline.aspire.low_table_pinch import BACK_M, GRASP_Z_M, UP_M, PinchKinematics
 from pipeline.aspire.paired_v3 import HAND_XML, ROBOT_XML
+from pipeline.aspire.torso_clearance import TorsoClearance
 
 PROGRAM_TYPE = "left_pinch_v1"
 PROFILE = "left_760"
@@ -32,6 +33,9 @@ NEAR_UP_M = 0.022  # 降到桌边之前的中间停点
 LIFT_M, CARRY_M, RELEASE_M = 0.03, 0.19, 0.15  # 提起量，搬运和松手时捏合点离桌高度
 BACK_RISE_M = 0.015  # 撤离后退时的抬升。途中会撤掉静差补偿，手短暂下沉约 11 mm，只抬 5 mm 时拇指擦到桌面
 RELEASE_OFFSET = np.array([-0.041, 0.092])  # 左臂够不到盒中心，松手点让向机器人和左侧
+RELEASE_YAW = -0.4  # rad。盒口上方手转这么多并放开腕部，肘才能离开机身。不转时前臂离外壳只有几毫米
+TORSO_GAP_M = 0.02  # 左臂离机身外壳的最小距离，不含跟踪误差。不够就不动
+TORSO_WANT_M = 0.035  # 求解时争取的距离
 CENTER_ARM = np.array([-0.8088, 0.72, -0.9721, -1.5093, -0.3362, 0.0, 0.0])  # 桌面上方的中转姿势
 RETREAT_XY, RETREAT_M = np.array([0.54, 0.16]), 0.227
 J3_SPEED = 0.045  # rad/s。J3 跟随最慢，再快会超过跟踪误差上限
@@ -40,7 +44,11 @@ CLOSE_STEPS = [([8, 100, 30, 30, 30, 30], 0.5), ([8, 100, 44, 44, 44, 44], 0.5),
 RELEASE_HAND, OPEN_HAND = [0, 100, 0, 0, 0, 0], [0] * 6
 FAR_LIMIT = [0.20, 0.12, 0.12, 0.20, 0.12, 0.12, 0.12]
 CARRY_LIMIT = [0.15, 0.12, 0.12, 0.15, 0.12, 0.12, 0.12]
+HOME_LIMIT = [0.15, 0.12, 0.20, 0.15, 0.12, 0.12, 0.12]  # 空手收臂。途中撤掉静差补偿，J3 会再多落后约 0.05
 SIDE_MM = (42.0, 62.0)  # 方块顶面边长的可信范围，实际 48.6 mm
+RISE_M = (-0.005, 0.025)  # 左腕测得的方块高度与头部桌面推算之差，超出说明测错了
+TRANSIT_TOL = 0.10  # rad。空中过渡段不加补偿，J3 停下时常差 0.05–0.09
+SERVO_TOL = 0.012  # rad。J3 静摩擦大，补偿时会滑过目标十几毫弧度。到位不必很准，每段之后都由左腕相机重测
 PARTIAL_MM = 25.0  # 顶面被拇指挡住一角时，短边至少要看到这么多，才拿来测高
 
 
@@ -148,6 +156,7 @@ class Twin:
         case["block_xy"], case["box_xy"] = (tuple(self.table_xy(p)) for p in (block_xy, box_xy))
         self.env = KuavoBoxEnv(Path(robot_xml), Path(hand_xml), case, real_dynamics=True)
         self.kin = PinchKinematics(self.env)
+        self.torso = TorsoClearance(self.env.model, Path(robot_xml).parent.parent / "meshes")
         self.height = self.env.scene.table_height
         self.half_height = self.env.scene.block_half[2]
         camera = self.env.scene.profile["left_wrist_camera"]["optical_in_l7"]
@@ -179,10 +188,23 @@ class Twin:
         return pose
 
     def solve(self, point, yaw, seed, free):
-        q, error = self.kin.solve(np.asarray(point) + [0, 0, self.height], yaw, seed, free, position_weight=100.0)
+        target = np.asarray(point) + [0, 0, self.height]
+        q, error = self.kin.solve(target, yaw, seed, free, position_weight=100.0)
+        if self.torso_gap(q, q)[0] < TORSO_WANT_M:  # 换一个肘离机身更远的姿势，手的朝向略让一点
+            q, error = self.kin.solve(target, yaw, seed, free, position_weight=100.0,
+                                      extra=lambda q: 20 * max(0.0, TORSO_WANT_M + 0.005 - self.torso_gap(q, q)[0]))
         need(error < 0.003, f"够不到 {np.round(np.asarray(point) * 1000)} mm，差 {error * 1000:.1f} mm")
         self.worst_error_m = max(self.worst_error_m, error)
         return q
+
+    def torso_gap(self, start, goal) -> tuple[float, str]:
+        """两组关节角之间，左臂离机身外壳的最近距离和对应连杆。"""
+        best = np.inf, ""
+        for w in np.linspace(0, 1, max(2, int(np.ceil(np.abs(goal - start).max() / 0.04)) + 1)):
+            self.data.qpos[self.env.arm_qpos["left"]] = start + w * (goal - start)
+            mujoco.mj_kinematics(self.env.model, self.data)
+            best = min(best, self.torso.nearest(self.data))
+        return best
 
     def collision(self, joints, fingers) -> str | None:
         """左臂和左手碰到桌面、纸盒或躯干的部位。方块不算。"""
@@ -258,6 +280,8 @@ class LeftPinchSkill:
             change = np.abs(joints - self.q)
             if change[2] > 1e-6:
                 speed = min(speed, J3_SPEED * change.max() / change[2])
+            gap, link = self.twin.torso_gap(self.q, joints)
+            need(gap >= TORSO_GAP_M, f"{name} 段 {link} 离机身外壳只有 {gap * 1000:.0f} mm")
             self.q = joints
         self.port.move(name, joints, speed, tol=tol, limit=limit, trim=trim, wait=wait)
 
@@ -304,9 +328,9 @@ class LeftPinchSkill:
         else:
             need(SIDE_MM[0] < block.sides_mm[0] and block.sides_mm[1] < SIDE_MM[1],
                  f"方块顶面边长 {np.round(block.sides_mm)} mm 不对，识别不可信")
-        # 关节误差使推算高度偏高 5–18 mm。超出这个量级说明测错了，不能照着往下走。
+        # 关节误差使推算高度偏高 5–18 mm。超出这个量级不能照着往下走。
         rise = block.center[2] - self.twin.half_height
-        need(-0.005 < rise < 0.025, f"方块高度偏差 {rise * 1000:.0f} mm，超出已知范围")
+        need(RISE_M[0] < rise < RISE_M[1], f"方块高度偏差 {rise * 1000:.0f} mm，超出已知范围")
         moved = float(np.linalg.norm(block.center[:2] - self.expected[:2]))
         need(moved < reach or not self.correct, f"方块位置与上次相差 {moved * 1000:.0f} mm")
         if self.correct:
@@ -317,7 +341,7 @@ class LeftPinchSkill:
     def _raise(self):
         self.stage = "举臂"
         for name in ("tuck_back", "lift_behind", "reach_high"):
-            self._move(name, SAFE_TRANSIT_QPOS["left"][name], 0.15, tol=0.08, limit=FAR_LIMIT, trim=False)
+            self._move(name, SAFE_TRANSIT_QPOS["left"][name], 0.15, tol=TRANSIT_TOL, limit=FAR_LIMIT, trim=False)
         self._move("center", CENTER_ARM, 0.08, tol=0.05, limit=FAR_LIMIT)
 
     def _approach(self):
@@ -352,7 +376,7 @@ class LeftPinchSkill:
         self._check_stop()
         joints = self.twin.solve(point, self.yaw, self.q, 4)
         need(np.abs(joints - self.q).max() < 0.45, f"{name} 段关节变化过大")
-        self._move(name, joints, speed, tol=0.004, limit=[0.1] * 7, wait=14.0)
+        self._move(name, joints, speed, tol=SERVO_TOL, limit=[0.1] * 7, wait=14.0)
 
     def _grasp(self):
         self._check_stop()  # 开始合拢后手里可能有方块，不再中途停
@@ -379,17 +403,18 @@ class LeftPinchSkill:
             self._to(f"up_{up}", np.r_[start[:2], up], 0.06, free=5, tol=0.04)
         for w in np.linspace(0, 1, 7)[1:]:
             xy = start[:2] * (1 - w) + self.release * w
-            self._to(f"carry_{w:.2f}", np.r_[xy, CARRY_M], 0.10, yaw=self.yaw * (1 - w), tol=0.04 if w < 1 else 0.02)
-        self.yaw = 0.0
+            self._to(f"carry_{w:.2f}", np.r_[xy, CARRY_M], 0.10, free=7,
+                     yaw=self.yaw * (1 - w) + RELEASE_YAW * w, tol=0.04 if w < 1 else 0.02)
+        self.yaw = RELEASE_YAW
         look = self.port.look("over_box")
         held = 57 - min(look.fingers[2:4]) >= 3
         self.stage = "松手"
-        self._to("down", np.r_[self.release, RELEASE_M], 0.06)
+        self._to("down", np.r_[self.release, RELEASE_M], 0.06, free=7)
         # 手张不开时会报运动故障并停在盒口上方，绝不夹着方块往回收。
         self._hand("release", RELEASE_HAND, rate=60, wait=1.0, must=6)
         self.closed = self.near = False
         self.port.look("released")
-        self._to("up_again", np.r_[self.release, CARRY_M], 0.08, tol=0.05)
+        self._to("up_again", np.r_[self.release, CARRY_M], 0.08, free=7, tol=0.05)
         need(held, f"到盒口时手指反馈 {look.fingers}，方块可能途中掉落")
 
     def _leave_table(self):
@@ -411,11 +436,11 @@ class LeftPinchSkill:
 
     def _home(self):
         self._to("retreat", np.r_[self.twin.table_xy(RETREAT_XY), RETREAT_M], 0.10, yaw=0.0, tol=0.05)
-        self._move("center_back", CENTER_ARM, 0.10, tol=0.05)
+        self._move("center_back", CENTER_ARM, 0.10, tol=0.05, limit=HOME_LIMIT)
         self._hand("open", OPEN_HAND, must=6)
         for name in ("reach_high", "lift_behind", "tuck_back"):
-            self._move(name + "_back", SAFE_TRANSIT_QPOS["left"][name], 0.12, tol=0.08, limit=FAR_LIMIT, trim=False)
-        self._move("rest", None, 0.15, tol=0.08, limit=FAR_LIMIT, trim=False)
+            self._move(name + "_back", SAFE_TRANSIT_QPOS["left"][name], 0.12, tol=TRANSIT_TOL, limit=HOME_LIMIT, trim=False)
+        self._move("rest", None, 0.15, tol=TRANSIT_TOL, limit=FAR_LIMIT, trim=False)
         self.port.finish()
 
     def run(self) -> dict[str, Any]:
