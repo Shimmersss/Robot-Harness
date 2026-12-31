@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>多看一眼会抓得更好吗？· SmolVLA 频率实验</title>
+<style>/*STYLES*/</style>
+<body>
+<main>
+<header>
+  <div class="eyebrow"><b>LIBERO　 /　 SmolVLA</b><span id="stamp"></span></div>
+  <h1>搬运途中多看一眼，<br>盒子就能放准吗？</h1>
+  <p class="intro">继续研究奶油奶酪盒入篮。固定第二轮和第四轮的权重，先改变一次预测后执行多少步，再单独比较每次预测取几组动作的平均。全程在仿真里由学生独立操作。</p>
+  <div id="lead"></div>
+  <div id="headline" hidden></div>
+  <nav><a href="#why">先懂原理</a><a href="#pairs">看配对结果</a><a href="#lab">并排看录像</a><a href="#forecast">拆开 32 步</a><a href="#past">回到第 132 步</a><a href="#touch">入篮后松手了吗</a><a href="#check">读懂证据</a><a href="#replication">换种子复测</a><a href="#amount">多采样有用吗</a><a href="#previous">回顾前四轮</a><a href="#practice">做五道自测</a></nav>
+</header>
+<section id="why">
+  <div class="tag">01　/　动作分块</div>
+  <h2>预测 32 步，可以只执行其中几步</h2>
+  <p>模型每次看一张场景图、一张腕部图、手臂状态和指令，输出接下来 32 步的动作。仿真每秒走 20 步，连续执行 32 步要 1.6 秒。提前重新观察时，旧预测里还没执行的动作会被新预测替换。</p>
+  <div class="task"><b>自己推一遍</b>　第四轮曾在第 133 步提前松爪。下面哪些计划能在执行第 133 步前，用到第 128 步之后的新画面？先猜，再点不同的计划。</div>
+  <div id="periods" class="buttons"></div>
+  <div id="calendar"></div>
+  <div id="clock-tip" class="tip"></div>
+  <p class="caption">数字表示已经执行完的动作数。第 97–160 步是预先约定的时段，实际搬运进度随回合变化。预测始终为 32 步，其余时段仍每 32 步观察。所有组都遵守相同的 240 步上限。</p>
+</section>
+<section id="pairs">
+  <div class="tag">02　/　把同一起点放在一起比</div>
+  <h2>哪种计划多放进了几次？</h2>
+  <div class="toolbar"><div class="buttons" id="groups"></div><div id="n-info"></div></div>
+  <div class="toolbar">
+    <label>计分方式　<select id="criterion">
+      <option value="hit">首次入篮（主指标）</option>
+      <option value="stable">立即保持，最后半秒持续入篮</option>
+      <option value="hold">立即保持，最后半秒已放开且接触篮子</option>
+      <option value="carry">执行余下动作再保持，最后半秒已放开且接触篮子</option>
+    </select></label>
+  </div>
+  <p id="scope"></p>
+  <div id="results"></div>
+  <div class="legend"><i class="good"></i>满足所选条件　<i class="short"></i>曾入篮，未满足补充条件　<i class="near"></i>抬高超过 10 厘米，未入篮　<i class="low"></i>其余未入篮　<i class="waiting"></i>待测</div>
+  <p class="caption">点击格子对照录像。只有此表随计分方式切换，主实验固定按首次入篮计分。保持指令共 20 步。新增和失去只比较与 32 步对照都已测完的起点。各计划的观察次数按执行记录计算。</p>
+  <div id="contrast" class="task"></div>
+</section>
+<section id="lab">
+  <div class="tag">03　/　对照回放</div>
+  <div class="toolbar"><h2>哪个动作让结果分开了？</h2><button id="reset-pair">回到默认对照</button></div>
+  <div class="row choices">
+    <label id="sampling-label" hidden>推理种子 <select id="sampling"></select></label>
+    <label>场景 <select id="layout"></select></label><label>起点 <select id="index"></select></label>
+    <label>左侧 <select id="left"></select></label><label>右侧 <select id="right"></select></label>
+  </div>
+  <div id="context" class="tip"></div>
+  <div class="pair">
+    <article><h3 id="a-name"></h3><video id="a" playsinline muted aria-label="左侧仿真录像"></video><div id="a-chart" class="chart"></div><output id="a-obs"></output></article>
+    <article><h3 id="b-name"></h3><video id="b" playsinline muted aria-label="右侧仿真录像"></video><div id="b-chart" class="chart"></div><output id="b-obs"></output></article>
+  </div>
+  <div class="controls"><button id="play" class="primary">同步播放</button><button id="reset">从头看</button>
+    <button id="back" aria-label="后退一步">−1</button><button id="forward" aria-label="前进一步">＋1</button>
+    <input type="range" id="seek" min="0" value="0" step="1" aria-label="共同仿真步">
+    <output id="frame"></output>
+    <select id="speed" aria-label="播放速度"><option value="1">1 倍速</option><option value="0.5">0.5 倍速</option><option value="0.25">0.25 倍速</option></select></div>
+  <div id="marks" class="buttons"></div>
+  <div id="contact-links" class="buttons" hidden></div>
+  <p id="warning" role="alert"></p>
+  <div id="guide" class="task" hidden>
+    <b>跟着三段录像练习</b>
+    <div id="lessons" class="buttons"></div>
+    <p id="study-note"></p>
+  </div>
+  <p class="caption">每段录像左边是场景，右边是腕部。<b class="teal">绿线为相对初始位置的抬升</b>，<b class="orange">橙线为盒子到篮心的水平距离</b>。水平虚线为 0、20、40 厘米，底部的短竖线表示重新预测。松爪时刻取最长连续合爪指令后首条负指令，夹指真正松开可能更晚。读数用于事后复盘，模型不直接接收物体坐标。</p>
+  <div id="forecast">
+    <div class="toolbar"><h3>拆开 32 步，看看哪些指令被替换了</h3><button id="example-block">回到 41 号示例</button></div>
+    <p>先看同一条轨迹内部。上排是模型一次预测的 32 条夹爪指令，下排是这些时刻真正执行的指令。第 41 号示例中，拖到第 13 格，看看它在执行第 125 步时改变了什么。</p>
+    <div id="blocks">
+      <div class="row choices">
+        <label>选择录像 <select id="side"><option value="1">右侧</option><option value="0">左侧</option></select></label>
+        <label>选择预测时刻 <select id="moment"></select></label>
+        <span id="block-which"></span>
+      </div>
+      <div id="strips"></div>
+      <div class="controls"><input id="block-step" type="range" min="1" max="32" value="13" aria-label="动作块内的序号"><button id="see-frame">跳到对应画面</button></div>
+      <output class="task" id="block-text"></output>
+      <p class="caption">绿表示合爪，橙表示松爪。上排深色下划线标明实际采用的前缀，空白格表示回合已经结束。显示限幅后的控制量，正负号代表命令方向。夹爪接触情况请看录像下方的接触记录。未采用的旧预测只是当时的计划，无法据此断言继续执行它一定会发生什么。</p>
+    </div>
+    <p id="old-block" hidden>当前正在看历史分支。点“回到 41 号示例”或切换主测录像，即可检查完整动作块。</p>
+    <details id="whole" hidden>
+      <summary>让仿真器真的把第 112 步末的旧预测做完，会发生什么？</summary>
+      <p>左边从第 112 步末开始执行整块 32 步，右边继续每 4 步重新预测。前 116 步相同。只比较到第 144 步末，观察盒子高度、到篮心的距离和夹爪接触，不用这一帧给整回合计分。</p>
+      <div class="row choices"><label>第四轮 · 种子 42 <select id="whole-which"></select></label>
+        <button id="whole-watch" class="primary">对比两条分支</button><button id="whole-end">看末帧</button>
+      </div>
+      <p class="task" id="whole-summary"></p>
+      <p id="whole-counts" class="caption"></p>
+    </details>
+  </div>
+</section>
+<section id="past">
+  <div class="tag">04　/　回到原来那次失手</div>
+  <h2>只换一次预测，后面会怎样？</h2>
+  <p>历史实验复用仿真器时，夹爪的累计指令会跨回合保留。上方的新实验每次先清零，再走 10 步稳定动作。这里按上次的顺序重放此前回合，恢复当时的状态，核对第 132 步以前的轨迹完全一致后再分支。</p>
+  <div id="reset-note" class="tip"></div>
+  <p>一次预测由四组带随机噪声的动作取平均。多看一眼也会抽到另一组噪声。把这两件事拆开，才能看出结果是否对采样敏感。下表的“旧”和“新”分别指执行完第 128、132 步时的输入或相应的噪声种子。</p>
+  <div id="branch"></div>
+  <p class="caption">点击分支结果可与原录像对照。每格的两项步号分别是松爪指令，以及从这一步起首次未检测到夹爪接触。后面仍可能重新碰到盒子。旧观测分支取预测的后 28 步，新观测分支取前 28 步，均对应 133–160 步。之后恢复原节奏。新观测还意味着动作窗口位置改变。这里只研究两个专门挑出的案例，不计入上方成绩。</p>
+  <div id="grasp-note" class="task" hidden></div>
+</section>
+<section id="touch" hidden>
+  <div class="tag">05　/　拆开成功判定</div>
+  <h2>入篮时，夹爪已经松开了吗？</h2>
+  <p>在 LIBERO 判定成功的那一帧暂停。两边都从同一条成功轨迹重放，左边在命中后立即停止移动并保持夹爪指令，右边先执行当前计划内已经预测而尚未执行的动作。两边最后都保持 1 秒，均未再次调用模型。</p>
+  <p id="touch-summary" class="task"></p><p id="touch-repeat" class="caption" hidden></p>
+  <div class="row choices"><label>选择成功轨迹 <select id="touch-choice"></select></label>
+    <button id="freeze">回到首次命中</button><button id="finish">看保持结果</button></div>
+  <div class="pair">
+    <article><h3>立即保持</h3><video id="hold" controls muted playsinline preload="auto"></video><output id="hold-info"></output></article>
+    <article><h3 id="carry-head">继续执行这一块</h3><video id="carry" controls muted playsinline preload="auto"></video><output id="carry-info"></output></article>
+  </div>
+  <div class="controls"><button class="primary" id="touch-play">从命中时播放两段</button><output id="touch-steps"></output></div>
+  <details id="last-half">
+    <summary>最后一帧达标，为什么还没算放稳？</summary>
+    <div class="buttons" id="touch-examples"></div>
+    <p id="touch-case" class="caption"></p>
+    <p>两段都保持一秒。把每段保持动作的后 10 步摊开看。点任意一格，让两段录像都停在保持阶段的同一步。</p>
+    <div id="last-ten"></div>
+    <output id="last-note"></output>
+    <p class="caption">✓ 为三项都满足。篮外表示当步未通过入篮判定，夹爪表示仍有夹爪接触，无接触表示既不碰夹爪也没检测到篮子接触。两边开始保持的时刻可能不同。</p>
+  </details>
+  <p class="caption">接触来自 MuJoCo 的有效接触约束。补充统计要求最后半秒每一步都满足入篮、盒子接触篮子、盒子不接触夹爪。它不改变主表成绩。接触篮壁或篮底均算接触，无法据此判断长期稳定性。</p>
+</section>
+<section id="check">
+  <div class="tag">06　/　怎样判断是否学到了东西</div>
+  <h2>把原摆位与新摆位分开读</h2>
+  <p>原摆位 36–49 已经测过多轮，适合定位问题。每个模型按这 14 个起点的入篮数，从 16、8、4 步中选一种，同分优先少做预测。选择锁定后，连同 32 步对照和第 132 步额外观察，放到两批预留摆位各测 14 次。新摆位只改变盒子和篮子的平面位置，仍然借用了原来的 14 个场景背景。</p>
+  <div id="summary"></div>
+  <div id="interpretation"></div>
+  <details id="stages" hidden><summary>区分抓取和搬运的影响</summary>
+    <p>4 步方案在第 100 步末第一次追加观察。此刻同一模型、同一摆位下，所有方案已经执行了完全相同的动作。把“抬升超过 10 厘米且盒子接触夹爪”当作一个容易复查的条件，两组都从这一刻往后计入篮次数。</p>
+    <div id="stage-result"></div>
+    <p class="caption">这项划分是看过结果后做的诊断。夹爪接触可能只是碰到盒子，不能单独证明抓牢。点击第 100 步看接触记录，或用前进一步、后退一步核对时机。</p>
+  </details>
+  <details id="coin"><summary>多成功几次，证据有多强？</summary>
+    <p>每个背景有 A、B 两个摆位。把这两个结果相加，选定周期比 32 步对照做对的次数更多，给这个背景记一票。做对的更少就给对照记一票，平局搁置。</p>
+    <p id="sign-example"></p>
+    <p class="caption">这是一个双侧符号检验的示范。假设每个不打平的背景都独立地以相等概率偏向任一计划，计算出现当前或更悬殊票数的概率。它忽略了每个背景多成功几次。背景有限，也未从所有可能场景中随机抽样，这个数字无法表示方法有效的概率。</p>
+  </details>
+  <h3>主实验的核对记录</h3>
+  <div id="metrics" class="numbers"></div>
+  <details><summary>展开复验方式、成本和局限</summary>
+    <p id="reproduce"></p><p id="latency"></p>
+    <p id="requests"></p>
+    <p>主实验固定权重，推理种子为 42。相同模型、同一摆位、同一步号、两路原始图像和全部状态字节一致的查询，可复用已验证的预测。所有动作都重新送入物理仿真。无论缓存是否命中，表中都计一次计划内观察。仿真在等待模型回复时暂停，视频时间与机器实际耗时不同。</p>
+    <p>预留摆位各沿 X、Y 轴独立偏移。盒子的范围为 ±15、±8 毫米，篮子的范围为 ±30、±16 毫米。它们用于验证这套做法能否适应附近的位置变化。测试只覆盖固定指令、单臂和单一任务，无法推断真机、双臂或新语言任务的表现。</p>
+  </details>
+</section>
+<section id="replication">
+  <div class="tag">07　/　补测 · 换一批噪声</div>
+  <h2>第一次的提升，能重复吗？</h2>
+  <p>在看到第四轮原摆位和 A 组结果后，固定两个新推理种子 31415、27182。按同样的 28 个新摆位测第二轮、第四轮，每轮都跑 32 步与 4 步。权重不再训练。先固定模型看执行周期，再固定周期看两份权重。</p>
+  <p id="repeat-progress" class="tip"></p>
+  <div class="scroll" id="two-by-two"></div>
+  <p class="caption" id="inference"></p>
+  <details id="repeatability" hidden><summary>三次成功率接近，每次成功的都是同一批摆位吗？</summary>
+    <p>让每个摆位占一票，看它换三组种子能成功几次。把右边四列相加，每行正好是 28 个摆位。三次全成功比平均成功率回答了更严格的问题。</p>
+    <div class="scroll" id="reliability"></div>
+    <p class="caption">表中仅显示已完成全部三个种子的方案。除明确注明外，均为每次平均 4 组动作，按首次入篮统计。只测三次无法证明以后每次都能成功。</p>
+  </details>
+  <div id="repeat-content" hidden>
+    <div class="row choices">
+      <label>比较范围 <select id="seed-scope">
+        <option value="all">主测和补测 · 三个种子</option>
+        <option value="extra">仅补测 · 两个新种子</option>
+      </select></label>
+      <label>想比较什么 <select id="factor">
+        <option value="r4-h32,r4-h4">第四轮，32 步和 4 步</option>
+        <option value="r2-h32,r2-h4">第二轮，32 步和 4 步</option>
+        <option value="r2-h4,r4-h4">每 4 步，第二轮和第四轮</option>
+        <option value="r2-h32,r4-h32">每 32 步，第二轮和第四轮</option>
+      </select></label>
+      <label>计分方式 <select id="repeat-criterion"></select></label>
+    </div>
+    <div id="repeat-table" class="scroll"></div>
+    <div id="repeated-pairs" class="scroll"></div>
+    <p class="caption">只比较同一种子、同一摆位已经测完的两边。＋ 表示只在右侧达标，− 表示只在左侧达标，✓ 表示两侧达标，× 表示两侧都未达标。点任意已测格子看两段录像。</p>
+    <div id="repeat-note" class="task"></div>
+    <details id="phase" hidden>
+      <summary>多看几次，主要帮到哪些回合？</summary>
+      <p>第一次多看画面发生在第 100 步结束时，在此之前，两侧的 100 个动作相同。按这一刻盒子是否抬高超过 10 厘米且仍接触夹爪分组，比较后面能达到所选标准的次数。</p>
+      <div id="phase-table" class="scroll"></div>
+      <div id="phase-links" class="buttons"></div>
+      <p class="caption">点例子会暂停在分组的这一帧。例子按结果挑选，表格包含所有配对。这个分组是事后的诊断，只有比较同一份权重下的两种观察周期时才成立。</p>
+    </details>
+    <details id="flips" hidden>
+      <summary>同一摆位、同一模型，只换推理种子</summary>
+      <p>选两次成败不同的录像。权重、执行周期、初始画面和手臂状态相同。模型从第一次预测起就用不同的随机噪声。之后机器人的动作可能改变下一次看到的画面。</p>
+      <div class="row choices"><label>选择例子 <select id="flip-pair"></select></label>
+        <button id="watch-flip" class="primary">看两组采样</button></div>
+      <p class="caption">这里专门选取结果翻转的例子。上方按配对列出的完整数据还包含两次都成功和两次都失败的起点。</p>
+    </details>
+  </div>
+  <p class="caption">补测共 224 个回合。每个背景各有 A、B 两次小幅平移。种子只控制推理采样，无法衡量重新训练的波动。第二轮和第四轮还相差 400 步续训、数据配比及优化设置。</p>
+  <details><summary>自己用表格复算成功率</summary>
+    <p><a href="trials.csv" download>下载逐回合数据 CSV</a>。一行一个完整回合，尚未复盘的字段留空。先筛选主测、第四轮（r4）、new1 和 new2，再按计划分组求“首次入篮”列的平均值。h32 表示每 32 步观察，h4 表示搬运时改为每 4 步观察，once 表示第 132 步末多观察一次。</p>
+    <p>再按“推理种子＋摆位＋初态”配对，查看从 0 变 1 和从 1 变 0 的各有几条。两者相减就是净增的成功数。切换到补测时，记得分开不同种子。松爪指令指最长连续合爪段之后的首条负指令。</p>
+  </details>
+</section>
+<section id="amount">
+  <div class="tag">08　/　补充实验 · 采样组数</div>
+  <h2>让模型看同一张图多想几次，能更稳吗？</h2>
+  <p>“每 4 步观察一次”说的是过多久再看画面。“平均 4 组动作”说的是同一份输入用 4 组噪声，各预测 32 步，把对应的动作取平均。这里把后一个数字改成 12，仍然在搬运中每 4 步看一次画面。平均会改变抓取阶段的动作，不能假定两边直到第 100 步仍在做相同的事。</p>
+  <p id="more-progress" class="tip"></p>
+  <div id="more-content" hidden>
+    <div class="row choices">
+      <label>比较方式 <select id="more-factor">
+        <option value="r4">第四轮 · 从 4 组改为 12 组</option>
+        <option value="r2">第二轮 · 从 4 组改为 12 组</option>
+        <option value="weights">同用 12 组 · 从第二轮换到第四轮</option>
+      </select></label>
+    </div>
+    <div class="scroll" id="more-table"></div>
+    <p class="caption">每格只统计两边都已完成的配对。新增、失去比较首次入篮。最后两列要求最后半秒持续入篮、盒子接触篮子并已脱离夹爪，分别用立即保持、先执行当前计划余下动作再保持两种办法复查。</p>
+    <div class="row choices"><label>选择配对回放 <select id="more-pair"></select></label>
+      <button id="more-watch" class="primary">对比这两段录像</button></div>
+    <div class="task" id="more-note"></div>
+    <p id="more-stability"></p>
+    <p id="early-effect" class="caption" hidden></p>
+  </div>
+  <p class="caption">先看到种子 31415 的 A 组波动，才追加第四轮 12 组采样。沿用 28 个摆位和三个推理种子。相同种子编号不保证 12 组噪声中的前四份与原先完全一致。不同时间段的服务器负载也可能不同。</p>
+</section>
+<section id="previous">
+  <div class="tag">学习路径</div>
+  <h2>回到起点，从示范到闭环</h2>
+  <p>先看 ASPIRE 看到什么，再看 SmolVLA 能看到什么。老师能利用仿真提供的额外信息，学生只看双视角 RGB、8 维手臂状态和文字指令。闭环考试没有老师接管。下表保留当时的原始批次，每 32 步预测一次。</p>
+  <div class="scroll" id="training"></div>
+  <p id="windows"></p>
+  <p class="caption">训练数据来自初态 0–31，验证用 32–35，原测试用 36–49。新增示范在训练包中的行号可以大于 35，仍能查回训练初态。反复使用原测试组做分析，会削弱它作为盲测的说服力。</p>
+  <div class="links" id="links"></div>
+</section>
+<section id="practice">
+  <div class="tag">动手复习　/　五道自测</div>
+  <div class="toolbar"><h2>换个说法，还能分清这几个数字吗？</h2><button id="again">重新做一遍</button></div>
+  <p class="caption">点选答案就能看解析。可随时改答案或跳题，刷新页面会清空进度。</p>
+  <div class="row"><div id="topics" class="buttons"></div><output id="points" aria-live="polite"></output></div>
+  <h3 id="question"></h3>
+  <div id="answers" role="group" aria-labelledby="question"></div>
+  <div id="reason" role="status" class="task" hidden></div>
+  <div class="toolbar"><a id="revisit"></a><button id="next">下一题</button></div>
+</section>
+<footer>本地学习报告　·　视频使用相对路径。移动报告时请保留同级实验目录结构。</footer>
+</main>
+<script type="application/json" id="evidence">/*EVIDENCE*/</script><script>/*SCRIPT*/</script>
+</body></html>

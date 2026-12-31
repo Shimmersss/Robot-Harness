@@ -1,4 +1,4 @@
-"""ASPIRE 3.0 视觉闭环与自主恢复，仅用于 KuavoBoxEnv MuJoCo 方块入盒仿真。"""
+"""ASPIRE 3.0 仿真视觉闭环与自主恢复。默认适配 KuavoBoxEnv 方块入盒。"""
 from __future__ import annotations
 
 import json
@@ -8,8 +8,10 @@ import numpy as np
 
 from pipeline.aspire.feedback_params_v3 import DEFAULT_PARAMS, DISTURBANCES, PARAM_BOUNDS, validate_params
 from pipeline.aspire.feedback_rgbd_v3 import RGBDFrame, analyze_rgbd, replay_episode
+from pipeline.aspire.table_frame import TableFrame
 
-__all__ = ["DEFAULT_PARAMS", "PARAM_BOUNDS", "DISTURBANCES", "run_episode", "replay_episode", "analyze_rgbd"]
+__all__ = ["DEFAULT_PARAMS", "PARAM_BOUNDS", "DISTURBANCES", "FeedbackController",
+           "run_episode", "replay_episode", "analyze_rgbd"]
 
 
 class _MotionError(Exception):
@@ -19,7 +21,8 @@ class _MotionError(Exception):
 class _Simulation:
     """仅使用公开观测和运动原语。试验扰动在此施加，决策器不读取扰动标签。"""
 
-    def __init__(self, env, disturbance):
+    def __init__(self, env, disturbance, table_frame=None):
+        self.table_frame = table_frame
         context = env.get_task_context()
         self.camera = context.metadata["camera"]
         self.frame = context.metadata["base_frame"]
@@ -33,6 +36,8 @@ class _Simulation:
         obs = self.env.get_observation(camera_names=(self.camera,))
         camera = obs.cameras[self.camera]
         transform = camera.camera_pose.as_matrix().copy()
+        if self.table_frame is not None:
+            transform = self.table_frame.table_from_base @ transform
         if self.disturbance == "offset":
             transform[0, 3] -= 0.075  # 首帧有 75 mm 外参平移误差，下一帧恢复标定
             self.disturbance = "none"
@@ -50,7 +55,9 @@ class _Simulation:
 
     def move(self, xyz):
         target = list(map(float, xyz))
-        pose = {"position": target, "frame": self.frame, "quaternion_wxyz": self.quat}
+        # 仿真位移按桌面竖直方向规划。腕姿预设和 IK 接口仍使用基座系。
+        base = self.table_frame.to_base(target).tolist() if self.table_frame is not None else target
+        pose = {"position": base, "frame": self.frame, "quaternion_wxyz": self.quat}
         self._check("move", self.env.move_to_pose(pose, arm=self.arm), target)
 
     def home(self):
@@ -86,9 +93,11 @@ def _on_table(frame):
             and block[2] < rim - 0.03 and np.linalg.norm(np.subtract(block[:2], box[:2])) > 0.115)
 
 
-class _Controller:
+class FeedbackController:
+    """仿真控制器。其他场景可覆盖 observe，提供场景定位和对应的运动原语。"""
     def __init__(self, sim, params, feedback, folder):
         self.sim = sim
+        self.table_frame = getattr(sim, "table_frame", None)
         self.params = params
         self.feedback = feedback
         self.folder = folder
@@ -110,6 +119,8 @@ class _Controller:
             self.sim.arm = "left" if frame["block_xyz"][1] > frame["box_xyz"][1] else "right"
         arm = self.sim.arm
         tcp = state.end_effector_poses[arm].position.tolist() if arm else None
+        if tcp is not None and self.table_frame is not None:
+            tcp = self.table_frame.to_table(tcp).tolist()
         files = {"image": "", "depth": ""}
         if self.folder:
             files = rgbd.save(self.folder, len(self.trace))
@@ -123,10 +134,11 @@ class _Controller:
 
     def approach(self, frame, side):
         sim, p = self.sim, self.params
-        # 撤离重抓时稍微提高抓点，减小指尖先推走已经移位的泡棉块的概率。
+        # 桌面系的抓高已按指尖对捏配置。重试复测中心，避免再叠加基座系的抬高补偿。
         dz = p["grasp_dz"]
         if self.attempt > 1:
-            dz = min(PARAM_BOUNDS["grasp_dz"][1], dz + 0.005)
+            if self.table_frame is None:
+                dz = min(PARAM_BOUNDS["grasp_dz"][1], dz + 0.005)
             self.event("retry", "按撤离后的新位置重新选臂和规划", grasp_dz=dz)
         offset = np.array([p["grasp_dx"], side * p["grasp_dy"], dz])
         approach = np.array([-p["approach_back"], side * p["approach_side"], p["approach_up"]])
@@ -167,6 +179,13 @@ class _Controller:
             self.event(reason, "抬升后仍在桌面看见方块，判为空抓")
             if self.feedback:
                 return reason
+
+        # 低桌场景横移后前臂可能挡住原抓点，先在抬升处复看。只用图像判断。
+        if self.feedback and self.table_frame is not None:
+            before = self.observe("pre_transfer", "横移前复查方块是否掉回桌面", target=raised)
+            if _on_table(before):
+                self.event("drop", "横移前在盒外低处重新看见方块")
+                return "drop"
 
         # 先在手臂未遮挡盒口时复测，搬运后不以半边可见的盒沿反推中心。
         if self.feedback and held["box_span_xy"] and min(held["box_span_xy"]) >= 0.12:
@@ -239,8 +258,8 @@ def _failure(evaluation, reason):
 
 
 def run_episode(env, params=None, *, seed=None, feedback=True, max_attempts=2,
-                disturbance="none", record_dir=None) -> dict:
-    """在调用方准备好的 KuavoBoxEnv 上运行一次；调用方负责初始化、重置和关闭。"""
+                disturbance="none", record_dir=None, table_frame: TableFrame | None = None) -> dict:
+    """调用方准备并关闭仿真环境。可选桌面系只适用于回合中基座固定的模型。"""
     params = validate_params(params)
     if disturbance not in DISTURBANCES:
         raise ValueError(f"未知的仿真扰动 {disturbance}")
@@ -253,8 +272,8 @@ def run_episode(env, params=None, *, seed=None, feedback=True, max_attempts=2,
         folder.mkdir(parents=True, exist_ok=True)
         if (folder / "episode.json").exists() or any(folder.glob("frame_*")):
             raise FileExistsError("记录目录已包含视觉闭环帧，请为本回合使用独立目录")
-    sim = _Simulation(env, disturbance)
-    controller = _Controller(sim, params, feedback, folder)
+    sim = _Simulation(env, disturbance, table_frame)
+    controller = FeedbackController(sim, params, feedback, folder)
     try:
         reason = controller.run(max_attempts)
     except _MotionError as exc:
@@ -271,6 +290,11 @@ def run_episode(env, params=None, *, seed=None, feedback=True, max_attempts=2,
         "recovered": success and controller.attempt > 1, "events": controller.events,
         "trace": controller.trace, "actions": sim.actions,
     }
+    if table_frame is not None:
+        result["planning_frame"] = {
+            "name": "table_level", "height_m": table_frame.height_m,
+            "table_from_base": table_frame.table_from_base.tolist(),
+        }
     if folder:
         with (folder / "episode.json").open("x", encoding="utf-8") as f:
             json.dump(result, f, ensure_ascii=False, allow_nan=False, indent=2)

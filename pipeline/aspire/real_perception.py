@@ -226,13 +226,14 @@ def align_camera_extrinsics_to_table_plane(
                 continue
             n_cand = n_cand / norm
             d_cand = -float(np.dot(n_cand, tri[0]))
-            cnt = int(np.count_nonzero(np.abs(pts_sub @ n_cand + d_cand) <= ransac_threshold_m))
+            residual = np.einsum("ij,j->i", pts_sub, n_cand) + d_cand
+            cnt = int(np.count_nonzero(np.abs(residual) <= ransac_threshold_m))
             if cnt > best_count:
                 best_count = cnt
                 best_model = (n_cand, d_cand)
         if best_model is not None:
             n_cand, d_cand = best_model
-            inlier_mask = np.abs(pts_opt @ n_cand + d_cand) <= ransac_threshold_m
+            inlier_mask = np.abs(np.einsum("ij,j->i", pts_opt, n_cand) + d_cand) <= ransac_threshold_m
             if int(np.count_nonzero(inlier_mask)) >= min_points:
                 inlier_pts = pts_opt[inlier_mask]
 
@@ -266,7 +267,7 @@ def align_camera_extrinsics_to_table_plane(
     t_corr = t_raw.copy()
     t_corr[:3, :3] = r_align @ t_raw[:3, :3]
 
-    plane_residuals = (inlier_pts - mean_p) @ n_opt
+    plane_residuals = np.einsum("ij,j->i", inlier_pts - mean_p, n_opt)
     plane_rms_mm = float(np.sqrt(np.mean(plane_residuals**2))) * 1000.0
     correction_angle_deg = math.degrees(angle)
     corrected_pitch_down_deg = math.degrees(math.asin(max(-1.0, min(1.0, float(-t_corr[2, 2])))))
@@ -287,7 +288,7 @@ def align_camera_extrinsics_to_table_plane(
             f"校正后相机下俯角异常：{corrected_pitch_down_deg:.2f}° > {max_pitch_down_deg:.1f}°"
         )
 
-    pts_base_corr = inlier_pts @ t_corr[:3, :3].T + t_corr[:3, 3]
+    pts_base_corr = np.einsum("ij,nj->ni", t_corr[:3, :3], inlier_pts) + t_corr[:3, 3]
     info = {
         "table_points": int(inlier_pts.shape[0]),
         "total_points": int(pts_opt.shape[0]),
@@ -324,7 +325,7 @@ def load_camera_calibration_full(path: Path) -> tuple[CameraIntrinsics, np.ndarr
         "method": payload.get("method"),
     }
     # 透传现场已保存的参考值。老文件缺字段时仍交给原有兼容路径处理。
-    for key in ("head_rad", "trusted_table_z_m"):
+    for key in ("head_rad", "trusted_table_z_m", "worktable_height_m", "approved_for_execution"):
         if payload.get(key) is not None:
             meta[key] = payload[key]
     return intr, ext, meta
@@ -376,7 +377,7 @@ def depth_mask_to_base_points(
     x_opt = (xs.astype(np.float64) - cx) * z / fx
     y_opt = (ys.astype(np.float64) - cy) * z / fy
     pts_opt = np.stack([x_opt, y_opt, z], axis=1)
-    pts_base = pts_opt @ t_c2b[:3, :3].T + t_c2b[:3, 3]
+    pts_base = np.einsum("ij,nj->ni", t_c2b[:3, :3], pts_opt) + t_c2b[:3, 3]
 
     if workspace_bounds is not None:
         (x0, x1), (y0, y1), (z0, z1) = workspace_bounds

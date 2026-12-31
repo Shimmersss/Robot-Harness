@@ -29,6 +29,7 @@ from pipeline.aspire.agent_api import model_status
 from pipeline.aspire.camera_timing import CAMERA_TIMING_SOURCE
 from pipeline.aspire.capture_checks import SENSOR_SOURCE
 from pipeline.aspire.table_height import TABLE_HEIGHT_SOURCE
+from pipeline.aspire.worktable import WORKTABLE_SOURCE, read_worktable
 from pipeline.aspire.grasp_feedback import diagnose_hand_grasp_feedback
 from pipeline.aspire import sam_perception_service
 from pipeline.aspire.memory_store import ReflectionMemoryStore
@@ -110,7 +111,7 @@ TASK_PRESETS: list[dict[str, Any]] = [
 ]
 
 # 纯只读下位机健康体检与头图抓拍脚本（含在远端直接转正 180° 避免本机依赖 PIL）
-_REMOTE_SNAPSHOT_SCRIPT = CAMERA_TIMING_SOURCE + SENSOR_SOURCE + TABLE_HEIGHT_SOURCE + r"""
+_REMOTE_SNAPSHOT_SCRIPT = CAMERA_TIMING_SOURCE + SENSOR_SOURCE + TABLE_HEIGHT_SOURCE + WORKTABLE_SOURCE + r"""
 import base64, io, json, os, sys
 import numpy as np
 import rospy
@@ -128,12 +129,15 @@ except Exception:
 
 rospy.init_node("aspire_web_readonly_snap", anonymous=True)
 
+station = cal_cfg.get("worktable")
+finish_tf = collect_table_tf(rospy) if station else None
 packets, timing = timed_snapshot(rospy, sensorsData, Float64MultiArray, JointState, CompressedImage, Image, CameraInfo)
 rgb, dep = packets.get("head"), packets.get("depth")
 # timed_snapshot 已按物理左右手映射，且只返回与头部彩色帧配对的深度。
 wrist_l, wrist_r = packets.get("left"), packets.get("right")
 
 out = sensor_summary(packets, timing)
+table_tf = finish_tf(timing.get("joint_stamp")) if finish_tf else {}
 out.update(has_wrist_left=wrist_l is not None, has_wrist_right=wrist_r is not None)
 if out["has_rgb"]:
     raw = bytes(rgb.data)
@@ -151,18 +155,28 @@ if out["has_rgb"] and out["has_depth"]:
     from types import SimpleNamespace
     try:
         arr_m = np.frombuffer(dep.data, dtype="<u2").reshape(dep.height, dep.width).astype(np.float64) / 1000
-        intr = SimpleNamespace(**{k: float(cal_cfg[k]) for k in ("fx", "fy", "cx", "cy")})
-        intr.width = int(cal_cfg.get("width", dep.width))
-        intr.height = int(cal_cfg.get("height", dep.height))
         info = packets.get("depth_info")
         depth_info = None if info is None else dict(
             K=list(info.K), D=list(info.D), width=int(info.width), height=int(info.height),
             model=info.distortion_model,
         )
-        _, out["live_table_z"] = estimate_live_table_z(
-            arr_m, intr=intr, t_c2b=cal_cfg["camera_to_base"], depth_scale=float(cal_cfg.get("depth_scale", 1.0)),
-            calibrated_table_z_m=float(cal_cfg["table_z_base_m"]), depth_info=depth_info,
-        )
+        if station:
+            calibrated = (cal_cfg.get("worktable_height_m") == station["height_m"]
+                          and cal_cfg.get("approved_for_execution") is not False)
+            out["live_table_z"] = observed_worktable(
+                arr_m, station, timing, table_tf, depth_info,
+                camera=cal_cfg["camera_to_base"] if calibrated else None,
+                scale=float(cal_cfg["depth_scale"]) if calibrated else 1.0,
+                calibrated_z=cal_cfg["table_z_base_m"] if calibrated else None,
+            )
+        else:
+            intr = SimpleNamespace(**{k: float(cal_cfg[k]) for k in ("fx", "fy", "cx", "cy")})
+            intr.width = int(cal_cfg.get("width", dep.width))
+            intr.height = int(cal_cfg.get("height", dep.height))
+            _, out["live_table_z"] = estimate_live_table_z(
+                arr_m, intr=intr, t_c2b=cal_cfg["camera_to_base"], depth_scale=float(cal_cfg.get("depth_scale", 1.0)),
+                calibrated_table_z_m=float(cal_cfg["table_z_base_m"]), depth_info=depth_info,
+            )
     except (TypeError, ValueError, KeyError, OverflowError):
         out["live_table_z"] = {"live_measured": False, "reason": "invalid_calibration"}
 if wrist_l is not None:
@@ -622,6 +636,9 @@ def capture_readonly_snapshot(root: Path, selected_robot: dict[str, Any] | None)
         f"bash -lc {shlex.quote(ros_setup + ' && python3 -c ' + shlex.quote(f'import base64; exec(base64.b64decode({script_b64!r}).decode())'))}"
     )
     cam_data = _read_json_safe(root / DEFAULT_CAMERA_CAL_PATH)
+    station = read_worktable(root / DEFAULT_CAMERA_CAL_PATH)
+    if station:
+        cam_data = {**(cam_data or {}), "worktable": station}
     stdin_cal = json.dumps(cam_data, ensure_ascii=False) if isinstance(cam_data, dict) else "{}"
     proc = subprocess.run(
         [*ssh_cmd, remote_cmd],
@@ -641,7 +658,7 @@ def capture_readonly_snapshot(root: Path, selected_robot: dict[str, Any] | None)
 
     live_tbl = data.get("live_table_z")
     if (data.get("has_rgb") and data.get("has_depth") and isinstance(live_tbl, dict)
-            and live_tbl.get("live_measured") and live_tbl.get("table_z_m") is not None):
+            and live_tbl.get("live_measured") and not live_tbl.get("survey_only") and live_tbl.get("table_z_m") is not None):
         live_payload = {
             "table_z_base_m": round(float(live_tbl["table_z_m"]), 5),
             "calibrated_table_z_m": round(float(live_tbl.get("calibrated_table_z_m", live_tbl["table_z_m"])), 5),
@@ -1289,7 +1306,8 @@ def calibration_tool_state(root: Path) -> dict[str, Any]:
                 "yaw_deg": bd.get("yaw_deg"),
                 "method": bd.get("method", ""),
             })
-    # 默认参考桌高（优先读当前/候选中有效 trusted_table_z_m，否则 0.135 m = 0.4245 - 0.29）
+    station = read_worktable(cam_path)
+    # 无实量工作台配置时兼容历史肩高数据。
     ref_z = 0.135
     for src in (cand_data, cur_data):
         if isinstance(src, dict):
@@ -1308,8 +1326,9 @@ def calibration_tool_state(root: Path) -> dict[str, Any]:
         "candidate_capture_id": cand_data.get("source_capture_id") if isinstance(cand_data, dict) else None,
         "compare_image_url": f"/api/aspire/real/calibration/image?id=_cal_artifacts&file=candidate_compare.jpg&t={stamp}" if cmp_img.is_file() else None,
         "proof_image_url": f"/api/aspire/real/calibration/image?id=_cal_artifacts&file=candidate_proof.jpg&t={stamp}" if proof_img.is_file() else None,
-        "default_table_z_m": round(ref_z, 4),
-        "default_shoulder_to_table_cm": round((SHOULDER_Z_IN_BASE_M - ref_z) * 100.0, 1),
+        "worktable_height_m": station["height_m"] if station else None,
+        "default_table_z_m": None if station else round(ref_z, 4),
+        "default_shoulder_to_table_cm": None if station else round((SHOULDER_Z_IN_BASE_M - ref_z) * 100.0, 1),
         "shoulder_z_in_base_m": SHOULDER_Z_IN_BASE_M,
     }
 
@@ -1380,7 +1399,10 @@ def solve_calibration_candidate(root: Path, body: dict[str, Any]) -> dict[str, A
         raise ValueError("fixed_depth_scale 须在 0.85 ~ 1.20 之间")
 
     table_z_ref: float | None = None
-    if body.get("table_z_ref_m") not in (None, ""):
+    if read_worktable(root / DEFAULT_CAMERA_CAL_PATH):
+        if body.get("table_z_ref_m") not in (None, "") or body.get("shoulder_to_table_cm") not in (None, ""):
+            raise ValueError("当前工作台按离地 760 mm 和采集姿态换算，请刷新页面后重试")
+    elif body.get("table_z_ref_m") not in (None, ""):
         table_z_ref = float(body["table_z_ref_m"])
     elif body.get("shoulder_to_table_cm") not in (None, ""):
         table_z_ref = SHOULDER_Z_IN_BASE_M - float(body["shoulder_to_table_cm"]) / 100.0

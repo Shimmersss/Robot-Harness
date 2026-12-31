@@ -27,6 +27,12 @@ from PIL import Image, ImageDraw
 from scipy.optimize import least_squares, minimize
 from scipy.spatial.transform import Rotation
 
+from pipeline.aspire.arm_surface import (
+    SurfacePose, arm_depth_points, refine_xy_yaw, sample_arm_surface, surface_residuals,
+)
+from pipeline.aspire.worktable import (
+    measure_worktable, plane_height, read_worktable, table_fit_region, table_surface_mask, table_transforms,
+)
 from pipeline.aspire.kuavo_real_aspire import (
     KuavoKinematicsSolver,
     REAL_PINCH_LOCAL_OFFSET,
@@ -316,6 +322,7 @@ def fit_table_plane_in_camera(
     k_mat: np.ndarray,
     *,
     depth_scale: float = DEFAULT_FIXED_DEPTH_SCALE,
+    surface_mask: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, float, float, np.ndarray]:
     """用水平桌面深度 RANSAC 拟合相机系桌面平面，返回 (z_b, r_level0, d_cam_to_table, std_mm, inliers_pts)。"""
     fx, fy, cx, cy = float(k_mat[0, 0]), float(k_mat[1, 1]), float(k_mat[0, 2]), float(k_mat[1, 2])
@@ -324,9 +331,11 @@ def fit_table_plane_in_camera(
     tbl_mask[115:175, 100:460] = True
     tbl_mask[160:280, 360:450] = True
     tbl_mask[150:260, 100:220] = True
+    if surface_mask is not None:
+        tbl_mask = surface_mask
     scaled = depth_m.astype(np.float64) * float(depth_scale)
     ys_t, xs_t = np.where(tbl_mask & (scaled > 0.40) & (scaled < 1.35))
-    if xs_t.size < 200:
+    if xs_t.size < 200 and surface_mask is None:
         ys_t, xs_t = np.where((scaled > 0.40) & (scaled < 1.35))
     if xs_t.size < 200:
         raise RuntimeError(f"桌面深度有效点不足（仅 {xs_t.size} 点）")
@@ -425,11 +434,25 @@ def evaluate_calibration_quality(
     tz_delta_ok = True
     tz_desc = f"{tz_val:.4f} m"
     tz_thr = f"{MIN_TABLE_Z_M:.2f} ~ {MAX_TABLE_Z_M:.2f} m"
+    station = out_cal.get("worktable_height_m") == 0.760
+    if station:
+        pose = out_cal.get("level_from_base")
+        try:
+            from pipeline.aspire.table_frame import TableFrame
+
+            frame = TableFrame(pose, 0.760)
+            ref = frame.base_z_at(.5, 0.)
+            tz_in_range = abs(tz_val - ref) <= 0.030
+            tz_thr = f"离地 760 mm，基座前方 0.5 m 处参考 {ref:.4f} m，允许差 30 mm"
+        except (TypeError, ValueError):
+            tz_in_range = False
+            tz_thr = "需要标定帧对应的机身位姿"
     if expected_table_z_m is not None:
         diff_mm = (tz_val - float(expected_table_z_m)) * 1000.0
         tz_delta_ok = abs(diff_mm) <= 30.0
         tz_desc += f" (差 {diff_mm:+.1f} mm)"
-        tz_thr = f"{MIN_TABLE_Z_M:.2f}~{MAX_TABLE_Z_M:.2f} m 且 |差| ≤ 30 mm"
+        if not station:
+            tz_thr = f"{MIN_TABLE_Z_M:.2f}~{MAX_TABLE_Z_M:.2f} m 且 |差| ≤ 30 mm"
     _add(
         "table_z",
         "桌面高度 table_z",
@@ -522,7 +545,7 @@ def evaluate_calibration_quality(
         try:
             t_prev = np.asarray(prev_cal["camera_to_base"], dtype=np.float64)
             prev_tz = float(prev_cal.get("table_z_base_m", 0.0))
-            if MIN_TABLE_Z_M <= prev_tz <= MAX_TABLE_Z_M:
+            if MIN_TABLE_Z_M <= prev_tz <= MAX_TABLE_Z_M or prev_cal.get("worktable_height_m") == 0.760:
                 dp_mm = float(np.linalg.norm(t_mat[:3, 3] - t_prev[:3, 3]) * 1000.0)
                 r_rel = t_mat[:3, :3] @ t_prev[:3, :3].T
                 tr_val = max(-1.0, min(1.0, (float(np.trace(r_rel)) - 1.0) / 2.0))
@@ -777,6 +800,8 @@ def solve_bimanual_calibration_from_dir(
     - 支持两种臂侧观测：
       1) `keypoints`（人工点选 3–12 个腕部/指尖/捏合点，亚厘米级精度）
       2) 自动 2D 轮廓 + 前臂深度联合拟合（供无人值守 `run_bimanual_calibration` 使用）
+      3) 有实测工作台配置且未点选时，以标定板外参为起点，用手臂外壳深度微调偏航和水平位置，
+         俯仰、横滚和高度沿用标定板结果
     - 自动执行留一姿态交叉验证（LOO）与左/右臂独立解算一致性核查；若 `enforce_quality_gate=True` 且未通过门禁，
       拒绝覆盖 `output_json` 并抛出 `CalibrationRejectedError`。
     """
@@ -797,16 +822,56 @@ def solve_bimanual_calibration_from_dir(
     bg_d = np.load(cal_dir / "bg_head_depth.npy").astype(np.float64) / 1000.0
     h_img, w_img = bg_d.shape
 
+    # 取样区跟随桌位。采集目录里有当次的取样区时优先使用。
+    profile = read_worktable(cal_dir / "cal_meta.json") or read_worktable(output_json)
+    board_pose = None
+    plane_basis = np.eye(3)
+    fit_mask = None
+    depth_k = k_mat
     use_explicit_table_z = table_z_ref_m is not None
-    if use_explicit_table_z:
-        ref_table_z, ref_source = _resolve_reference_table_z(output_json, table_z_ref_m)
+    if profile is None:
+        if use_explicit_table_z:
+            ref_table_z, ref_source = _resolve_reference_table_z(output_json, table_z_ref_m)
+        else:
+            ref_table_z, ref_source = None, "auto_4dof_from_arms"
     else:
-        ref_table_z, ref_source = None, "auto_4dof_from_arms"
+        pose = meta.get("table_pose")
+        if not pose or table_z_ref_m is not None:
+            raise ValueError("760 mm 桌面需带机身位姿的新采集，不能混用旧桌肩高")
+        # 760 mm 工作台的高度由实测桌面平面锁定，按 3+3 解耦处理
+        use_explicit_table_z = True
+        level, head = table_transforms(pose["tf"], pose["stamp"])
+        di = pose["depth_info"]
+        if any(di["D"]):
+            raise ValueError("平面拟合需要已去畸变的深度流")
+        depth_k = np.asarray(di["K"], dtype=float).reshape(3, 3)
+        fit_mask = table_surface_mask(bg_d.shape, profile)
+        board_pose = head @ np.asarray(profile["survey_head_from_camera"], dtype=float)
+        survey = measure_worktable(
+            bg_d, depth_info=di, profile=profile, level=level,
+            camera_to_base=board_pose, scale=scale_val,
+        )
+        # 解算与回查取桌面的同一段
+        v_t, u_t = np.nonzero(fit_mask & (bg_d > 0.30))
+        z_t = bg_d[v_t, u_t] * scale_val
+        optical = np.column_stack([
+            (u_t - depth_k[0, 2]) * z_t / depth_k[0, 0], (v_t - depth_k[1, 2]) * z_t / depth_k[1, 1], z_t,
+        ])
+        to_level = level @ board_pose
+        near = table_fit_region(np.einsum("ij,nj->ni", to_level[:3, :3], optical) + to_level[:3, 3])
+        fit_mask = np.zeros_like(fit_mask)
+        fit_mask[v_t[near], u_t[near]] = True
+        ref_table_z, ref_source = survey["calibrated_table_z_m"], "floor_to_surface_760mm"
+        plane = np.array(survey["base_plane"])
+        normal = plane[:3]
+        tang = np.array([1., 0., 0.]) - normal[0] * normal
+        tang /= np.linalg.norm(tang)
+        plane_basis = np.column_stack((tang, np.cross(normal, tang), normal))
     prev_cal = _read_json_dict(output_json)
 
     # 1. 桌面平面 RANSAC -> 锁定俯仰与横滚；若未手填参考桌高则用双臂 2D+深度联合解算 tz 并自动测出新桌高
     z_b, r_level0, d_cam_to_table, table_std_mm, p_in = fit_table_plane_in_camera(
-        bg_d, k_mat, depth_scale=scale_val
+        bg_d, depth_k, depth_scale=scale_val, surface_mask=fit_mask
     )
     tz_fixed = float(ref_table_z + d_cam_to_table) if ref_table_z is not None else None
 
@@ -865,6 +930,7 @@ def solve_bimanual_calibration_from_dir(
             "dist_in": dist_in,
             "d_m": d_m,
             "head_rad": cap.get("head_rad", [0.0, 0.0]),
+            "q": q,
         }
         all_poses.append(entry)
         pose_by_tag[tag] = entry
@@ -874,8 +940,10 @@ def solve_bimanual_calibration_from_dir(
 
     def _make_t(yaw: float, tx: float, ty: float, tz: float | None = None) -> np.ndarray:
         t_mat = np.eye(4, dtype=np.float64)
-        t_mat[:3, :3] = Rotation.from_euler("z", float(yaw)).as_matrix() @ r_level0
+        t_mat[:3, :3] = plane_basis @ Rotation.from_euler("z", float(yaw)).as_matrix() @ r_level0
         z_val = float(tz) if tz is not None else float(tz_fixed if tz_fixed is not None else 0.70)
+        if profile is not None:
+            z_val = float(plane_height(plane, tx, ty) + d_cam_to_table / plane[2])
         t_mat[:3, 3] = [float(tx), float(ty), z_val]
         return t_mat
 
@@ -1062,12 +1130,32 @@ def solve_bimanual_calibration_from_dir(
                 arm_solutions = {"left": tl, "right": tr}
                 metrics["lr_pos_diff_mm"] = round(float(np.linalg.norm(tl[:3, 3] - tr[:3, 3]) * 1000.0), 1)
     else:
-        mode = "auto_silhouette"
+        mode = "auto_silhouette" if board_pose is None else "board_arm_surface"
         active_poses = [p for p in all_poses if arm_mode_norm == "both" or p["arm"] == arm_mode_norm]
         if len(active_poses) < 2:
             raise RuntimeError(f"arm_mode={arm_mode_norm} 有效姿态不足（仅 {len(active_poses)} 帧）")
-        v_opt = _solve_silhouette(active_poses)
-        t_2d = _make_t(*v_opt)
+        if board_pose is None:
+            def _solve_subset(subset: list[dict[str, Any]]) -> np.ndarray:
+                return _make_t(*_solve_silhouette(subset))
+        else:
+            rng = np.random.default_rng(0)
+            for item in all_poses:
+                surface, normals = sample_arm_surface(kin, item["arm"], item["q"], rng)
+                item["fit"] = SurfacePose(
+                    item["tag"], item["arm"],
+                    arm_depth_points(item["d_m"], bg_d * scale_val, depth_k, item["arm"]), surface, normals,
+                )
+
+            def _solve_subset(subset: list[dict[str, Any]]) -> np.ndarray:
+                return refine_xy_yaw([item["fit"] for item in subset], board_pose)
+        t_2d = _solve_subset(active_poses)
+        if board_pose is not None:
+            fits = [item["fit"] for item in active_poses]
+            turn = Rotation.from_matrix(np.einsum("ij,kj->ik", t_2d[:3, :3], board_pose[:3, :3]))
+            metrics["board_correction_mm"] = [round(float(x) * 1000, 1) for x in t_2d[:3, 3] - board_pose[:3, 3]]
+            metrics["board_correction_yaw_deg"] = round(float(np.degrees(turn.as_rotvec()[2])), 2)
+            metrics["surface_board"] = surface_residuals(fits, board_pose)
+            metrics["surface_refined"] = surface_residuals(fits, t_2d)
         r_b2c = t_2d[:3, :3].T
         t_b2c = -r_b2c @ t_2d[:3, 3]
         sil_outs: list[float] = []
@@ -1094,7 +1182,7 @@ def solve_bimanual_calibration_from_dir(
             loo_shifts = []
             for k in range(len(active_poses)):
                 sub = [p for i, p in enumerate(active_poses) if i != k]
-                tk = _make_t(*_solve_silhouette(sub))
+                tk = _solve_subset(sub)
                 omitted_solutions.append((active_poses[k]["tag"], tk))
                 loo_shifts.append(float(np.linalg.norm(tk[:3, 3] - t_2d[:3, 3]) * 1000.0))
             metrics["loo_med_mm"] = round(float(np.median(loo_shifts)), 1)
@@ -1103,8 +1191,8 @@ def solve_bimanual_calibration_from_dir(
             l_poses = [p for p in all_poses if p["arm"] == "left"]
             r_poses = [p for p in all_poses if p["arm"] == "right"]
             if len(l_poses) >= 2 and len(r_poses) >= 2:
-                tl = _make_t(*_solve_silhouette(l_poses))
-                tr = _make_t(*_solve_silhouette(r_poses))
+                tl = _solve_subset(l_poses)
+                tr = _solve_subset(r_poses)
                 arm_solutions = {"left": tl, "right": tr}
                 metrics["lr_pos_diff_mm"] = round(float(np.linalg.norm(tl[:3, 3] - tr[:3, 3]) * 1000.0), 1)
                 metrics["left_only_pos_m"] = [round(float(x), 4) for x in tl[:3, 3]]
@@ -1123,10 +1211,13 @@ def solve_bimanual_calibration_from_dir(
     roll_deg = float(np.degrees(np.arcsin(max(-1.0, min(1.0, t_2d[2, 0])))))
 
     trusted_tz = float(ref_table_z) if ref_table_z is not None else float(table_z)
-    method_name = (
-        f"decoupled_{'3plus3' if use_explicit_table_z else '2plus4'}_table_plane_plus_"
-        f"{'manual_keypoints' if mode == 'keypoints' else 'arm_silhouette_depth'}_{arm_mode_norm}"
-    )
+    if mode == "board_arm_surface":
+        method_name = f"charuco_board_plus_arm_surface_xy_yaw_{arm_mode_norm}"
+    else:
+        method_name = (
+            f"decoupled_{'3plus3' if use_explicit_table_z else '2plus4'}_table_plane_plus_"
+            f"{'manual_keypoints' if mode == 'keypoints' else 'arm_silhouette_depth'}_{arm_mode_norm}"
+        )
     out_cal: dict[str, Any] = {
         "fx": fx,
         "fy": fy,
@@ -1148,6 +1239,14 @@ def solve_bimanual_calibration_from_dir(
         "method": method_name,
         "updated_utc": datetime.now(timezone.utc).isoformat(),
     }
+    if profile is not None:
+        live = measure_worktable(bg_d, depth_info=di, profile=profile, level=level,
+                                 camera_to_base=t_2d, scale=scale_val, calibrated_z=ref_table_z)
+        out_cal.update(
+            worktable_height_m=profile["height_m"], level_from_base=level.tolist(),
+            table_z_base_m=live["table_z_m"], table_normal_tilt_deg=live["tilt_to_gravity_deg"],
+            table_std_mm=live["std_mm"], table_plane_base=live["base_plane"],
+        )
     quality_report = evaluate_calibration_quality(
         out_cal,
         expected_table_z_m=ref_table_z,

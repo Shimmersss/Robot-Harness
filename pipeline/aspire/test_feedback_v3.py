@@ -175,3 +175,31 @@ class TestFeedbackPhysics(unittest.TestCase):
         self.assertEqual(result["attempts"], 1)
         self.assertEqual(result["trace"][-1]["stage"], "retreat")
         self.assertFalse(any(e["type"] == "retry" for e in result["events"]))
+
+    def test_level_table_preserves_targets_and_detects_a_drop_before_transfer(self):
+        from pipeline.aspire.kuavo_box_env import BASE_HEIGHT, TABLE_HEIGHT
+        from pipeline.aspire.table_frame import TableFrame
+
+        env = self.env_for(1)
+        pose = np.eye(4)
+        pose[2, 3] = BASE_HEIGHT
+        frame = TableFrame(pose, TABLE_HEIGHT)
+        standard = self.episode(env, max_attempts=1)
+        with tempfile.TemporaryDirectory() as tmp:
+            level = self.episode(env, table_frame=frame, record_dir=tmp, max_attempts=1)
+            self.assertTrue(replay_episode(tmp)["ok"])
+        self.assertEqual(level["planning_frame"]["name"], "table_level")
+        self.assertEqual(level["success"], standard["success"])
+        for key in ("target_xyz", "block_xyz", "tcp_xyz"):
+            original = standard["trace"][0][key]
+            converted = level["trace"][0][key]
+            np.testing.assert_allclose(frame.to_base(converted), original, atol=1e-6)
+        failed = self.episode(env, table_frame=frame, disturbance="drop", max_attempts=1)
+        self.assertEqual(failed["failure_reason"], "drop")
+        self.assertEqual([s["stage"] for s in failed["trace"]][-2:], ["pre_transfer", "retreat"])
+        self.assertNotIn("transfer", [s["stage"] for s in failed["trace"]])
+        retry = self.episode(env, table_frame=frame, params={"grasp_dz": 0.014},
+                             disturbance="empty_grasp")
+        self.assertEqual(retry["attempts"], 2)
+        retry_event = next(e for e in retry["events"] if e["type"] == "retry")
+        self.assertEqual(retry_event["grasp_dz"], 0.014)

@@ -43,7 +43,7 @@ from pipeline.aspire.agent_api import (
     resolve_highest_reasoning_effort,
 )
 from pipeline.aspire.grasp_feedback import diagnose_hand_grasp_feedback
-from pipeline.aspire.table_height import estimate_live_table_z
+from pipeline.aspire.table_height import depth_optics, depth_points, estimate_live_table_z as estimate_live_table_z
 from pipeline.aspire.live_stream import LiveStreamWriter
 from pipeline.aspire.prompt_store import resolve_system_prompt
 from pipeline.aspire.handeye_calibration import (
@@ -62,6 +62,7 @@ from pipeline.aspire.kuavo_real_aspire import (
     REAL_HAND_PRE_OPPOSE,
     SAFE_TRANSIT_QPOS,
 )
+from pipeline.aspire.worktable import planning_table, read_worktable
 from pipeline.aspire.real_perception import load_camera_calibration_full
 
 JSON_FENCE = re.compile(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n[ \t]*```", re.IGNORECASE | re.DOTALL)
@@ -161,6 +162,8 @@ def perceive_table_scene(
     camera_cal_path: Path = DEFAULT_CAMERA_CAL_PATH,
     hand_cal: HandCalibrationParams,
     preview_out_path: Path,
+    telemetry: dict[str, Any] | None = None,
+    planning_z_m: float | None = None,
 ) -> ScenePerceptionResult:
     """使用双臂全局标定（含 depth_scale）与光照鲁棒 HSV 检测桌面泡棉方块与纸盒，并输出反投影预览图。"""
     import cv2
@@ -172,6 +175,20 @@ def perceive_table_scene(
     table_z = float(meta["table_z_base_m"]) if meta.get("table_z_base_m") is not None else 0.0884
 
     depth_m = np.load(raw_depth_path).astype(np.float64) / 1000.0
+    if planning_z_m is not None:
+        table_z = planning_z_m
+    elif read_worktable(camera_cal_path) is not None:
+        if telemetry is None:
+            raise ValueError("低桌场景需要同帧深度内参和机身位姿")
+        table_z, _ = planning_table(
+            depth_m, intr=intr, t_c2b=t_c2b, camera_file=camera_cal_path, meta=meta, telemetry=telemetry
+        )
+    d_intr, lens = depth_optics(intr, depth_m.shape, (telemetry or {}).get("depth_info"))
+
+    def to_base(xs, ys, zs):
+        points = depth_points(xs, ys, zs, d_intr, lens)
+        return np.einsum("ij,nj->ni", r_c2b, points) + t_vec
+
     rgb_raw = np.asarray(Image.open(raw_rgb_path).convert("RGB"))
     rgb_up = rgb_raw[::-1, ::-1]
     h_img, w_img = depth_m.shape
@@ -180,7 +197,7 @@ def perceive_table_scene(
     gray_raw = rgb_raw.mean(axis=2)
     ys_a, xs_a = np.where((depth_m > 0.35) & (depth_m < 1.05) & (gray_raw < 185))
     zs_a = depth_m[ys_a, xs_a] * scale
-    pa = (np.stack([(xs_a - intr.cx) * zs_a / intr.fx, (ys_a - intr.cy) * zs_a / intr.fy, zs_a], axis=1) @ r_c2b.T) + t_vec
+    pa = to_base(xs_a, ys_a, zs_a)
     rim_mask = (
         (pa[:, 0] > 0.38)
         & (pa[:, 0] < 0.72)
@@ -234,7 +251,7 @@ def perceive_table_scene(
         ok = zo > 0.25
         if int(ok.sum()) < 30:
             continue
-        pbo = (np.stack([(uo[ok] - intr.cx) * zo[ok] / intr.fx, (vo[ok] - intr.cy) * zo[ok] / intr.fy, zo[ok]], axis=1) @ r_c2b.T) + t_vec
+        pbo = to_base(uo[ok], vo[ok], zo[ok])
         med = np.median(pbo, axis=0)
         top_z_cand = float(np.percentile(pbo[:, 2], 90))
         # 必须是高出桌面至少 2.5 cm 的实体立体块（过滤任何平铺在桌面上的棕色纸板）
@@ -1000,6 +1017,7 @@ def run_multimodal_real_aspire_loop(
             camera_cal_path=camera_cal_path,
             hand_cal=hand_cal,
             preview_out_path=rdir / "scene_preview.jpg",
+            telemetry=telemetry,
         )
         _, _, cam_meta = load_camera_calibration_full(camera_cal_path)
 
@@ -1075,6 +1093,7 @@ def run_multimodal_real_aspire_loop(
                     camera_cal_path=camera_cal_path,
                     hand_cal=hand_cal,
                     preview_out_path=rdir / "scene_preview_patched.jpg",
+                    telemetry=telemetry,
                 )
 
             ok_plan, plan_dict, reason = plan_guarded_bimanual_grasp(kin, scene, hand_cal, policy)
@@ -1857,14 +1876,9 @@ def run_general_multimodal_aspire_loop(
             raise
         intr, t_c2b, cam_meta = load_camera_calibration_full(camera_cal_path)
         depth_scale = float(cam_meta.get("depth_scale", 1.0))
-        cal_table_z = float(cam_meta["table_z_base_m"]) if cam_meta.get("table_z_base_m") is not None else 0.0884
         depth_m = np.load(raw_depth).astype(np.float64) / 1000.0
-        table_z, live_tbl_meta = estimate_live_table_z(
-            depth_m,
-            intr=intr,
-            t_c2b=t_c2b,
-            depth_scale=depth_scale,
-            calibrated_table_z_m=cal_table_z,
+        table_z, live_tbl_meta = planning_table(
+            depth_m, intr=intr, t_c2b=t_c2b, camera_file=camera_cal_path, meta=cam_meta, telemetry=telemetry,
         )
         save_live_table_z(live_tbl_meta, camera_cal_path=camera_cal_path, source="l1_round")
         head_drift = check_head_pose_drift(telemetry, cam_meta)
@@ -1880,6 +1894,8 @@ def run_general_multimodal_aspire_loop(
             camera_cal_path=camera_cal_path,
             hand_cal=hand_cal,
             preview_out_path=rdir / "scene_aux_block.jpg",
+            telemetry=telemetry,
+            planning_z_m=table_z,
         )
 
         prompt_payload = {

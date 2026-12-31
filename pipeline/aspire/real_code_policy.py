@@ -66,12 +66,12 @@ from pipeline.aspire.real_agent_loop import (
     consume_guidance_queue,
     deproject_pixel_to_base,
     diagnose_hand_grasp_feedback,
-    estimate_live_table_z,
     perceive_table_scene,
     refine_container_place_3d,
     refine_pick_object_3d,
     render_grid_overlay_image,
 )
+from pipeline.aspire.worktable import planning_table
 from pipeline.aspire.real_perception import load_camera_calibration_full
 from pipeline.aspire.live_stream import LiveStreamWriter
 from pipeline.aspire.prompt_store import resolve_system_prompt
@@ -406,7 +406,7 @@ class GuardedPolicyCompiler:
         self.depth_scale = float(depth_scale)
         self.table_z_m = float(table_z_m)
         # 独立于当帧深度噪声的机身坐标系绝对桌面底线（防止相机把桌面算低导致撞桌）
-        if table_floor_z_m is not None and -0.25 <= float(table_floor_z_m) <= 0.35:
+        if table_floor_z_m is not None and math.isfinite(float(table_floor_z_m)) and -0.25 <= float(table_floor_z_m) <= 0.35:
             self.guard_table_z_m = max(self.table_z_m, float(table_floor_z_m))
         else:
             self.guard_table_z_m = self.table_z_m
@@ -1403,17 +1403,19 @@ def run_code_as_policies_loop(
         except Exception as exc:
             _fail_and_save(rec, exc)
             raise
-        intr, t_c2b, cam_meta = load_camera_calibration_full(camera_cal_path)
-        depth_scale = float(cam_meta.get("depth_scale", 1.0))
-        cal_table_z = float(cam_meta["table_z_base_m"]) if cam_meta.get("table_z_base_m") is not None else 0.0884
-        depth_m = np.load(raw_depth).astype(np.float64) / 1000.0
-        table_z, live_tbl_meta = estimate_live_table_z(
-            depth_m,
-            intr=intr,
-            t_c2b=t_c2b,
-            depth_scale=depth_scale,
-            calibrated_table_z_m=cal_table_z,
-        )
+        rec["live_stage"] = "calibration"
+        try:
+            intr, t_c2b, cam_meta = load_camera_calibration_full(camera_cal_path)
+            depth_scale = float(cam_meta.get("depth_scale", 1.0))
+            cal_table_z = float(cam_meta["table_z_base_m"]) if cam_meta.get("table_z_base_m") is not None else 0.0884
+            depth_m = np.load(raw_depth).astype(np.float64) / 1000.0
+            table_z, live_tbl_meta = planning_table(
+                depth_m, intr=intr, t_c2b=t_c2b, camera_file=camera_cal_path, meta=cam_meta, telemetry=telemetry,
+            )
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            rec["action"] = "failed"
+            _fail_and_save(rec, exc)
+            raise
         save_live_table_z(live_tbl_meta, camera_cal_path=camera_cal_path, source="l2_round")
         head_drift = check_head_pose_drift(telemetry, cam_meta)
         if head_drift.get("checked") and not head_drift.get("ok"):
@@ -1423,7 +1425,10 @@ def run_code_as_policies_loop(
         trusted_ref = cam_meta.get("trusted_table_z_m")
         if trusted_ref is None and -0.25 <= cal_table_z <= 0.35:
             trusted_ref = cal_table_z
-        table_floor_z = (float(trusted_ref) - 0.015) if (trusted_ref is not None and -0.25 <= float(trusted_ref) <= 0.35) else None
+        if "trusted_upper_z_m" in live_tbl_meta:
+            table_floor_z = live_tbl_meta["trusted_upper_z_m"] - 0.015
+        else:
+            table_floor_z = (float(trusted_ref) - 0.015) if (trusted_ref is not None and -0.25 <= float(trusted_ref) <= 0.35) else None
 
         grid_img = render_grid_overlay_image(raw_rgb, rdir / "scene_grid.jpg")
         aux_scene = perceive_table_scene(
@@ -1432,6 +1437,8 @@ def run_code_as_policies_loop(
             camera_cal_path=camera_cal_path,
             hand_cal=hand_cal,
             preview_out_path=rdir / "scene_aux.jpg",
+            telemetry=telemetry,
+            planning_z_m=table_z,
         )
         scene_ctx = {
             "table_z": round(table_z, 5),

@@ -15,6 +15,19 @@
         "{steps}"
       ]
     },
+    "colab_smol": {
+      "label": "SmolVLA · LIBERO 仿真",
+      "note": "使用第一轮 LIBERO 仿真数据，32 条训练，4 条验证。训练台启动的任务在「训练任务 → 本机」查看日志，完成后回收末步权重。网页版在笔记本中查看输出。",
+      "needs_dataset": false,
+      "default_steps": 1200,
+      "default_batch": 12,
+      "checkpoints": {
+        "glob": "output/step-*",
+        "step": "^output/step-(\\d+)$",
+        "marker": "model.safetensors"
+      },
+      "argv": ["{python}", "-u", "{pipeline}/libero_smol/colab_job.py", "--steps", "{steps}", "--batch", "{batch}", "--out", "{out}"]
+    },
     "smolvla": {
       "label": "SmolVLA 微调",
       "note": "在训练机运行。使用 LeRobot v3 数据集，复用训练机已有的 lerobot 环境和 smolvla_base 权重。默认 200 步，批量 4。训练结束后在 CPU 上对首、中、尾三帧做离线推理，结果显示在任务页。",

@@ -34,6 +34,9 @@ from pipeline.aspire.handeye_calibration import (
     solve_bimanual_calibration_from_dir,
 )
 from pipeline.aspire.kuavo_real_aspire import KuavoKinematicsSolver
+from pipeline.aspire.camera_timing import CAMERA_TIMING_SOURCE
+from pipeline.aspire.capture_checks import SENSOR_SOURCE
+from pipeline.aspire.worktable import WORKTABLE_SOURCE
 from pipeline.aspire.real_agent_loop import (
     GENERAL_TASK_PRESETS,
     run_general_multimodal_aspire_loop,
@@ -44,7 +47,7 @@ DEFAULT_ROBOT_XML = ROOT / ".venv/kuavo-assets/xml/biped_s45.xml"
 DEFAULT_HAND_XML = ROOT / ".venv/kuavo-hand-s49/xml/biped_s49.xml"
 
 # 下位机纯只读体检 + 头部 RGB-D 采图脚本（零运动、不切模式）
-REMOTE_CAPTURE_SCRIPT = r"""
+REMOTE_CAPTURE_SCRIPT = CAMERA_TIMING_SOURCE + SENSOR_SOURCE + WORKTABLE_SOURCE + r"""
 import base64, io, json, os, sys
 import numpy as np
 import rospy
@@ -54,38 +57,17 @@ from kuavo_msgs.msg import sensorsData
 
 rospy.init_node("aspire_real_capture", anonymous=True)
 
-def wait(topic, cls, timeout=4.0):
-    try:
-        return rospy.wait_for_message(topic, cls, timeout=timeout)
-    except Exception:
-        return None
-
-sd = wait("/sensors_data_raw", sensorsData, 4.0)
-err = wait("/sensor_data_motor/motor_error_code", Float64MultiArray, 4.0)
-dh = wait("/dexhand/state", JointState, 4.0)
-rgb = wait("/head_camera/color/image_raw/compressed", CompressedImage, 4.0)
-dep = wait("/head_camera/depth/image_raw", Image, 4.0)
-cinfo = wait("/head_camera/color/camera_info", CameraInfo, 4.0)
-
-out = {
-    "has_sensors": sd is not None,
-    "has_error_code": err is not None,
-    "has_dexhand": dh is not None,
-    "has_rgb": rgb is not None,
-    "has_depth": dep is not None,
-    "has_cinfo": cinfo is not None,
-    "motor_faults": [],
-}
-if sd is not None:
-    q = list(sd.joint_data.joint_q)
-    out["n_joints"] = len(q)
-    out["left_arm_q"] = [round(float(x), 4) for x in q[12:19]]
-    out["right_arm_q"] = [round(float(x), 4) for x in q[19:26]]
-    out["head_q"] = [round(float(x), 4) for x in q[26:28]]
-if err is not None:
-    out["motor_faults"] = [(i, int(round(float(v)))) for i, v in enumerate(err.data) if abs(float(v)) > 0.5]
-if dh is not None:
-    out["dexhand_pos"] = [round(float(x), 1) for x in dh.position[:12]]
+finish_tf = collect_table_tf(rospy)
+packets, timing = timed_snapshot(rospy, sensorsData, Float64MultiArray, JointState, CompressedImage, Image, CameraInfo)
+out = sensor_summary(packets, timing)
+out["table_tf"] = finish_tf(timing.get("joint_stamp"))
+rgb = packets.get("head") if out["has_rgb"] else None
+dep = packets.get("depth") if out["has_depth"] else None
+cinfo = packets.get("cinfo")
+out["has_cinfo"] = cinfo is not None
+di = packets.get("depth_info")
+if di is not None:
+    out["depth_info"] = dict(K=list(di.K), D=list(di.D), model=di.distortion_model, width=di.width, height=di.height)
 if rgb is not None:
     out["rgb_b64"] = base64.b64encode(bytes(rgb.data)).decode("ascii")
 if dep is not None:
@@ -97,7 +79,7 @@ if dep is not None:
 if cinfo is not None:
     out["camera_info"] = {"K": list(cinfo.K), "width": int(cinfo.width), "height": int(cinfo.height)}
 
-out["ok"] = all([out["has_sensors"], out["has_error_code"], out["has_rgb"], out["has_depth"]])
+
 print("__ASPIRE_JSON__" + json.dumps(out, ensure_ascii=False), flush=True)
 sys.stderr.flush()
 try:
@@ -749,7 +731,7 @@ os._exit(0)
 
 
 # 下位机 6 点直腕高空双臂手眼联合标定安全采图脚本（零侧展、高空 z>=0.33m、自动回垂并恢复 mode=1）
-REMOTE_BIMANUAL_CAL_SCRIPT = r"""
+REMOTE_BIMANUAL_CAL_SCRIPT = CAMERA_TIMING_SOURCE + SENSOR_SOURCE + WORKTABLE_SOURCE + r"""
 import base64, json, math, os, sys, time, zlib
 import numpy as np
 import rospy
@@ -866,6 +848,22 @@ for a in ("left", "right"):
     if not all(abs(q) <= t for q, t in zip(q_start[a], tol)):
         raise RuntimeError(f"{a}臂起点不在安全垂臂范围内：{q_start[a]}")
 
+# 用背景图对应的关节时刻选姿态，不能在采图之后用当前时间代替。
+finish_tf = collect_table_tf(rospy)
+packets, timing = timed_snapshot(rospy, sensorsData, Float64MultiArray, JointState, CompressedImage, Image, CameraInfo, prefer_clock=True)
+stamp = timing.get("joint_stamp")
+table_tf = finish_tf(stamp)
+di = packets.get("depth_info")
+bg = packets.get("depth")
+table_pose = None
+if timing.get("ok") and stamp and di is not None and valid_depth(bg):
+    table_pose = dict(stamp=stamp, tf=table_tf, camera_timing=timing,
+                      depth_info=dict(K=list(di.K), D=list(di.D), model=di.distortion_model, width=di.width, height=di.height))
+    bg_rgb, bg_depth, bg_shape = bytes(packets["head"].data), bytes(bg.data), [bg.height, bg.width]
+else:
+    bg_rgb, bg_depth, bg_shape = mon.head_jpg, mon.depth_bytes, list(mon.depth_shape)
+mon.ensure_ok()
+
 rospy.wait_for_service("/humanoid_change_arm_ctrl_mode", timeout=5.0)
 change_mode = rospy.ServiceProxy("/humanoid_change_arm_ctrl_mode", changeArmCtrlMode)
 rate = rospy.Rate(RATE_HZ)
@@ -874,9 +872,10 @@ cur_q = {"left": list(q_start["left"]), "right": list(q_start["right"])}
 report = {
     "ok": False,
     "head_K": list(mon.head_K),
-    "depth_shape": list(mon.depth_shape),
-    "bg_rgb_b64": base64.b64encode(mon.head_jpg).decode("ascii"),
-    "bg_depth_zlib_b64": pack_depth(mon.depth_bytes),
+    "depth_shape": bg_shape,
+    "table_pose": table_pose,
+    "bg_rgb_b64": base64.b64encode(bg_rgb).decode("ascii"),
+    "bg_depth_zlib_b64": pack_depth(bg_depth),
     "captures": [],
     "segments": [],
     "arm_ctrl_mode_restored": False,
@@ -1321,6 +1320,7 @@ class SSHRealRobotBackend:
         if len(meta_captures) < 6:
             raise RuntimeError(f"双臂手眼标定有效采集帧不足（仅 {len(meta_captures)}/6 帧）")
         cal_meta = {
+            "table_pose": res.get("table_pose"),
             "head_K": list(res.get("head_K") or []),
             "depth_shape": [h_img, w_img],
             "captures": meta_captures,

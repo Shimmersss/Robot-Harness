@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>奶酪入篮 · 双镜头实验室 | LIBERO × SmolVLA</title>
+<style>{{ css|safe }}</style>
+</head>
+<body>
+<header><nav><a href="report.html">← 回到实验报告</a><strong>LIBERO <i> / </i> SmolVLA</strong>{% if films %}<a href="#films">▶ 讲解片目录</a>{% endif %}<a href="#guide">如何读录像 ↓</a></nav></header>
+<main>
+<div class="intro"><div><div class="kicker">动作回放　/　20 FPS　·　双视角</div>
+<h1>奶酪是在哪一步掉的？</h1></div><div class="count">已收回 <b>{{n}}</b> / 484 条评测<br> 另有 3 条训练样本</div></div>
+<div id="presets" aria-label="观看方式">
+<button data-mode="learn" aria-pressed="true">先看一次成功与抓空</button>
+{% if n %}<button data-mode="same">同一起点换策略</button>
+<button data-mode="push">减弱同一策略的动作</button>{% endif %}</div>
+{% if n %}<div id="settings" hidden>
+<label id="chooseA"><span>左侧策略</span><select id="left"></select></label>
+<label id="chooseB">B 策略<select id="right"></select></label>
+<label id="chooseG">摆位<select id="group">{% for k,v in groups.items() %}<option value="{{k}}">{{v}}</option>{% endfor %}</select></label>
+<label>筛选依据<select id="criterion"><option value="released">稳定放手</option><option value="success">首次命中</option></select></label>
+</div>
+<div id="catalog" hidden><div id="all" aria-label="选择初态"></div><p id="summary"></p></div>{% endif %}
+<div class="prompt"><div id="tip" aria-live="polite"></div>
+<div class="utilities"><button id="link" title="将当前组合和时间写入地址栏">记住这一帧</button>
+<select id="camera" aria-label="选择观看视角"><option value="both">双视角</option><option value="wide">放大全景</option><option value="wrist">放大腕部</option></select></div></div>
+<div class="pair" id="pair">
+{% for letter in ['A','B'] %}
+<article id="card{{letter}}">
+<div class="title"><span class="tag">{{letter}}</span><strong></strong><span class="outcome"></span></div>
+<div class="screen"><video muted playsinline preload="auto" disablepictureinpicture aria-label="{{letter}} 组外部与腕部视角"></video><div class="cam"><span>全景</span><span>腕部</span></div><div class="notice" hidden></div></div>
+<div class="readout"><b class="phase"></b><span class="values"></span></div>
+<div class="snapshot" hidden></div>
+<div class="marks" aria-label="跳转到关键动作"></div>
+</article>
+{% endfor %}
+</div>
+<section class="transport" aria-label="播放控制">
+<div class="actions">
+<button id="play">▶ 播放</button>
+<button id="back" title="上一帧（←）" aria-label="上一帧">−1 帧</button><button id="next" title="下一帧（→）" aria-label="下一帧">+1 帧</button>
+<label class="speed"><select id="speed" aria-label="播放倍速"><option value="0.25">¼ 倍速</option><option value="0.5" selected>½ 倍速</option><option value="1">原速</option><option value="2">2 倍速</option></select></label>
+<span id="clock"></span></div>
+<input type="range" id="seek" min="0" max="240" step="1" value="0" aria-label="同步播放进度">
+<div class="axis"><span>0 秒</span><span>每格 32 步 · 1.6 秒</span><span id="duration"></span></div>
+<div class="trace"><h3>奶酪抬升 <small id="hScale">cm</small></h3><div class="chart" id="height"></div></div>
+<div class="trace"><h3>夹指间距 <small>0–85 mm</small></h3><div class="chart" id="gap"></div></div>
+<div class="trace"><h3>奶酪到篮心的水平距离 <small id="dScale">cm</small></h3><div class="chart" id="distance"></div></div>
+<div class="legend"><span><i class="swatch"></i> A</span><span><i class="swatch second"></i> B</span><span>竖线对应重新看图的时点</span><span>曲线到策略停止为止</span></div>
+</section>
+<div id="error" role="alert" hidden></div>
+<div class="detail"><h2>这一对怎么读</h2><div id="lesson"></div><div class="files"><a id="fileA">A 的原始录像 ↗</a><a id="fileB">B 的原始录像 ↗</a></div></div>
+{% if films %}<section id="films">
+<div class="kicker">视频课程　/　字幕与原始回放</div>
+<h2>跟着录像学一次</h2>
+<p>点击片名看带字幕的半速讲解。展开下面的章节，再点步数，就能回到那一刻的原始双镜头录像，自己切换视角、逐帧检查。</p>
+<div class="filmgrid">
+{% for f in films %}<section class="film">
+<a class="heading" href="{{f.src}}"><span>▶　{{'%02d'|format(loop.index)}}　/　{{'%.1f'|format(f.seconds)}} 秒</span>{{f.title}}</a>
+{% for s in f.parts %}<details><summary><span>{{'%.1f'|format(s.start)}} 秒</span>{{s.title}}</summary>
+{% for cue in s.cues %}<a class="cue" href="{{cue.url}}"><b>第 {{cue.t}} 步　{{cue.title}} ↗</b><span>{{cue.text}}</span></a>{% endfor %}
+</details>{% endfor %}</section>{% endfor %}
+</div></section>{% endif %}
+{% if paired %}<section id="picks"><h2>值得停下来看的几帧</h2>
+<div class="links">{% for p in highlights %}<a href="watch.html?mode=same&amp;a={{p.a}}&amp;b={{p.b}}&amp;g={{p.g}}&amp;i={{p.i}}&amp;t={{p.t}}"><b>{{p.title}} ↗</b><span>{{p.hint}}</span></a>{% endfor %}</div>
+<p class="fine"><a href="paired.mp4">看 42 号和 49 号的字幕对照讲解 ↗</a>　这里特意选择有代表性的回合，整体成绩请看所有起点的汇总。</p></section>{% endif %}
+{% if lessons %}
+<section id="classroom">
+<div class="kicker">RECAP A　/　跟着一段动作算优势</div>
+<h2>失败回合里，也有值得学的动作吗？</h2>
+<p>按这次价值网络的估计，成功回合里 {{lessons.success[0]}} / {{lessons.success[1]}} 个片段获得正标签，失败回合里也有 {{lessons.failure[0]}} / {{lessons.failure[1]}} 个。选中一段就能跳到它开始前的画面。试试两边的第 65–96 步。</p>
+<div class="blocks"><div id="block0"></div><div id="block1"></div></div>
+<div class="equation">
+<div><strong id="which"></strong><p id="decision"></p></div>
+<div><b>片段奖励 ＋ 下一状态价值 − 当前状态价值</b><div id="math"></div><p id="chosen"></p></div>
+<button id="revisit">从这一段开始看 ↑</button>
+</div>
+<p class="fine">表里按 RECAP A 着色。把自主片段按优势排序，取第 30 百分位为阈值 {{'%.4f'|format(lessons.threshold)}}。高于它就标正，优势略低于零也可能入选。{% if lessons.alt is not none %}RECAP B 的阈值为 {{'%.4f'|format(lessons.alt)}}，试试选择成功录像的第 97–128 步。{% endif %}终局的下一状态价值按零处理。每个分支按相同计划有放回地抽样，抽到时还可能随机省略标签。</p>
+</section>
+{% endif %}
+<section id="guide">
+<h2>把画面、指令和判定放在一起看</h2>
+{% if summary.contacts %}{% set c=summary.contacts %}
+<p class="fine">「帧末接触」按保存的 MuJoCo 状态重新计算，表示该帧奶酪接触了什么，不表示夹持力。原始判定来自仿真运行时的接触记录。二者的采样时刻略有差异。已复查 {{c.hold_frames}} 个保持期画面，其中 {{c.hold_changes}} 帧的夹爪或篮子接触记录不同，最终用于判断的每回合最后 10 步共 {{c.last10_changes}} 帧不同。成功数按原记录统计。</p>
+{% endif %}
+<div class="guide">
+<div><b>01　先看夹指，再看物体</b><p>夹爪收到合拢指令后，实际间距会逐步变化。间距接近零、奶酪高度几乎不动，可能抓空了。点「闭爪」或「开爪」跳到至少连续三个同向指令的第一步。最高点不足 5 毫米时省去标记。</p></div>
+<div><b>02　每隔 32 步才看一次图</b><p>每步 0.05 秒。SmolVLA 一次预测 32 步，执行完才重新观察。拖动进度条或按 ← → 逐帧查看，空格切换播放。某一侧先结束时会定格，便于对齐另一侧。</p></div>
+<div><b>03　命中以后再看一秒</b><p>命中后停止策略，保持最后一个夹爪指令，位姿增量归零。接下来的 20 步单独观察。最后 10 步均命中、接触篮子、脱离夹爪，才记为稳定放手。每段视频的第 0 帧是第一次动作之前。</p></div>
+<div><b>04　视频是怎样传回来的</b><p>正式评测保存每步 MuJoCo 的时间、关节位置和速度。仿真机按这些状态重绘外部与腕部相机。训练示例由原始动作重放，已逐步比对观测、决策输入和接触记录。数值曲线来自在线观测，画面来自该步结束的仿真状态，二者采样时间略有差异。</p></div>
+</div>
+<p class="fine">本轮是 LIBERO 中的单臂仿真。画面为 1024 × 512 的离线重绘，两路各 512 像素。策略输入为每路 256 像素。打开此页时请保留同目录下的 movie 文件夹。{% if final %}<a href="movies.json">下载每条录像的校验信息 ↗</a>{% endif %}</p>
+</section>
+</main>
+<script id="archive" type="application/json">{{ dict(data=data, labels=names, groups=groups, examples=examples)|tojson }}</script>
+<script>{{ js|safe }}</script>
+</body></html>

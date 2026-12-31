@@ -65,14 +65,48 @@ def as_int(value, name, lo, hi):
     return n
 
 
+def colab_options(body, *, notebook=False):
+    """本机命令与网页笔记本使用相同的训练参数和 Drive 约定。"""
+    if notebook and body.keys() - {"gpu", "steps", "batch", "quick", "drive", "resume", "resume_every"}:
+        raise BadRequest("笔记本请求含未知字段")
+    gpu = body.get("gpu", None if notebook else "T4")
+    if notebook and gpu not in ("CPU", "L4"):
+        raise BadRequest("网页笔记本仅支持 CPU 或 L4")
+    if gpu not in ("CPU", "T4", "L4", "G4", "A100", "H100"):
+        raise BadRequest("Colab 计算资源无效")
+    drive, resume, quick = body.get("drive", True), body.get("resume", False), body.get("quick", False)
+    if any(type(flag) is not bool for flag in (drive, resume, quick)):
+        raise BadRequest("Google Drive、续训和短测选项必须为布尔值")
+    if not drive and (resume or "resume_every" in body):
+        raise BadRequest("保存或恢复断点需要启用 Google Drive")
+
+    def integer(value, name, limit):
+        if type(value) is not int and not (isinstance(value, str) and re.fullmatch("[0-9]+", value)):
+            raise BadRequest(f"{name}必须是正整数")
+        return as_int(value, name, 1, limit)
+
+    return dict(gpu=gpu, drive=drive, resume=resume, quick=quick,
+                steps=integer(body.get("steps"), "步数", 5_000_000),
+                batch=integer(body.get("batch"), "批量", 1024),
+                resume_every=integer(body.get("resume_every", 400), "断点间隔", 5_000_000))
+
+
 def build_command(cfg, body, job_id="<任务编号>"):
     """按模板和校验过的参数生成 argv 和工作目录。"""
     name = body.get("template")
     tpl = cfg["templates"].get(name) if isinstance(name, str) else None
     if not tpl:
         raise BadRequest("未知的训练模板")
-    steps = as_int(body.get("steps"), "步数", 1, 5_000_000)
-    batch = as_int(body.get("batch"), "批量", 1, 1024)
+    colab = colab_options(body) if name == "colab_smol" else None
+    one_click = body.get("one_click", False)
+    if type(one_click) is not bool or (one_click and not colab):
+        raise BadRequest("一键训练仅支持 Colab 仿真模板")
+    if one_click:
+        from pipeline.libero_smol.colab_shortcut import options
+        if colab != options(colab["resume"]):
+            raise BadRequest("一键训练固定使用 L4、200 步、批量 12、全部验证窗口和 Drive 每 100 步保存")
+    steps = colab["steps"] if colab else as_int(body.get("steps"), "步数", 1, 5_000_000)
+    batch = colab["batch"] if colab else as_int(body.get("batch"), "批量", 1, 1024)
 
     dataset, dataset_path = "", ""
     if tpl.get("needs_dataset"):
@@ -127,6 +161,22 @@ def build_command(cfg, body, job_id="<任务编号>"):
         on = bool(chosen.get(key, opt.get("default", False)))
         argv += opt.get("on" if on else "off", [])
     params = {"steps": steps, "batch": batch, "dataset": dataset}
+    if colab:
+        if one_click:
+            argv.append("--one-click")
+            params["one_click"] = True
+        argv.extend(["--gpu", colab["gpu"]])
+        params.update(gpu=colab["gpu"], drive=colab["drive"])
+        if colab["quick"]:
+            argv.extend(["--validation-windows", "1"])
+            params["validation_windows"] = 1
+        if colab["drive"]:
+            argv.extend(["--drive", "--resume-every", str(colab["resume_every"])])
+            if colab["resume"]:
+                argv.append("--resume")
+            params.update(resume=colab["resume"], resume_every=colab["resume_every"])
+        else:
+            argv.append("--no-drive")
     return tpl, argv, cwd_path, params
 
 
@@ -217,6 +267,45 @@ def read_tail(path, max_bytes):
         return f.read().decode("utf-8", errors="replace")
 
 
+def colab_summary(text):
+    """读取训练日志的结构化行，避免打开权重或向云端轮询。"""
+    summary = {}
+    labels = {
+        "dataset_cache": ("hit", "miss"), "model_cache": ("hit", "miss"),
+        "dataset_source": ("local", "drive", "mac"), "env_source": ("local", "drive", "network"),
+        "model_source": ("local", "drive", "hf"),
+    }
+    previous = None
+    for line in text.splitlines():
+        if not line.startswith("{"):
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        if isinstance(row.get("running"), dict):
+            summary["cu_h"] = row["running"].get("cu_h")
+        for key, allowed in labels.items():
+            if row.get(key) in allowed:
+                summary[key] = row[key]
+        for key in ("parallel_setup", "web_fallback"):
+            if type(row.get(key)) is bool:
+                summary[key] = row[key]
+        for key in ("peak_mib", "account_delta_cu", "steps_s", "saved_step", "resumed_step",
+                    "dataset_s", "env_s", "model_s", "setup_s", "drive_model_s", "hf_model_s"):
+            if key in row:
+                summary[key] = row[key]
+        step, elapsed = row.get("step"), row.get("elapsed_s")
+        if type(step) is int and type(elapsed) in (float, int):
+            if previous and step > previous[0] and elapsed > previous[1]:
+                summary["recent_steps_s"] = (step - previous[0]) / (elapsed - previous[1])
+            previous = step, elapsed
+    return {k: v for k, v in summary.items()
+            if k in labels or k in ("parallel_setup", "web_fallback") or (type(v) in (int, float) and math.isfinite(v))}
+
+
 def job_detail(cfg, job_id):
     d = job_dir(cfg, job_id)
     job = refresh_job(d)
@@ -266,6 +355,7 @@ def job_detail(cfg, job_id):
     return {
         "job": job,
         "log": text[-20000:],
+        "colab": colab_summary(text) if job.get("template") == "colab_smol" else None,
         "points": points,
         "checkpoint": checkpoint,
         "checkpoint_step": checkpoint_step,

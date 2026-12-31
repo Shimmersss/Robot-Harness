@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>强化学习要更新多少参数？｜SmolVLA × LIBERO</title>
+<style>{{css|safe}}</style>
+</head>
+<body>
+{% macro still_pair(pair) %}
+{% if pair and pair.images|select|list|length == 2 %}<div class="columns stills">
+{% for src in pair.images %}<figure><img alt="{{pair.titles[loop.index0]}}" src="{{src}}"><figcaption>{{pair.titles[loop.index0]}}　·　第 {{pair.at}} 步</figcaption></figure>{% endfor %}
+</div><p class="caption">{{pair.read}}</p>{% endif %}
+{% endmacro %}
+<header><nav><a href="#top" class="brand">SmolVLA<span> / 实验笔记</span></a>
+{% if videos %}<a href="watch.html">看录像 ↗</a>{% endif %}<a href="#result">结果</a><a href="#match">配对</a><a href="#cases">逐例</a><a href="#training">微调</a><a href="#rl">强化学习</a><a href="#profiles">RECAP 两套设置</a><a href="#protocol">复现</a></nav></header>
+<main id="top">
+<section class="opening">
+<div class="eyebrow">LIBERO · OBJECT / Colab / {{ '实验报告' if final else '训练中 · 进度快照' }}</div>
+<h1><span>强化学习</span><span>要更新多少参数？</span></h1>
+<div class="deck"><p>SmolVLA 学过奶酪入篮示范后，训练动作头、LoRA 或整个模型，哪一种更能让它<strong>放稳、松手？</strong></p><p class="small">同一起点，两种算法，三种参数范围。每个策略面对同一批摆位。</p></div>
+<div class="stamp">北京时间 {{date}}　·　T4 单臂仿真</div>
+<div class="summary">
+ <div><span>全量监督更新</span><b>{{full_step|number}}<small> / 1,200 步</small></b></div>
+ <div><span>已测强化学习分支</span><b>{{test.keys()|reject('in',['full','head'])|list|length}}<small> / 9 组</small></b></div>
+ <div><span>已汇总闭环评测</span><b>{{motion_n}}<small> / 484 回合</small></b></div>
+ <div><span>全程用量估计</span><b>{{'%.2f'|format(cost.estimate)}}<small> CU</small></b></div>
+</div>
+{% if findings %}<article class="finding">{{findings|safe}}</article>
+{% elif not final %}<article class="finding"><b>进度说明</b>　这是 {{recorded}} 的云端记录。每组 44 个回合全部完成后，才在下面显示成功数。空白表示尚无结果。训练损失衡量拟合程度，闭环成功率由实际仿真给出。</article>{% endif %}
+{{ still_pair(cover) }}
+{% if videos %}<p class="files">{% if film %}<a href="{{film}}"><b>▶ 看字幕讲解片</b></a>　<a href="watch.html#films">按章节学习 ↗</a>　{% endif %}<a href="watch.html"><b>双视角同步回放 ↗</b></a>　{{videos.training}} 条教学样本，{{videos.tests}} 条正式评测。{% if final %}　<a href="report.pdf">本轮 PDF ↗</a>{% if handbook %}　<a href="handbook.pdf">两轮合订本 ↗</a>{% endif %}{% endif %}</p>{% endif %}
+</section>
+
+<section id="result">
+<div class="eyebrow">01　/　核心结果</div><h2>同一批摆位，谁能把奶酪放进篮子？</h2>
+<p>第一行保留监督学习对照。后面六组都从第二行的全量监督权重出发。先比较同一种算法的三行结果。另三组 RECAP B 在第 08 节与 A 逐项比较。</p>
+<div id="unit"><button aria-pressed="true" value="n">成功次数</button><button aria-pressed="false" value="rate">成功率</button><button aria-pressed="false" value="diff">相对全量监督的变化</button><span id="uhelp" aria-live="polite">各列分母见表头</span></div>
+<div class="tablewrap"><table class="score">
+<thead><tr><th>策略</th>{% for g,label in groups.items() %}<th>{{label}}<small>　{{indices[g]|length}} 回合</small></th>{% endfor %}<th>进度</th></tr></thead>
+<tbody>{% for name,label in names.items() if name in primary %}<tr class="{{ 'start' if name in ['full','ppo_head','recap_head'] else '' }}"><th>{{label}}</th>
+{% for g in groups %}<td>{% if name in counts %}{% set c=counts[name][g] %}{% set b=counts.full[g] %}<div class="cell" data-base="{{b.success}},{{b.released}}" data-n="{{c.success}},{{c.released}}" data-total="{{indices[g]|length}}"><strong>{{c.success}}</strong><span> / {{c.released}} </span></div><div class="bar"><i style="width:{{100*c.success/(indices[g]|length)}}%"></i><u style="width:{{100*c.released/(indices[g]|length)}}%"></u></div>{% else %}—{% endif %}</td>{% endfor %}<td class="status">{{progress[name]}}</td></tr>{% endfor %}</tbody>
+</table></div>
+<p class="caption"><span class="dot pale"></span> 首次命中数　/　<span class="dot"></span> 稳定放手数。命中后另保持 20 步，最后 10 步持续满足成功条件、物体接触篮子且脱离夹爪，才算稳定放手。每格的分母写在列头。</p>
+<div class="columns"><div><h3>四列为什么分开？</h3><p>原始 14 个初态在前几轮用过。平移组改了奶酪和篮子的位置，受阻组在相同的 8 个平移初态上削弱搬运动作。新平移组使用另一组固定偏移量。各列有共用初态，不能合并成 44 个独立场景。</p></div><div><h3>成功率变化的单位</h3><p>14 个初态中多成功 1 个，差约 7.1 个百分点。8 个初态中多成功 1 个，差 12.5 个百分点。一次训练、一个评测噪声种子能帮助定位差异，还不足以确定普遍排名。</p></div></div>
+{% if videos and videos.disturbance %}{% set d=videos.disturbance %}
+<p class="small"><b>减弱指令后轨迹变了吗？</b>　将同一策略同一平移起点的两次运行配对。第 128 步，机械臂末端位置差的中位数为 {{'%.1f'|format(d.median)}} 毫米。{{d.n}} 对中有 {{d.moved}} 对的奶酪位置相差至少 1 厘米。再看图后，{{d.changed}} 对产生了不同的动作块。最终稳定放手新增 {{d.gained}} 次、丢失 {{d.lost}} 次。这些对照复用 8 个初态，只测了一个时段、一个方向的扰动。</p>
+{% if 'recap_head' in test %}<p class="files"><a href="watch.html?mode=push&amp;a=recap_head&amp;i=43&amp;t=128">看 43 号在第 128 步重新观察 ↗</a>{% if final %}　<a href="interventions.csv">查看干预前后的配对记录 ↗</a>{% endif %}</p>{% endif %}
+{% endif %}
+<article class="note"><b>前一轮的 73.8% 怎么看？</b>　那一轮是第四轮权重在 28 个邻近摆位、3 个推理种子下命中 62 / 84，搬运时每 4 步重看一次，每次平均 12 个动作块。本轮统一为每 32 步重看，每次平均 4 个动作块。权重、摆位和执行协议均有差异。判断强化学习有没有帮助，应以本表第二行作起点。</article>
+</section>
+
+<section id="match">
+<div class="eyebrow">02 A　/　配对比较</div><h2>把动作头换成全量更新，具体改变了什么？</h2>
+{% if comparison %}
+<div class="tablewrap"><table class="details"><thead><tr><th>方法与摆位</th><th>动作头 → 全量</th><th>净变化</th><th>新增 / 丢失</th><th>放手变化</th><th>配对区间</th></tr></thead>
+<tbody>{% for r in comparison %}{% set q=r.success %}<tr class="{{'start' if r.group=='original' else ''}}"><th>{{r.method}} · {{groups[r.group]}}</th><td>{{q.a}} → {{q.b}} / {{q.n}}</td><td class="{{'up' if q.pp>0 else ('down' if q.pp<0 else '')}}">{{q.pp|pp}}</td><td>+{{q.gains}} / −{{q.losses}}</td><td>{{r.released.a}} → {{r.released.b}}</td><td>{{q.interval[0]|pp}} 至 {{q.interval[1]|pp}}</td></tr>{% endfor %}</tbody></table></div>
+<p class="caption">净变化和区间以百分点表示。对每个摆位的命中差值做配对自助法，枚举重采样均值的 2.5% 与 97.5% 分位。区间反映这批初态的变化，未覆盖重新训练的波动。两组逐例一致时区间可能退化到零，不能证明两种方法等效。</p>
+{% else %}<p class="pending">同一算法的动作头组和全量组均完成评测后，这里会展示配对结果及区间。</p>{% endif %}
+{% if cross %}
+<h3>改用 RECAP 后，稳定放手的起点有多少变化？</h3>
+<div class="tablewrap"><table class="details"><thead><tr><th>更新范围</th><th>摆位</th><th>PPO 成功</th><th>RECAP A</th><th>RECAP B</th></tr></thead>
+<tbody>{% for row in cross %}<tr class="{{'start' if row.group=='original' else ''}}"><th>{{scopes[row.scope]}}</th><td>{{groups[row.group]}}</td><td>{{row.baseline}} / {{row.n}}</td>
+{% for k in ['recap','cal'] %}{% set p=row[k] %}<td>{% if p %}{{p.b}} / {{p.n}}　(+{{p.gains}} / −{{p.losses}}){% else %}—{% endif %}</td>{% endfor %}
+</tr>{% endfor %}</tbody></table></div>
+<p class="caption">括号内是对同一更新范围的 PPO 新增和丢失的稳定放手次数。PPO 重复在线采集，RECAP 还用到扩增示范和接管。换算法的同时改变了训练数据来源、学习率和计算量，比较反映本轮完整方案的差异。</p>
+{% endif %}
+{% if worked %}{% set v=worked %}
+<div class="worked"><h3>怎么算出比全量监督多 {{v.b-v.a}} 次？</h3>
+<p>原始摆位，全量监督 → RECAP A 动作头。下列编号按稳定放手计分，＋ 是新增，− 是丢失，✓ 是都成功，· 是都失败。</p>
+<div class="pairrow">{% for i,change,both in v.outcomes %}
+<a class="{{'gain' if change>0 else ('loss' if change<0 else 'fixed')}}"{% if test.full.original[i].video and test.recap_head.original[i].video %} href="watch.html?mode=same&amp;a=full&amp;b=recap_head&amp;g=original&amp;i={{i}}&amp;key=released"{% endif %} aria-label="{{i}} 号，{{'新增' if change>0 else ('丢失' if change<0 else ('均成功' if both else '均失败'))}}"><span>{{i}}</span><b>{{'＋' if change>0 else ('−' if change<0 else ('✓' if both else '·'))}}</b></a>
+{% endfor %}</div>
+<p>稳定放手由 {{v.a}} / {{v.n}} 到 {{v.b}} / {{v.n}}，净变化为 ({{v.gains}} − {{v.losses}}) ÷ {{v.n}} ≈ {{v.pp|pp}} 个百分点。重抽区间从 {{v.interval[0]|pp}} 到 {{v.interval[1]|pp}} 个百分点。只看结果改变的 {{v.gains+v.losses}} 对，如果两个方向等可能，出现同样或更极端偏向的双侧概率为 {{'%.3f'|format(v.p)}}。这个例子值得复测，样本仍少，多组比较也未校正。</p>
+</div>
+{% endif %}
+{% if test|length>=2 %}
+<div id="explorer"><div class="selects">
+<label>基准策略<select id="left"></select></label><label>对照策略<select id="right"></select></label>
+<label>摆位<select id="cond">{% for k,v in groups.items() %}<option value="{{k}}">{{v}}</option>{% endfor %}</select></label>
+<label>看哪种成功<select id="metric"><option value="success">首次命中</option><option value="released">稳定放手</option></select></label></div>
+<div id="pairtext" aria-live="polite"></div><div class="tags" id="ids"></div>
+<p class="caption">点编号查看同一初态。绿色表示对照策略新增成功，橙色表示丢失成功。编号相同的回合从相同图像和状态开始。</p>
+<div id="inspect"></div>
+{% if videos and videos.tests %}<a id="watchpair" hidden href="watch.html">同步播放这两个回合 ↗</a>{% endif %}
+<div id="movie"><label for="moment">物理步 <b id="pos"></b></label><input type="range" min="1" max="240" value="1" id="moment"><div id="duo"></div><p class="caption">画面来自最近一次决策，左侧是外部相机，右侧是腕部相机。高度和夹爪间距按物理步记录。模型每 32 步才重新看图，命中即停止，回合结束后保留最后一帧输入。</p></div>
+</div>
+{% endif %}
+{% if final %}<p class="files"><a href="episodes.csv">逐回合数据 ↗</a> <a href="pairs.csv">25 种策略配对 ↗</a> <a href="audit.json">计算和校验结果 ↗</a> <a href="guide.txt">字段和复算练习 ↗</a></p>{% endif %}
+</section>
+
+<section id="cases"><div class="eyebrow">02 B　/　逐例阅读</div>
+<h2>哪些摆位容易，哪些一直抓不好？</h2>
+<p>各列是初态编号。绿色为稳定放手，橙色为仅命中，横线为未命中。格内步数除以 20 即首次命中秒数。末列为稳定放手数。{% if table_flags %}星号表示仍碰桌面，详见第 07 节。{% endif %}</p>
+{% if videos and videos.tests %}
+<div class="files casecontrol"><label>回放的 A 策略 <select id="reference"></select></label>
+<span>浅色描边是当前基准。点击其他行中已收回录像的格子，对比两种策略在同一初态的表现。</span></div>{% endif %}
+{% for g in ['original','fresh'] %}
+<h3>{{groups[g]}}　<small>{{indices[g]|length}} 个初态</small></h3>
+<div class="tablewrap"><table class="casemap">
+<thead><tr><th scope="col">策略</th>{% for i in indices[g] %}<th scope="col">{{i}}</th>{% endfor %}<th scope="col">放手</th></tr></thead>
+<tbody>{% for name,label in names.items() if name in test %}
+<tr class="{{'start' if name in ['ppo_head','recap_head','cal_head'] else ''}}" data-name="{{name}}"><th scope="row">{{label}}</th>
+{% for i in indices[g] %}{% set r=test[name][g][i] %}
+<td class="{{'ok' if r.released else ('hit' if r.success else 'none')}}"><a data-g="{{g}}" data-i="{{i}}" title="{{label}} · {{groups[g]}} {{i}} 号 · {{'稳定放手' if r.released else ('命中但未稳定放手' if r.success else '未命中')}}{% if r.table_tail is defined %} · 仍碰桌面{% endif %}">{{r.steps if r.success else '—'}}{% if r.table_tail is defined %}*{% endif %}</a></td>
+{% endfor %}<td>{{counts[name][g].released}}</td></tr>
+{% endfor %}</tbody></table></div>
+{% endfor %}
+{% if 'ppo_lora' in test and 'ppo_head' in test %}<p class="caption"><b>沿着 43 号看。</b>　PPO 动作头换成 LoRA 后，原始摆位的结果逐例相同。平移、受阻、新平移各少成功一次，三次都来自 43 号。它们沿用同一个原始场景，重复出现的差异不等于三个独立的失误来源。</p>{% endif %}
+{% if finish %}
+<article class="note"><b>为什么新平移 39 号有一格是橙色？</b>　监督动作头第 157 步就命中，比全量快 4 步。随后 20 步里，奶酪一直留在目标内，却一直碰着夹爪，没碰到篮子。全量在最后 10 步都已脱离夹爪并接触篮子。命中后策略停止，系统只保持末次夹爪指令。这一结果无法回答继续让模型操作是否会松手。</article>
+<p class="files"><a href="finish.mp4">▶ 看 19.7 秒的放手检查</a>　<a href="watch.html?mode=same&amp;a=head&amp;b=full&amp;g=fresh&amp;i=39&amp;t=174">在第 174 步查看两侧接触 ↗</a></p>
+{% endif %}
+</section>
+
+<section id="failures">
+<div class="eyebrow">03　/　拆解轨迹</div><h2>奶酪抬起来了吗？</h2>
+<p>以桌面初始状态为零点，记录每个回合中奶酪的最大抬升。只对未命中回合按高度分档，再把命中分成两类。每个回合只计一次。</p>
+{% if modes %}<div class="tablewrap"><table class="details">
+<thead><tr><th>策略</th><th>摆位</th>{% for label in buckets.values() %}<th>{{label}}</th>{% endfor %}</tr></thead>
+<tbody>{% for model,label in names.items() if model in modes and model in primary %}{% for g in ['original','fresh'] %}
+<tr class="{{'start' if g == 'original' else ''}}"><th>{{label if g=='original' else ''}}</th><td>{{groups[g]}}</td>{% for k in buckets %}<td>{{modes[model][g][k]}}</td>{% endfor %}</tr>
+{% endfor %}{% endfor %}</tbody></table></div>
+<p class="caption">每行 14 回合。前三列高度档依次为低于 2 厘米、至少 2 且低于 10 厘米、至少 10 厘米。高度只用于事后描述，无法单独判断抓空、滑落或偏离篮子。「仅命中」指没有通过稳定放手检查。</p>
+{% if modes.ppo_head is defined and modes.ppo_full is defined %}
+{% set a=modes.ppo_head.fresh %}{% set b=modes.ppo_full.fresh %}
+<p class="small"><b>同为 7/14，问题出在不同阶段。</b>　新平移中，PPO 从动作头改成全量，失败时抬升不足 2 厘米的次数由 {{a.low}} 降至 {{b.low}}，抬高至少 10 厘米仍未入篮的次数由 {{a.moved}} 增至 {{b.moved}}。只看总分，会错过下一步该重点检查抓取还是搬运的线索。</p>
+{% endif %}
+{% else %}<p class="pending">一组正式评测全部传回后，这里显示各类回合的数量。</p>{% endif %}
+{{ still_pair(plate) }}
+{% if paired %}<p class="files"><a href="paired.mp4">▶ 观看一进一退的两个回合</a> <a href="watch.html#picks">跳转到讲解的关键帧 ↗</a></p>{% endif %}
+{% if final %}<p class="files"><a href="diagnostics.csv">查看每回合的最高点、动作时刻、接触记录和视频路径 ↗</a></p>{% endif %}
+</section>
+
+<section id="training">
+<div class="eyebrow">04　/　共同起点</div><h2>先固定示范和训练顺序</h2>
+<div class="columns top"><div><p>ASPIRE 生成的 1,000 条示范包括 500 条常规轨迹和 500 条含扰动轨迹。只学习有效动作，跨入故障的动作窗口从故障处截断。共 206,900 个有效动作，1,200 步 × 12 个起点，抽中 13,902 个不同起点。</p>
+<p>原始示范按初态 0–31 训练，32–35 留给开环验证，36–49 只测闭环。这里的监督训练使用扩增组，36 条原始示范中只读取 4 条验证示范做开环比较。另有 23 条接管示范用于 RECAP。</p></div>
+{% if hero %}<figure><img src="{{hero}}" alt="示范录像中的外部视角和夹爪腕部视角"><figcaption>ASPIRE 第 0 条扩增示范的第 102 帧。两幅画面同步，学生策略只能看到画面、手臂状态和任务指令。</figcaption></figure>{% endif %}</div>
+<h3>每次更新，实际改变了哪些模块？</h3>
+<div class="tablewrap"><table><thead><tr><th>全量监督阶段</th><th>可训练参数</th><th>首步有梯度的张量规模</th><th>末步实际变化的标量</th></tr></thead><tbody>
+{% for key,label in category.items() %}<tr><th>{{label}}</th><td>{{grad[key].enabled|number}}</td><td>{{grad[key].gradient_tensors_numel|number}}</td><td>{{changed[key].changed_scalars|number if changed else '—'}}</td></tr>{% endfor %}
+</tbody></table></div>
+<p class="caption">允许 450,046,176 个参数更新，首步收到梯度的张量共含 393,519,456 个参数。语言模块末端的 8 个张量没有参与动作损失。首步有梯度不代表张量里的每个标量都发生了变化。</p>
+<article class="note"><strong>一个精度陷阱</strong>　最初的 40 步用于诊断。对抽查的语言层权重加 0.00001，再写回 BF16 时，约 2.4% 的标量能保留可见的变化。正式实验从原始基座重新开始，用 FP32 保存参数。测试的加法只用来观察舍入，不能当作优化器的实测更新比例。</article>
+{% if backbone %}<h3>强化学习真的更新了视觉和语言吗？</h3>
+<div class="tablewrap"><table class="details"><thead><tr><th>全量更新</th>{% for k,label in category.items() %}<th>{{label}}</th>{% endfor %}</tr></thead>
+<tbody>{% for k,columns in backbone.items() %}<tr><th>{{names[k].split(' · ')[0]}}</th>{% for c in category %}<td>{{columns[c]|number}}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>
+<p class="caption">每个数都是相对全量监督起点发生变化的参数个数。只训动作头时，前三列均为零。LoRA 保留原始权重，学习额外的低秩矩阵。参数数值发生变化，并不能说明变化幅度大，也不能说明它学会了新的视觉概念。</p>{% endif %}
+</section>
+
+<section id="curve"><div class="eyebrow">05　/　读懂训练曲线</div><h2>拟合示范和完成任务是两种测量</h2>
+<p>前 60 步预热，随后余弦下降。动作部分峰值学习率为 0.0001，视觉和语言部分为 0.00001。每步累积 4 次、每次 3 个窗口。横轴为优化器步数，纵轴为训练窗口的流匹配损失。</p>
+<figure class="plot"><div class="legend"><i class="dot"></i>全量监督 {% if 'head' in sft %}<i class="dot warm"></i>仅动作头监督{% endif %}</div>{{loss_chart|safe}}</figure>
+<h3>相同的 64 个验证窗口</h3>
+<div class="tablewrap"><table><thead><tr><th>模型</th><th>步数</th><th>平移动作误差</th><th>旋转动作误差</th><th>开合一致率</th><th>换向附近错位</th><th>标准化误差</th></tr></thead>
+<tbody>{% for q in open_loop %}<tr><th>{{names[q.method]}}</th><td>{{q.step|number}}</td><td>{{'%.4f'|format(q.xyz_mae)}}</td><td>{{'%.5f'|format(q.angle_mae)}}</td><td>{{q.grip_sign|percent(2)}}</td><td>{{q.near_wrong}} / {{q.near_total}}</td><td>{{'%.4f'|format(q.standardized_mae)}}</td></tr>{% endfor %}</tbody></table></div>
+<p class="caption">{% if final and verified.supervised_pair.same_initial_predictions %}两套监督策略在训练前的 64 个验证窗口中，预测动作逐值相同。两边各四次验证的窗口起点、教师动作均一致。{% endif %}前两种误差按控制器指令分量取平均绝对值。换向附近取教师指令从开到合或从合到开前后各两步，限于同一窗口。相邻窗口有重叠，重复覆盖会重复计数。</p>
+{% set recent=open_loop|selectattr('method','equalto','full')|list|last %}<p class="caption">全量第 {{recent.step|number}} 步共 {{recent.misses}} / {{recent.total}} 个开合方向判断有误，其中 {{recent.near_wrong}} 个集中在换向附近。整体一致率容易掩盖关键时刻的误差。</p>
+{% if sft.head is defined and sft.head[-1].step==1200 %}
+{% set last_head=open_loop|selectattr('method','equalto','head')|list|last %}
+<article class="note"><b>为什么先试动作头？</b>　同样 1,200 步，动作头用时 {{'%.1f'|format(elapsed.head/60)}} 分钟，全量用时 {{'%.1f'|format(elapsed.full/60)}} 分钟。第 400 步动作头的标准化误差更低，到第 1,200 步全量误差比动作头低 {{(1-recent.standardized_mae/last_head.standardized_mae)|percent}}。而开合方向总错误是动作头 {{last_head.misses}} 次、全量 {{recent.misses}} 次。模型选择还要回到实际抓取结果。</article>
+{% endif %}
+<details><summary>为什么训练损失下降，闭环仍可能失败？</summary><p>开环测试始终给模型看教师到达的状态。闭环测试中，前一块动作抓偏几毫米，下一幅腕部画面就会改变。模型随后能不能纠偏，直接影响能否抬起和放下物体。回到配对回看，先找抬起高度不同的回合，再找已经抬高却没有入篮的回合。</p></details>
+</section>
+
+<section id="rl"><div class="eyebrow">06　/　强化学习</div><h2>同一个终局，怎样教会策略纠错？</h2>
+<p>每个非终局物理步扣 1 分。成功末步得 0，失败末步扣 240，最后统一除以 480。假如第 163 个动作成功，总回报是 −162 / 480，即 −0.3375。走满 240 步仍失败，总回报是 −479 / 480。每个模型的正式评测只按命中和稳定放手计数。</p>
+<div class="columns cards">
+<div><h3>在线 PPO</h3><p>策略先在仿真里自己抓，再根据每一段动作比预期好多少，调高或调低再次选择这段动作的概率。每轮 8 个回合，共 8 轮。每个范围重新采集，动作改变后看到的画面也会改变。</p>
+<p>固定初始流噪声后，在标准化动作上加入有解析概率的高斯扰动。沿生成动作的全部去噪步反向传播。更新直接作用在选中的 SmolVLA 参数上。</p></div>
+<div><h3>RECAP 单任务适配</h3><p>从全量监督策略获得 64 次自主尝试，成功失败都保留。再加入示范和 23 条接管轨迹。用 201 档回报训练价值网络，按初态分四折，给每段动作估计优势。</p>
+<p>将优势高低写进额外的状态槽。接管动作直接标正。训练保留正负样本，推理固定正标记。每批 2 条示范、4 条自主、2 条接管，共 128 次更新。</p></div>
+</div>
+{% if critic %}
+<article class="note"><strong>检查价值网络</strong>　自主尝试成功 {{examples|selectattr('success')|list|length}} / {{examples|length}}。{{critic.count[1]}} 个自主片段中，{{critic.positive[1]}} 个被标正。四折预测在自主片段上的平均绝对误差为 {{'%.4f'|format(critic.auto_mae)}}，用全体自主片段回报均值作常量时为 {{'%.4f'|format(critic.auto_constant_mae)}}。常量使用全体数据作描述性参照。</article>
+{% endif %}
+{% if has_ppo %}<h3>PPO 探索时发生了什么？</h3>
+<div class="tablewrap"><table><thead><tr><th>更新范围</th><th>训练命中 / 尝试</th><th>决策块数</th><th>优化器步数</th><th>末轮平均 KL</th><th>末轮超界占比</th></tr></thead><tbody>
+{% for k,log in online.items() if k.startswith('ppo_') %}<tr><th>{{names[k]}}</th><td>{{log|sum(attribute='successes')}} / {{log|sum(attribute='episodes')}}</td><td>{{log|sum(attribute='chunks')}}</td><td>{{log[-1].steps}}</td><td>{{'%.5f'|format(log[-1].kl)}}</td><td>{{log[-1].clip_fraction|percent}}</td></tr>{% endfor %}
+</tbody></table></div>
+<p class="caption">训练时抽 1 个动作块并加入探索，闭环评测时平均 4 个动作块并关闭额外探索。KL 衡量新旧策略分布差异，超界占比按小批次平均，统计概率比落在 0.8–1.2 以外的比例。阶段报告中的末轮指最近完成的一轮。</p>
+<h3>每轮八次自主训练，哪几次命中了？</h3>
+<div class="tablewrap"><table class="details cycle"><thead><tr><th>更新范围</th>{% for i in range(1,9) %}<th>第 {{i}} 轮</th>{% endfor %}</tr></thead><tbody>
+{% for k in ['ppo_head','ppo_lora','ppo_full'] %}<tr><th>{{names[k]}}</th>{% for i in range(8) %}{% set log=online.get(k,[]) %}{% if i < log|length %}{% set step=log[i] %}<td title="平均回报 {{'%.4f'|format(step.return_mean)}}，更新前裁剪所用的梯度范数均值 {{'%.1f'|format(step.grad)}}" style="background-color:rgba(25,135,105,{{step.successes/18}})">{{step.successes}}</td>{% else %}<td>—</td>{% endif %}{% endfor %}</tr>{% endfor %}
+</tbody></table></div>
+<p class="caption">一格是 8 个训练回合里的成功数。三行在同一列使用相同的起点编号和采样种子。不同列换了起点或噪声，不能把相邻列的涨跌读成成功率曲线。</p>{% endif %}
+</section>
+
+<section id="signal"><div class="eyebrow">07　/　从轨迹读懂更新</div><h2>失败的动作为什么也能被标正？</h2>
+<p>假设模型一开始就不看好局面。经过一段动作，局面略有改善，即使最后没能入篮，这一段也可能得到较高的优势分。价值网络的预测误差还会放大或抵消这种变化。</p>
+{% if threshold %}
+<h3>沿着一条失败录像算一次</h3>
+{% set demo=threshold.demo %}
+<p>打开教学样本 B，初态 12。第 65–96 步持续 32 个控制步，奖励为 −32 / 480。当前状态的估值是 {{'%.4f'|format(demo.now)}}，后继状态是 {{'%.4f'|format(demo.future)}}。把三项代入，就能得到这段的优势。</p>
+<article class="calculation"><b>优势 = 片段奖励 ＋ 后继价值 − 当前价值</b><div>{{'%.4f'|format(demo.cost)}} ＋ ({{'%.4f'|format(demo.future)}}) − ({{'%.4f'|format(demo.now)}}) ≈ {{'%+.4f'|format(demo.score)}}</div></article>
+<p class="caption">RECAP A 三组各抽到这一块一次，均保留了正标签。这段没有抬起奶酪。局部优势为正无法证明任务已完成。</p>
+<h3>只改标签阈值，训练信号会怎样变化？</h3>
+<div class="tablewrap"><table><thead><tr><th>分位点</th><th>优势阈值</th><th>自主片段</th><th>其中失败末段</th><th>扩增示范</th><th>接管</th></tr></thead><tbody>
+{% for line in threshold.changes %}<tr><th>{{line.quantile|percent(0)}}</th><td>{{'%+.4f'|format(line.cut)}}</td>{% for key in ['rollout','terminal','expert','takeover'] %}<td>{{line[key][0]|number}} / {{line[key][1]|number}}</td>{% endfor %}</tr>{% endfor %}
+</tbody></table></div>
+{% set train=threshold.changes[0] %}{% set draw=threshold.chosen %}
+<p class="caption">各列为正标签数 / 对应片段总数。主实验用自主片段优势的第 30 百分位，{{train.negative}} 个自主片段的优势低于零仍被标正。第二行在同一缓存上只重算标签。这张表不衡量改变阈值后的策略成功率。</p>
+<p class="caption">主实验每个 RECAP 分支见到 {{draw.total|number}} 个训练窗口，{{draw.positive}} 次正条件、{{draw.negative}} 次负条件、{{draw.missing}} 次省略条件。512 次自主抽样覆盖 {{draw.unique}} 个不同片段。推理时给正条件。</p>
+{% endif %}
+<h3>PPO 怎样把终局信息传回早先的动作？</h3>
+{% if ppo_demo %}{% set v=ppo_demo %}
+<p>动作头 PPO 第一轮首个训练初态为 {{v.first}}。第 {{v.steps}} 步{{'命中' if v.success else '结束，未命中'}}，共 {{v.count}} 个动作块。末块奖励 {{'%.4f'|format(v.final_payout)}} 减去估计价值 {{'%.4f'|format(v.v)}}，得到末块优势 {{'%+.4f'|format(v.last)}}。</p>
+<p>倒数第二块的即时预测误差为 {{'%+.4f'|format(v.delta)}}，加上 0.95 倍的末块优势，得到 {{'%+.4f'|format(v.adv)}}。这一轮的均值为 {{'%+.4f'|format(v.mean)}}，标准差为 {{'%.4f'|format(v.sd)}}。减去均值再除以标准差，得到 {{'%+.4f'|format(v.z)}}。这个值才进入策略损失。</p>
+<p class="caption">同一个负数在标准化后可以变成正数，说明它好于本批平均。训练失败的回合中，末块标准化优势仍为正的次数为{% for k,r in ppo_signs.items() if r %}{{scopes[k]}} {{r.positive}}/{{r.failed}}{{'，' if not loop.last else '。'}}{% endfor %}正值是相对信号，不保证最终策略会重复该动作。</p>
+{% else %}<p>从每个回合的末块向前算。当前块的奖励加后继价值、减当前价值，再加上 0.95 倍的下一块优势。每个回合都从自己的终局截断。最后按当轮采集的所有块做标准化。</p>{% endif %}
+<p class="caption">一次 32 × 7 维的动作块作为整体。给定相同的流噪声，用限幅前的联合高斯密度计算新旧策略的比值。标准化优势为正时倾向提高概率密度，负时倾向降低。概率比裁剪和 KL 惩罚限制更新幅度。</p>
+{% if table_flags %}
+<h3>奖励信号也可能给错分</h3>
+<p>在复核过的 {{checked_releases}} 个稳定放手回合中，{{table_flags|length}} 个在保持期末十步里仍与桌面接触。看 <a href="watch.html?mode=same&amp;a=recap_lora&amp;b=cal_lora&amp;g=original&amp;i=49&amp;t=149">原始 49 号的 LoRA 对照 ↗</a>。第 147 步，右侧的奶酪已落在桌上。第 230 到 239 步，奶酪水平移动不足 0.1 毫米，篮心却移动了 9.3 厘米。篮子碰到奶酪，仿真判定命中。最后十步，奶酪一直同时接触篮子和桌面。</p>
+<p class="caption">这例未完成实际装篮。表格按事先约定的口径保留原分。若单独扣掉这一例，RECAP B 的 LoRA 在原始摆位从 9 / 14 变为 8 / 14。此次复查不改变训练信号，也无法证明策略有意利用了判定条件。</p>
+{% endif %}
+</section>
+
+<section id="profiles"><div class="eyebrow">08　/　RECAP 补充实验</div><h2>把正标签收紧，策略有何变化？</h2>
+<p>使用同一份全量监督权重、同一批自主轨迹和相同的价值预测。对同一训练范围，A 和 B 的抽样顺序、优化器、学习率、训练步数、推理参数及测试摆位保持一致。</p>
+{% if alt and threshold %}{% set a=threshold.chosen %}
+<div class="tablewrap"><table><thead><tr><th>设置</th><th>自主标正比例</th><th>条件省略概率</th><th>正条件次数</th><th>负条件次数</th><th>省略次数</th></tr></thead>
+<tbody><tr><th>RECAP A</th><td>{{(threshold.changes[0].rollout[0]/threshold.changes[0].rollout[1])|percent}}</td><td>10%</td><td>{{a.positive}}</td><td>{{a.negative}}</td><td>{{a.missing}}</td></tr>
+<tr><th>RECAP B</th><td>{{(alt.positive[1]/alt.count[1])|percent}}</td><td>30%</td><td>{{alt.markers[2]}}</td><td>{{alt.markers[0]}}</td><td>{{alt.markers[1]}}</td></tr></tbody></table></div>
+<p class="caption">B 复用了 A 的抽样和省略标记用的随机数。1,024 个训练窗口里，模型看到的条件有 {{1024-alt.kept_same}} 次改变。{{flips.relabel}} 次由正变负，{{flips.hide_positive}} 次由正变为省略，{{flips.hide_negative}} 次由负变为省略。省略的是条件，窗口里的图像和动作仍用于训练。提高分位点同时改变了扩增示范和自主片段的标签，接管片段在省略前仍全部标正。</p>
+{% if origins %}{% set sources=['扩增示范','自主片段','ASPIRE 接管'] %}
+<div class="origins">
+<div class="origin-key"><b>正条件来自哪里？</b>{% for label in sources %}<span><i class="color{{loop.index0}}"></i>{{label}}</span>{% endfor %}</div>
+{% for name, v in origins.items() %}<div class="origin-line"><b>{{name}}</b><div>
+{% for n in v.positive %}<span class="color{{loop.index0}}" style="width:{{100*n/v.total}}%" title="{{sources[loop.index0]}} · {{n}} / {{v.total}}">{{n}}</span>{% endfor %}
+</div></div>{% endfor %}
+<p class="caption">每条按本组正条件总数归一化，数字为抽中且保留正条件的次数。接管的次数减少了，占比却从 {{(origins.A.positive[2]/origins.A.total)|percent}} 升到 {{(origins.B.positive[2]/origins.B.total)|percent}}。扩增示范从 {{origins.A.positive[0]}} 次降到 {{origins.B.positive[0]}} 次。占比不等于梯度贡献。</p>
+</div>
+<details><summary>展开查看三个来源的全部训练条件</summary>
+<div class="tablewrap"><table class="details"><thead><tr><th>来源</th><th>抽样次数</th><th>A 正 / 负 / 省略</th><th>B 正 / 负 / 省略</th></tr></thead><tbody>
+{% for label in sources %}{% set j=loop.index0 %}<tr><th>{{label}}</th><td>{{origins.A.counts[j]|sum}}</td><td>{{origins.A.counts[j]|join(' / ')}}</td><td>{{origins.B.counts[j]|join(' / ')}}</td></tr>{% endfor %}
+</tbody></table></div><p>两套设置每步都抽 2 个扩增窗口、4 个自主片段和 2 个接管片段，共更新 128 步。重复抽到同一窗口会重复计数。把三行各列相加，便能得到本节第一张表的条件次数。</p>
+</details>
+{% endif %}
+{% endif %}
+<h3>每套设置的首次命中 / 稳定放手</h3>
+<div class="tablewrap"><table class="details"><thead><tr><th>更新范围</th><th>摆位</th><th>A 组</th><th>B 组</th><th>命中差</th><th>新增 / 丢失</th><th>放手差</th></tr></thead>
+<tbody>{% for p in profiles %}<tr class="{{'start' if p.group=='original' else ''}}"><th>{{scopes[p.scope] if p.group=='original' else ''}}</th><td>{{groups[p.group]}} · {{indices[p.group]|length}}</td>
+{% for k in [p.left,p.right] %}<td>{% if p[k] %}{{p[k].success}} / {{p[k].released}}{% else %}—{% endif %}</td>{% endfor %}
+{% if p.success is defined %}<td>{{p.success.pp|pp}}</td><td>+{{p.success.gains}} / −{{p.success.losses}}</td><td>{{p.released.pp|pp}}</td>{% else %}<td>—</td><td>—</td><td>—</td>{% endif %}</tr>{% endfor %}</tbody></table></div>
+<p class="caption">每行按同一初态计算 B 减 A 的百分点差。新增和丢失指首次命中。B 组同时改变了阈值和条件省略率，不能把效果单独归到其中一个改动。三组 B 属于看到主实验训练标签后增加的探索性比较。</p>
+{% if profile_findings %}<article class="note">{{profile_findings|safe}}</article>{% endif %}
+</section>
+
+<section id="scope"><div class="eyebrow">09　/　参数和算力</div><h2>为什么要保留三个更新范围？</h2>
+<p>动作头包含动作专家、手臂状态投影、动作输入输出和时间映射。LoRA 保留原权重，仅学习低秩增量，覆盖视觉、语言、动作专家的查询和值投影，以及状态与动作输入输出。全量允许来自任务的梯度更新所有模块。</p>
+<div class="tablewrap"><table class="usage"><thead><tr><th>阶段</th><th>允许更新</th><th>首步有梯度</th><th>末步实际变化</th><th>首块差值</th><th>峰值 MiB</th><th>计算耗时</th></tr></thead><tbody>
+{% for k,name in names.items() %}{% set v=activity.get(k) %}<tr><th>{{name}}</th><td>{{v.count|number if v else '—'}}</td><td>{{v.active|number if v and v.active else '—'}}</td><td>{{v.changed|number if v and v.changed else '—'}}</td><td>{{'%.5f'|format(movement[k]) if k in movement else '—'}}</td><td>{{v.peak|number if v and v.peak else '—'}}</td><td>{{elapsed[k]|duration if k in elapsed else '—'}}</td></tr>{% endfor %}</tbody></table></div>
+<p class="caption">首块差值衡量动作究竟改了多少。平移和受阻的初始观测相同，去重后得到 36 个起点。每个起点取最初 32 × 7 个标准化动作分量，计算与全量监督的平均绝对差。这个数包含 RECAP 推理时的正条件影响，无法直接度量好坏。</p>
+<p class="caption">监督阶段耗时从装载模型算起。强化学习阶段包括各自进程的启动和训练。PPO 还包含在线试错。RECAP 的共享自主采集与价值训练{% if 'experience' in elapsed and 'value' in elapsed %}另用 {{(elapsed.experience+elapsed.value)|duration}}{% else %}单独计时{% endif %}。所有行都不含后续的独立闭环评测。</p>
+<p class="caption">显存按训练进程中 PyTorch 分配器的峰值保留量记录。首步有梯度指收到梯度的张量包含的标量数，末步实际变化按与各自起点逐个标量比较后计数。</p>
+{% if 'recap_lora' in elapsed and 'recap_head' in elapsed and activity.recap_lora.file_mib and activity.recap_head.file_mib %}
+<p class="small"><b>参数少，训练就快吗？</b>　RECAP A 用 LoRA 后，需另存的权重从 {{'%.2f'|format(activity.recap_head.file_mib)}} 缩到 {{'%.2f'|format(activity.recap_lora.file_mib)}} MiB，仍需配合共同基座。两组各训 128 步，动作头用 {{elapsed.recap_head}} 秒，LoRA 用 {{elapsed.recap_lora}} 秒。LoRA 在视觉和语言层也要求梯度。省下参数和显存，未必缩短训练时间。</p>
+{% endif %}
+<article class="note"><b>Colab 账本</b>　{{cost.begin}} 分配 T4，费率 {{cost.cu_h}} CU/小时。{% if cost.live %}截至{{'归档前' if final else '记录时'}} {{cost.end}}{% else %}于 {{cost.end}} 释放{% endif %}，共 {{cost.elapsed}}，估算 {{'%.3f'|format(cost.estimate)}} CU。{% if cost.extra_time is defined %}其中 B 的训练、评测与阶段归档共 {{cost.extra_time}}，约 {{'%.2f'|format(cost.extra_cu)}} CU。{% endif %}{% if not cost.live %}余额从分配前的 {{'%.2f'|format(cost.balance)}} 降到释放时的 {{'%.2f'|format(cost.after)}} CU。{% endif %}账户结算可能滞后。</article>
+<p>三个范围有不同的学习率。PPO 的动作头与全量动作参数用 10⁻⁷，LoRA 用 6 × 10⁻⁶。RECAP 对应为 8 × 10⁻⁶ 和 2 × 10⁻⁴。两种算法的全量主干学习率均为动作部分的十分之一。这里比较整套训练设置，不能把结果完全归因于参数数量。</p>
+</section>
+
+<section id="protocol"><div class="eyebrow">10　/　复现与边界</div><h2>如何复查这些结论</h2>
+<ol><li>从原有 E 组读取 1,000 条示范，复核清单、掩码、标准化统计和抽样计划。每个强化学习分支校验共同起点的权重摘要。</li>
+<li>仿真每次清空夹爪累积量，复位后稳定 10 步，核对初始画面和状态摘要。受阻组在第 104–118 个动作缩小 Y 轴执行量至 55%，前 103 步须与平移组一致。</li>
+<li>从每个回合的指令、实际施加动作、状态、成功标记和接触记录重算指标。训练初态、验证初态和测试初态按编号分开核对。</li>
+<li>控制频率 20 Hz，每次执行至多 32 步。只在决策点读取相机。完整 188 步教师回放中，逐步取图用时 {{'%.2f'|format(camera[1].seconds)}} 秒，按需取图两次分别为 {{'%.2f'|format(camera[0].seconds)}} 和 {{'%.2f'|format(camera[2].seconds)}} 秒。三次决策图像和物理轨迹摘要一致。</li>
+{% if final %}<li>对照 PPO 第一次更新前后的数据。三种更新范围在前 8 个训练回合里的图像、状态、动作和轨迹摘要{{'完全相同' if verified.ppo_same_first_eight else '出现差异'}}。进入第 9 回合，首个决策的观测相同。LoRA 和全量的第一块标准化动作均值相对动作头的平均绝对差分别为 {{'%.5f'|format(verified.ppo_ninth_mae_vs_head.lora)}} 和 {{'%.5f'|format(verified.ppo_ninth_mae_vs_head.full)}}。</li>{% endif %}</ol>
+{% if videos and videos.contacts %}{% set ct=videos.contacts %}
+<p class="caption">用保存的仿真状态重绘双镜头，并在每个控制步末复算接触。包含教学录像共 {{ct.frames|number}} 帧。保持期 {{ct.hold_frames|number}} 帧中，{{ct.hold_changes}} 帧的夹爪或篮子接触与在线记录不同。只看判定放手的最后 10 步，差异共 {{ct.last10_changes}} 帧。两种采样时刻略有差别，判定用原始在线记录。</p>
+{% endif %}
+<h3>结论能用到哪一步</h3><p>实验只覆盖 LIBERO-Object 中的单臂夹爪、固定语句和奶酪入篮。反馈来自仿真，接管由 ASPIRE 提供。RECAP 使用本项目的小型视觉价值网络和连续动作策略，省略原论文的多任务预训练。所有结果均未验证双臂真机或叠衣。</p>
+<p class="caption">主实验的 RECAP 按 32 步动作块估计自主优势，约七成自主片段为正，训练随机省略 10% 的条件。原文附录描述的常规后训练使用 50 步前瞻，约四成自主数据为正，随机省略 30% 的条件。两者的模型、接管来源及训练设置各有差别。<a href="https://arxiv.org/html/2511.14759v2">查看 RECAP 方法附录 ↗</a></p>
+<h3>为什么在仿真里试 PPO？</h3>
+<p>本任务能自动恢复初态、给出命中奖励，还能记录每次失败。PPO 可以利用这些条件反复试错。RECAP 则可以让多个分支共用自主尝试和接管片段，代价是训练信号依赖价值预测与阈值。选择方法时，先盘点能收集多少新回合、能否提供可靠反馈，以及失败后恢复的成本。</p>
+<p class="caption">换到双臂平台后，观测、控制和任务都要重新核对。这里能迁移的学习方法包括记录接管前后的状态、保留相同起点的对照和检查松手后的结果。本轮数据没有检验把这份单臂策略直接部署到新设备。</p>
+<div class="references"><h3>继续阅读</h3>
+<a href="https://arxiv.org/abs/2506.01844">SmolVLA · 模型结构 ↗</a><a href="https://arxiv.org/abs/1707.06347">PPO · 近端策略优化 ↗</a>
+<a href="https://arxiv.org/abs/1506.02438">GAE · 优势估计 ↗</a><a href="https://arxiv.org/abs/2511.14759">RECAP · 经验与纠错 ↗</a>
+<a href="https://arxiv.org/abs/2106.09685">LoRA · 低秩适配 ↗</a><a href="https://github.com/huggingface/lerobot/tree/9021d2d24036e048b455d55919630e6e97394830/src/lerobot/policies/smolvla">LeRobot · 对应版本 ↗</a>
+</div>
+</section>
+</main><footer>LIBERO　/　SmolVLA　·　单任务实验　　{% if final and handbook %}<a href="handbook.pdf">阅读前后两篇</a>　　{% endif %}<a id="prior-study" hidden>前轮互动研究</a>　　<a href="#top">返回开头 ↑</a></footer>
+<script id="evidence" type="application/json">{{dict(data=test,labels=names)|tojson}}</script>
+<script>{{js|safe}}</script>
+</body></html>

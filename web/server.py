@@ -29,7 +29,8 @@ from pipeline.convert.export_dataset import ExportError, write_grip, write_groot
 from web import experiments
 from web.web_assets import STATIC_TYPES
 from web.storage import load_config, save_storage, storage_write
-from web.jobs import BadRequest, as_int, build_command, job_detail, list_jobs, scan_datasets, start_job, stop_job
+from web.jobs import (BadRequest, as_int, build_command, colab_options, job_detail, list_jobs,
+                      scan_datasets, start_job, stop_job)
 
 WEB = Path(__file__).resolve().parent
 ROOT = WEB.parent
@@ -106,12 +107,14 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def send_data(self, data, content_type, status=200, *, encoding=None):
+    def send_data(self, data, content_type, status=200, *, encoding=None, attachment=None):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         if encoding:
             self.send_header("Content-Encoding", encoding)
+        if attachment:
+            self.send_header("Content-Disposition", f'attachment; filename="{attachment}"')
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
@@ -428,11 +431,16 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(body, dict):
                 raise BadRequest("请求格式错误")
-            if url.path.startswith(("/api/robot/", "/api/training/", "/api/aspire/", "/api/aspire3/", "/api/workflow/", "/api/collect/")) or url.path == "/api/storage":
+            if url.path.startswith(("/api/robot/", "/api/training/", "/api/colab/", "/api/aspire/", "/api/aspire3/", "/api/workflow/", "/api/collect/")) or url.path == "/api/storage":
                 if self.client_address[0] not in ("127.0.0.1", "::1") or not re.fullmatch(
                     r"(?:127[.]0[.]0[.]1|localhost|\[::1\])(?::[0-9]+)?", self.headers.get("Host", ""),
                 ):
                     return self.send_json({"error": "此设置仅在本机页面可用"}, 403)
+            if url.path == "/api/colab/notebook":
+                options = colab_options(body, notebook=True)
+                from pipeline.libero_smol.colab_notebook import build_notebook
+                return self.send_data(build_notebook(**options), "application/x-ipynb+json",
+                                      attachment=f"LIBERO-SmolVLA-{options['gpu']}.ipynb")
             if url.path.startswith("/api/aspire3/"):
                 from web.aspire_lab import Lab, dispatch
                 return dispatch(self, Lab(), url, body)
