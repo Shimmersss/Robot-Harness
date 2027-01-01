@@ -123,7 +123,7 @@ def build(source: Path, take: dict[str, int], name: str, out: Path, jobs=6) -> d
                      "group": d["row"]["group"], "frames": d["frames"], "start_s": d["start_s"], "bag_sha256": d["row"]["sha256"],
                      "operating_hand": "physical_left", "outcome": "success", "randomization": d["row"]["episode"]}
                     for i, d in enumerate(good)]
-        source_info = {**base, "source": "mujoco_left_pinch_bags", "simulated": True, "task": TASK_TEXT, "dataset": name,
+        source_info = {**base, "source": "mujoco_left_pinch_demos", "recorded_via": "bag", "simulated": True, "task": TASK_TEXT, "dataset": name,
                        "operating_hand": "physical_left", "video_layout": "full_mp4_per_episode", "take": take,
                        "rejected": [f"{d['row']['group']}-{d['row']['seed']} {d['reason']}" for d in bad],
                        "assumed": "摩擦、泡棉软硬、方块和纸盒质量未实测；右腕相机按左腕镜像推出", "episodes": episodes}

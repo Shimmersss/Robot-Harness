@@ -73,6 +73,7 @@ class PinchKinematics:
         self.env, self.model, self.data = env, env.model, mujoco.MjData(env.model)
         self.index = env.arm_qpos["left"]
         self.low, self.high = env.arm_limits["left"]
+        self.margin = 1e-3  # 关节角离限位的最小距离
         self.sway = None  # 捏合点由真机关节角算出，这一步不计机身移动
         scene = env.scene
         points, rotations = [], []
@@ -122,7 +123,8 @@ class PinchKinematics:
             more = [] if extra is None else [extra(joints(x))]
             return np.r_[position, 0.1 * turn, 0.01 * (x - seed[:free]), more]
 
-        low, high = self.low[:free] + 1e-3, self.high[:free] - 1e-3
+        margin = np.broadcast_to(self.margin, 7)[:free]
+        low, high = self.low[:free] + margin, self.high[:free] - margin
         found = least_squares(residual, np.clip(seed[:free], low, high), bounds=(low, high), max_nfev=80)
         q = joints(found.x)
         return q, float(np.linalg.norm(self.point(q) - target_world))
@@ -134,6 +136,9 @@ class PinchSimulation(_Simulation):
     def __init__(self, env, disturbance="none"):
         super().__init__(env, disturbance, table_frame(env))
         self.kinematics = PinchKinematics(env)
+        if env.real_left is not None:
+            # 停点要靠指令越过目标才能克服摩擦和固定偏差，目标贴着限位时指令会被截住，差十几毫弧度停下。
+            self.kinematics.margin = env.real_left.band + np.abs(env.real_left.bias) + 0.003
         self.yaw = 0.0
         self.yaw_locked = False
         self.holding = False
