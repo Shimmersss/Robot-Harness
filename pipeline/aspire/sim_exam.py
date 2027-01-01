@@ -3,6 +3,7 @@
     python -m pipeline.aspire.sim_exam freeze runs/<目录>/exam --jobs 6        # 只做一次
     python -m pipeline.aspire.sim_exam check  runs/<目录>/exam --jobs 6        # 教师自己答一遍，检查评测本身
     python -m pipeline.aspire.sim_exam serve  runs/<目录>/exam --out runs/<成绩>  # 与推理进程按行交换 JSON
+    python -m pipeline.aspire.sim_exam merge  runs/<目录>/exam --out runs/<成绩>  # 合并 <成绩>/part-* 里分份答的题
 
 serve 的收发格式与 `pipeline.eval.smolvla_sim simulate` 相同，用它的 connect 接 SmolVLA 或 `pipeline.act.worker`。
 对准偏差和抓空题先重放教师前缀造出偏差，再把控制交给模型。模型只看到三路画面、关节读数和任务文字。
@@ -234,9 +235,25 @@ def serve(folder: Path, out: Path, reader, writer, *, groups=None, shard=(0, 1))
         print(f"[{len(results)}/{len(scenes)}] {scene['group']}-{scene['seed']} 入盒 {results[-1]['success']}", file=sys.stderr, flush=True)
 
 
+def merge(folder: Path, out: Path) -> dict:
+    """合并分份答的题。缺题、重题或不是同一个模型都不算数。"""
+    parts = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(out.glob("part-*/summary.json"))]
+    planned = [(s["group"], s["seed"]) for s in load(folder)["scenes"]]
+    rows = {(r["group"], r["seed"]): r for part in parts for r in part["results"]}
+    if len({json.dumps(p["model"], sort_keys=True) for p in parts}) != 1:
+        raise SystemExit("各份成绩不是同一个模型答的")
+    if sum(len(p["results"]) for p in parts) != len(planned) or set(rows) != set(planned):
+        raise SystemExit(f"应有 {len(planned)} 题，现在只有 {len(rows)} 题")
+    results = [rows[key] for key in planned]
+    summary = {"model": parts[0]["model"], "complete": True, "score": score(results), "results": results}
+    (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(json.dumps(summary["score"], ensure_ascii=False, indent=1))
+    return summary
+
+
 def main():
     parser = argparse.ArgumentParser(description="闭环考题")
-    parser.add_argument("mode", choices=["freeze", "check", "serve"])
+    parser.add_argument("mode", choices=["freeze", "check", "serve", "merge"])
     parser.add_argument("exam", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--jobs", type=int, default=6)
@@ -247,9 +264,11 @@ def main():
         freeze(args.exam, jobs=args.jobs)
     elif args.mode == "check":
         check(args.exam, args.jobs)
+    elif not args.out:
+        parser.error(f"{args.mode} 需要 --out")
+    elif args.mode == "merge":
+        merge(args.exam, args.out)
     else:
-        if not args.out:
-            parser.error("serve 需要 --out")
         stream, sys.stdout = sys.stdout, sys.stderr
         serve(args.exam, args.out, sys.stdin, stream, groups=args.groups, shard=tuple(map(int, args.shard.split("/"))))
 

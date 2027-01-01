@@ -3,7 +3,7 @@
     PYTHONPATH=.:.venv/aspire-upstream/src .venv/bin/python -m pipeline.aspire.bag_dataset runs/<目录> \
         --take normal=250 weak=30 --name kuavo-sim-普通组
 
-每组按种子号从小到大取前 N 条，所以小集合总是大集合的子集。纠偏示范从 train_start_s 之后开始取。
+每组按种子号从小到大取前 N 条，所以小集合总是大集合的子集。--pick 改用 bag_quality 挑好的清单。纠偏示范从 train_start_s 之后开始取。
 每条都用转换后的动作回放：先重放教师的原始指令到起点，再接上数据集动作，仍能入盒才收。
 """
 
@@ -102,10 +102,16 @@ def choose(source: Path, take: dict[str, int]) -> list[dict]:
     return picked
 
 
-def build(source: Path, take: dict[str, int], name: str, out: Path, jobs=6) -> dict:
+def chosen(source: Path, listing: Path) -> list[dict]:
+    """按 bag_quality select 写的清单取，顺序也照清单。"""
+    rows = {(r["group"], r["seed"]): r for r in sim_batch.load(source) if r["kept"] and r.get("bag")}
+    return [rows[p["group"], p["seed"]] for p in json.loads(listing.read_text(encoding="utf-8"))["picked"]]
+
+
+def build(source: Path, take: dict[str, int] | None, name: str, out: Path, jobs=6, listing: Path | None = None) -> dict:
     if any((out / f"{name}-{suffix}").exists() for suffix in ("v3", "groot-v21")):
         raise SystemExit(f"{name} 已存在，请换一个名字")
-    rows = choose(source, take)
+    rows = chosen(source, listing) if listing else choose(source, take)
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out, prefix=".bag-dataset-") as work:
         stage = Path(work)
@@ -124,7 +130,7 @@ def build(source: Path, take: dict[str, int], name: str, out: Path, jobs=6) -> d
                      "operating_hand": "physical_left", "outcome": "success", "randomization": d["row"]["episode"]}
                     for i, d in enumerate(good)]
         source_info = {**base, "source": "mujoco_left_pinch_demos", "recorded_via": "bag", "simulated": True, "task": TASK_TEXT, "dataset": name,
-                       "operating_hand": "physical_left", "video_layout": "full_mp4_per_episode", "take": take,
+                       "operating_hand": "physical_left", "video_layout": "full_mp4_per_episode", "take": take, "selection": listing.name if listing else None,
                        "rejected": [f"{d['row']['group']}-{d['row']['seed']} {d['reason']}" for d in bad],
                        "assumed": "摩擦、泡棉软硬、方块和纸盒质量未实测；右腕相机按左腕镜像推出", "episodes": episodes}
         write_groot_v21(stage / "groot", [d["files"] for d in good], source_info)
@@ -139,13 +145,15 @@ def build(source: Path, take: dict[str, int], name: str, out: Path, jobs=6) -> d
 def main():
     parser = argparse.ArgumentParser(description="仿真 bag 转 15 Hz 训练集")
     parser.add_argument("source", type=Path)
-    parser.add_argument("--take", nargs="+", required=True, metavar="组=条数")
+    which = parser.add_mutually_exclusive_group(required=True)
+    which.add_argument("--take", nargs="+", metavar="组=条数")
+    which.add_argument("--pick", type=Path, help="bag_quality select 写出的清单")
     parser.add_argument("--name", required=True)
     parser.add_argument("--out", type=Path, default=sim_bag.ROOT / "datasets")
     parser.add_argument("--jobs", type=int, default=6)
     args = parser.parse_args()
-    take = {k: int(v) for k, _, v in (item.partition("=") for item in args.take)}
-    build(args.source, take, args.name, args.out, args.jobs)
+    take = {k: int(v) for k, _, v in (item.partition("=") for item in args.take)} if args.take else None
+    build(args.source, take, args.name, args.out, args.jobs, args.pick)
 
 
 if __name__ == "__main__":

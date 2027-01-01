@@ -23,6 +23,28 @@ class RulesTest(unittest.TestCase):
         self.assertEqual(sim_exam.score(rows)["all"], dict(success=1, total=3, success_teacher_ok=1, teacher_ok=2,
                                                           lifted_not_placed=1, never_lifted=1))
 
+    def test_merge_needs_every_question_from_one_model(self):
+        with tempfile.TemporaryDirectory() as name:
+            exam, out = Path(name) / "exam", Path(name) / "out"
+            exam.mkdir()
+            digest = sim_exam.sha256(sim_exam.PARAMS_PATH.read_bytes()).hexdigest()
+            scenes = [{"group": "normal", "seed": s} for s in range(3)]
+            (exam / "exam.json").write_text(json.dumps({"dynamics_sha256": digest, "scenes": scenes}))
+
+            def part(i, seeds, model="a"):
+                (out / f"part-{i}").mkdir(parents=True, exist_ok=True)
+                rows = [dict(group="normal", seed=s, success=True, lifted=True, teacher_ok=True) for s in seeds]
+                (out / f"part-{i}" / "summary.json").write_text(json.dumps({"model": {"identity": model}, "results": rows}))
+
+            part(0, [0, 2])
+            with self.assertRaises(SystemExit):
+                sim_exam.merge(exam, out)
+            part(1, [1], model="b")
+            with self.assertRaises(SystemExit):
+                sim_exam.merge(exam, out)
+            part(1, [1])
+            self.assertEqual([r["seed"] for r in sim_exam.merge(exam, out)["results"]], [0, 1, 2])
+
 
 @unittest.skipUnless(Path(ROBOT_XML).is_file(), "缺少本机 Kuavo 模型")
 class ClosedLoopTest(unittest.TestCase):
